@@ -664,7 +664,7 @@ const TOAST_INFO = `(function(){
       inp.files = dt.files;
       inp.dispatchEvent(new Event('change', { bubbles: true }));
       for (var t0 = Date.now(); Date.now() - t0 < 3000;) {
-        if (document.querySelector('#edMediaList img[src^="data:image/"]')) { break; }
+        if (document.querySelector('#edMediaList img[src^="data:image/"], #edMediaList img[src^="blob:"]')) { break; }
         await new Promise(function(r){ setTimeout(r, 50); });
       }
       document.getElementById('edSave').click();
@@ -682,18 +682,29 @@ const TOAST_INFO = `(function(){
       var img = entEl ? entEl.querySelector('.entry-media img') : null;
       return { hasImg: !!img, natW: img ? img.naturalWidth : 0, natH: img ? img.naturalHeight : 0 };
     })()`);
-    ok('本地日记以原图（1600×1200）渲染展示',
-      mediaCheck && mediaCheck.hasImg && mediaCheck.natW === 1600 && mediaCheck.natH === 1200,
+    ok('列表页渲染轻量缩略图（≤640px）避免卡顿',
+      mediaCheck && mediaCheck.hasImg && mediaCheck.natW > 0 && mediaCheck.natW <= 640,
       JSON.stringify(mediaCheck));
 
-    /* 点开原图查看器 → AR.onBack 优先关灯箱 */
-    await page.ev("document.querySelector('#wBody .entry[data-eid=\"e_sort_pm\"] .m-thumb').click(); true");
-    await sleep(150);
-    const lbOpen = await page.ev("!document.getElementById('whLightbox').hidden");
-    await page.ev("AR.onBack(); true");
-    await sleep(120);
-    const lbClosed = await page.ev("!!document.getElementById('whLightbox').hidden");
-    ok('点击配图打开全屏查看器，返回键只关查看器不退出阅读页', lbOpen && lbClosed);
+    /* 点开原图查看器 → 校验灯箱加载完整 1600×1200 原图且 AR.onBack 优先关灯箱 */
+    const lbRes = await page.ev(`(async function(){
+      document.querySelector('#wBody .entry[data-eid="e_sort_pm"] .m-thumb').click();
+      for (var t2 = Date.now(); Date.now() - t2 < 2500;) {
+        var li = document.getElementById('lbImg');
+        if (li && li.complete && li.naturalWidth === 1600) { break; }
+        await new Promise(function(r){ setTimeout(r, 50); });
+      }
+      var li2 = document.getElementById('lbImg');
+      var open = !document.getElementById('whLightbox').hidden;
+      var lbW = li2 ? li2.naturalWidth : 0;
+      var lbH = li2 ? li2.naturalHeight : 0;
+      AR.onBack();
+      await new Promise(function(r){ setTimeout(r, 120); });
+      return { open: open, closed: !!document.getElementById('whLightbox').hidden, lbW: lbW, lbH: lbH };
+    })()`);
+    ok('点击配图打开全屏查看器并加载原图（1600×1200），返回键只关查看器不退出阅读页',
+      lbRes && lbRes.open && lbRes.closed && lbRes.lbW === 1600 && lbRes.lbH === 1200,
+      JSON.stringify(lbRes));
 
     /* 同步上云后校验云端 whisper_media 已存加密且尺寸小于本地原图 */
     await page.ev("AR.Whisper.syncNow()");
@@ -704,7 +715,7 @@ const TOAST_INFO = `(function(){
       return ent && ent.media && ent.media[0] ? ent.media[0].size : 0;
     })()`);
     ok('云同步仅上传压缩版密文至 whisper_media，本地原图保持完整',
-      !!(cloudMediaRow && cloudMediaRow.envelope && cloudMediaRow.size > 0 && mediaCheck.natW === 1600),
+      !!(cloudMediaRow && cloudMediaRow.envelope && cloudMediaRow.size > 0 && lbRes && lbRes.lbW === 1600),
       JSON.stringify({ cloudSize: cloudMediaRow && cloudMediaRow.size, localSize: localMediaLen }));
 
     /* 长按写评论 + 单条卡片图片生成 + 单条纯文本无 Markdown 符号 */
@@ -1111,7 +1122,7 @@ const TOAST_INFO = `(function(){
       window.__whisper.openBook(window.__e2eBkId);
       for (var i = 0; i < 30; i++) {
         var img = document.querySelector('#wBody .m-thumb[data-mid="' + mid + '"] img');
-        if (img && img.src && img.src.indexOf('data:image/png;base64,') === 0 && img.naturalWidth > 0) {
+        if (img && img.src && (img.src.indexOf('data:image/') === 0 || img.src.indexOf('blob:') === 0) && img.naturalWidth > 0) {
           return { loaded: true, w: img.naturalWidth, h: img.naturalHeight, tries: i + 1 };
         }
         await new Promise(function(r){ setTimeout(r, 50); });
@@ -1154,34 +1165,40 @@ const TOAST_INFO = `(function(){
       var bk = AR.Whisper.state().books.filter(function(b){ return b.name === '紫色书脊本'; })[0];
       var shBody = document.getElementById('shBody');
       shBody.scrollTop = 0;
-      shBody.dispatchEvent(new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaY: -130, deltaX: 0 }));
+      shBody.dispatchEvent(new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaY: -60, deltaX: 0 }));
+      var lightShown = !!(document.getElementById('shPullHint') && document.getElementById('shPullHint').classList.contains('on'));
+      await new Promise(function(r){ setTimeout(r, 220); });
+      for (var wi = 0; wi < 5; wi++) {
+        shBody.dispatchEvent(new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaY: -120, deltaX: 0 }));
+      }
       var hintShown = !!(document.getElementById('shPullHint') && document.getElementById('shPullHint').classList.contains('on'));
       var hintTxt = document.getElementById('shPullHint') ? document.getElementById('shPullHint').textContent : '';
       await new Promise(function(r){ setTimeout(r, 380); });
       return {
         spine: bk ? bk.spine : '',
+        lightShown: lightShown,
         hintShown: hintShown,
         hintTxt: hintTxt,
         bookCount: document.querySelectorAll('#shelfList .book').length
       };
     })()`);
-    ok('新建日记本支持自定义书脊配色，且书架顶部下拉可唤出同步刷新提示',
-      spineAndPullRes && spineAndPullRes.spine === '#7d6fb3' && spineAndPullRes.hintShown && spineAndPullRes.bookCount >= 2,
+    ok('新建日记本支持自定义书脊配色，且书架顶部轻触不误触发、用力下拉可唤出同步刷新提示',
+      spineAndPullRes && spineAndPullRes.spine === '#7d6fb3' && !spineAndPullRes.lightShown && spineAndPullRes.hintShown && spineAndPullRes.bookCount >= 2,
       JSON.stringify(spineAndPullRes));
 
     await page.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
     await sleep(140);
     const wideRes = await page.ev(`(async function(){
       document.getElementById('shNew').click();
-      await new Promise(function(r){ setTimeout(r, 240); });
+      await new Promise(function(r){ setTimeout(r, 260); });
       var r = document.getElementById('sheet').getBoundingClientRect();
       AR.onBack();
       await new Promise(function(r){ setTimeout(r, 120); });
-      return { width: Math.round(r.width), left: Math.round(r.left), right: Math.round(r.right) };
+      return { width: Math.round(r.width), left: Math.round(r.left), bottom: Math.round(r.bottom) };
     })()`);
     await page.send('Emulation.clearDeviceMetricsOverride');
-    ok('宽屏（1280×800）下 Whisper 弹层改为居中限宽弹窗而非铺满底栏',
-      wideRes && wideRes.width > 0 && wideRes.width <= 540 && wideRes.left > 200,
+    ok('宽屏（1280×800）下 Whisper 弹层保持底部滑出且居中限宽',
+      wideRes && wideRes.width > 0 && wideRes.width <= 540 && wideRes.left > 200 && Math.abs(wideRes.bottom - 800) <= 2,
       JSON.stringify(wideRes));
 
     /* ── 6. 控制台必须干净 ── */

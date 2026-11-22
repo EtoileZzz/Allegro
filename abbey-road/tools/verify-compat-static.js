@@ -1073,13 +1073,20 @@ ok('C14b Windows 四处版本号与 APP_VERSION 一致',
     && whCss.indexOf('Songti SC') >= 0
     && whCss.indexOf('min-width: 760px') >= 0);
 
-  ok('C233 Whisper 分层设置与全局触控板双指滑动 / 右键菜单适配契约',
+  ok('C233 Whisper 分层设置、阻尼双指横滑（列表行与阅读页目录）、15MB 超限自动压缩与缩略图懒加载契约',
     panels5.indexOf('whisperSettingsSub') >= 0
     && panels5.indexOf('data-wh-sub') >= 0
     && uiSrc.indexOf('data-swipe-row') >= 0
-    && uiSrc.indexOf('ev.deltaX') >= 0
+    && uiSrc.indexOf('wVLockUntil') >= 0
+    && uiSrc.indexOf('canPopView') < 0
     && uiSrc.indexOf('contextmenu') >= 0
-    && whJs.indexOf('contextmenu') >= 0);
+    && whJs.indexOf('contextmenu') >= 0
+    && whJs.indexOf('wheelState.ax') >= 0
+    && whJs.indexOf('whHasHScroll') >= 0
+    && whJs.indexOf('compressOversizeLocalImage') >= 0
+    && whJs.indexOf('单张图片超过 15 MB 限制') < 0
+    && whJs.indexOf('loadMediaThumb') >= 0
+    && whJs.indexOf('IntersectionObserver') >= 0);
 
 }
 
