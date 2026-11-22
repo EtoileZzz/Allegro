@@ -717,7 +717,11 @@
   function blobMediaList() {
     if (!cfg.baseUrl || !cfg.token) { return Promise.reject(new Error('还没配置同步')); }
     return apiCall('GET', '/blob/whisper/media').then(function (res) {
-      if (res.status === 404) { return { ids: [], items: [] }; }
+      if (res.status === 404) {
+        var eList404 = new Error('云端同步后端未升级，暂不支持图片同步');
+        eList404.code = 'UNSUPPORTED_MEDIA';
+        throw eList404;
+      }
       if (res.status !== 200) { throw classify(res); }
       var j = res.json || {};
       return { ids: Array.isArray(j.ids) ? j.ids : [], items: Array.isArray(j.items) ? j.items : [] };
@@ -727,7 +731,12 @@
   function blobMediaPull(id) {
     if (!cfg.baseUrl || !cfg.token) { return Promise.reject(new Error('还没配置同步')); }
     return apiCall('GET', '/blob/whisper/media/' + encodeURIComponent(id), null, null, MEDIA_NET_TIMEOUT).then(function (res) {
-      if (res.status === 404) { return null; }
+      if (res.status === 404) {
+        if (res.json && res.json.error === 'media not found') { return null; }
+        var ePull404 = new Error('云端同步后端未升级，暂不支持图片同步');
+        ePull404.code = 'UNSUPPORTED_MEDIA';
+        throw ePull404;
+      }
       if (res.status !== 200) { throw classify(res); }
       var env = res.json && res.json.envelope;
       if (!env) { return null; }

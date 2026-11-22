@@ -183,7 +183,7 @@ ok('R33 报告入口已导出', UI.indexOf('openYearReport: openYearReport') >= 
 ok('R34 CSS 有固定高度与报告样式', CSS.indexOf('.modal-card.modal-fixed') >= 0
   && CSS.indexOf('.tk-yr-kpis') >= 0 && CSS.indexOf('body[data-heat="lg"] .tk-yr-cell') >= 0);
 ok('R35 设置面板的作业统计按钮也能长按', PN.indexOf("openYearReport('hw')") >= 0);
-const verM = /APP_VERSION\s*=\s*'(\d+)\.(\d+)\.(\d+)([a-z]*)'/.exec(CORE);
+const verM = /APP_VERSION\s*=\s*'(\d+)\.(\d+)\.(\d+)([a-z]*\d*)'/.exec(CORE);
 const verOk = !!(verM && (
   Number(verM[1]) > 0
   || (Number(verM[1]) === 0 && (Number(verM[2]) > 5 || (Number(verM[2]) === 5 && Number(verM[3]) >= 3)))
