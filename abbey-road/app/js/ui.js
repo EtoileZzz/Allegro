@@ -1303,7 +1303,12 @@ var AR = window.AR || (window.AR = {});
   function bindAgendaLongPress(node, ev) {
     var timer = null, sx = 0, sy = 0;
     var cancel = function () { if (timer) { clearTimeout(timer); timer = null; } };
-    node.addEventListener('contextmenu', function (e) { e.preventDefault(); });
+    node.addEventListener('contextmenu', function (e) {
+      e.preventDefault();
+      cancel();
+      AR.Bridge.haptic('medium', node);
+      openAgendaActions(ev);
+    });
     node.addEventListener('pointerdown', function (e) {
       sx = e.clientX || 0; sy = e.clientY || 0;
       cancel();
@@ -2141,6 +2146,11 @@ var AR = window.AR || (window.AR = {});
     });
     node.addEventListener('click', function () {
       if (node.__swiped) { node.__swiped = false; return; }
+      openQuickTodoEdit(item);
+    });
+    node.addEventListener('contextmenu', function (ev) {
+      ev.preventDefault();
+      AR.Bridge.haptic('light', node);
       openQuickTodoEdit(item);
     });
     return node;
@@ -3412,6 +3422,7 @@ var AR = window.AR || (window.AR = {});
       if (Math.abs(e2.clientX - x0) > 10 || Math.abs(e2.clientY - y0) > 10) { cancel(); }
     }
     node.addEventListener('pointerdown', function (ev) {
+      if (ev.button) { return; }
       cancel();
       x0 = ev.clientX; y0 = ev.clientY;
       pid = ev.pointerId;
@@ -3433,7 +3444,12 @@ var AR = window.AR || (window.AR = {});
       node.addEventListener('pointerleave', cancel);
       node.addEventListener('lostpointercapture', cancel);
     });
-    node.addEventListener('contextmenu', function (ev) { ev.preventDefault(); });
+    node.addEventListener('contextmenu', function (ev) {
+      ev.preventDefault();
+      cancel();
+      AR.Bridge.haptic('medium', node);
+      fn();
+    });
   }
 
   /** 长按某个学期：改名 / 删除 / 取消（弹窗都是同一套统一动画） */
@@ -7488,7 +7504,9 @@ var AR = window.AR || (window.AR = {});
     var HIT = cfg.threshold || 64;
     var HOLD_MS = cfg.onHold ? (cfg.holdMs || 520) : 0;
     node.style.touchAction = 'pan-y';
+    node.setAttribute('data-swipe-row', '1');
     var x0 = 0, y0 = 0, dx = 0, armed = false, horizontal = false, raf = 0, holdTimer = 0;
+    var wTimer = null, wCoolUntil = 0, wActive = false;
     function shown() {
       var d = dx * FOLLOW;
       if (Math.abs(d) > MAX) { d = (d > 0 ? 1 : -1) * (MAX + (Math.abs(d) - MAX) * RUBBER); }
@@ -7550,6 +7568,52 @@ var AR = window.AR || (window.AR = {});
     }
     node.addEventListener('pointerup', finish);
     node.addEventListener('pointercancel', reset);
+    if (cfg.onHold) {
+      node.addEventListener('contextmenu', function (ev) {
+        ev.preventDefault();
+        reset();
+        AR.Bridge.haptic('medium', node);
+        cfg.onHold();
+      });
+    }
+    node.addEventListener('wheel', function (ev) {
+      if (ev.ctrlKey || Date.now() < wCoolUntil) { return; }
+      if (Math.abs(ev.deltaX) <= Math.abs(ev.deltaY) * 1.25 || Math.abs(ev.deltaX) < 1) {
+        if (wActive && Math.abs(ev.deltaY) > 6) {
+          clearTimeout(wTimer); wTimer = null; wActive = false;
+          slideBackRow(node, shown()); reset();
+        }
+        return;
+      }
+      if (ev.cancelable) { ev.preventDefault(); }
+      ev.stopPropagation();
+      if (!wActive) {
+        wActive = true; horizontal = true; node.__swiped = true; dx = 0;
+        node.classList.add('swiping');
+      }
+      dx -= ev.deltaX * 0.9;
+      if (!raf) { raf = requestAnimationFrame(paint); }
+      clearTimeout(wTimer);
+      wTimer = setTimeout(function () {
+        wTimer = null;
+        if (!wActive) { return; }
+        wActive = false;
+        var d = shown();
+        var hit = Math.abs(d) >= HIT;
+        var dir = d > 0 ? 1 : -1;
+        if (hit) { wCoolUntil = Date.now() + 550; }
+        if (!hit) { slideBackRow(node, d); reset(); return; }
+        if (cfg.flyOut) {
+          armed = false;
+          if (raf) { cancelAnimationFrame(raf); raf = 0; }
+          flyOutTask(node, dir, d, function () { if (cfg.onCommit) { cfg.onCommit(); } });
+          return;
+        }
+        slideBackRow(node, d);
+        reset();
+        if (cfg.onCommit) { cfg.onCommit(); }
+      }, 140);
+    }, { passive: false });
   }
 
   /** 没划到位 / 需要二次确认：滑回原位（统一曲线） */
@@ -10047,6 +10111,40 @@ var AR = window.AR || (window.AR = {});
         if (!closeModal()) { if (Layout.expanded) { setExpanded(null); } }
       }
     });
+    /* 触控板双指右滑返回（关弹窗 / 选色器 / 设置二级页，不误退出应用） */
+    (function () {
+      var accX = 0, idleT = null, coolUntil = 0;
+      function hasHScroll(el) {
+        while (el && el !== document.body && el !== document.documentElement) {
+          if (el.getAttribute && el.getAttribute('data-swipe-row')) { return true; }
+          if (el.scrollWidth > el.clientWidth + 2) {
+            var st = window.getComputedStyle ? getComputedStyle(el) : null;
+            if (st && (st.overflowX === 'auto' || st.overflowX === 'scroll')) { return true; }
+          }
+          el = el.parentElement;
+        }
+        return false;
+      }
+      function canPopView() {
+        if (document.querySelector('.cp-root')) { return true; }
+        if (modalOpen()) { return true; }
+        if (currentView === 'settings' && !document.querySelector('.set-home')) { return true; }
+        return false;
+      }
+      document.addEventListener('wheel', function (e) {
+        if (e.ctrlKey || document.body.classList.contains('wh-open') || Date.now() < coolUntil) { return; }
+        if (Math.abs(e.deltaX) <= Math.abs(e.deltaY) * 1.4 || Math.abs(e.deltaX) < 1) { return; }
+        if (hasHScroll(e.target) || !canPopView()) { return; }
+        accX += e.deltaX;
+        clearTimeout(idleT);
+        idleT = setTimeout(function () { accX = 0; }, 160);
+        if (accX < -95) {
+          accX = 0; coolUntil = Date.now() + 500;
+          if (e.cancelable) { e.preventDefault(); }
+          if (AR.onBack) { AR.onBack(); }
+        }
+      }, { passive: false });
+    })();
     // 调休 / 借课：默认来源用"当前正在看的那一天"
     var dsBtn = $('btnDayShift');
     if (dsBtn) {
@@ -11850,6 +11948,12 @@ var AR = window.AR || (window.AR = {});
     node.addEventListener('pointerup', clear);
     node.addEventListener('pointercancel', clear);
     node.addEventListener('pointerleave', clear);
+    node.addEventListener('contextmenu', function (e) {
+      e.preventDefault();
+      clear();
+      AR.Bridge.haptic('medium', node);
+      fn();
+    });
   }
   /* ── 迷你格：最近 7 天（0.4.2 那种大格：撑满宽度、写星期字 + 次数） ── */
   function tkMiniGrid(t) {

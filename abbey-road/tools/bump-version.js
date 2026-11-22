@@ -11,7 +11,7 @@ const path = require('path');
 const root = path.resolve(__dirname, '..');
 const next = process.argv[2];
 const code = process.argv[3];
-if (!/^\d+\.\d+\.\d+([a-z]+)?$/.test(next || '')) { throw new Error('用法：node tools/bump-version.js 0.2.5 16（小修订可写 0.3.2a / 0.4.0beta）'); }
+if (!/^\d+\.\d+\.\d+([a-z]+\d*)?$/.test(next || '')) { throw new Error('用法：node tools/bump-version.js 0.2.5 16（小修订可写 0.3.2a / 0.5.6beta1）'); }
 if (!/^\d+$/.test(code || '')) { throw new Error('缺少 Android versionCode'); }
 
 function read(p) {

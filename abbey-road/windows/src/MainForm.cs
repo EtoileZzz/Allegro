@@ -313,6 +313,7 @@ namespace Allegro
                 core.Settings.IsZoomControlEnabled = false;
                 core.Settings.AreBrowserAcceleratorKeysEnabled = true;
                 core.Settings.IsSwipeNavigationEnabled = false;
+                try { core.Settings.IsPinchZoomEnabled = false; } catch (Exception) { }
                 core.SetVirtualHostNameToFolderMapping(AppPaths.Host, _webRoot,
                     CoreWebView2HostResourceAccessKind.Allow);
 

@@ -314,12 +314,14 @@ function makeDevice(cloud, name, withWhisper) {
   }
   const dev = {
     name: name,
+    AR: AR,
     Sync: AR.Sync,
     Whisper: AR.Whisper,
     __whisper: sandbox.__whisper,
     ls: data,
     $: dom ? dom.$ : null,
-    doc: dom ? dom.document : null
+    doc: dom ? dom.document : null,
+    setFetch: function (fn) { sandbox.fetch = fn || fetchShim; }
   };
   dev.setup = function (pass) {
     dev.Sync.setConfig({
@@ -948,6 +950,20 @@ function payload(books, entries, at) { return { books: books, entries: entries, 
       mList.ids.indexOf(mid) >= 0 && mPull && mPull.dataUrl === fakeUrl && mPull.compressed === true
       && dbRow && dbRow.envelope.indexOf(fakeUrl) < 0,
       JSON.stringify({ ids: mList.ids, hasUrl: !!(mPull && mPull.dataUrl) }));
+
+    // 区分「已升级后端缺这张图 (404 media not found)」与「未升级后端无此路由 (404 not found)」
+    const missingPull = await b.Sync.blobMediaPull('m_nonexistent_id');
+    b.setFetch(async () => ({
+      status: 404,
+      text: () => Promise.resolve(JSON.stringify({ error: 'not found' }))
+    }));
+    let errListCode = '', errPullCode = '';
+    try { await b.Sync.blobMediaList(); } catch (e1) { errListCode = e1 && e1.code ? e1.code : String(e1); }
+    try { await b.Sync.blobMediaPull('m_test_old_backend'); } catch (e2) { errPullCode = e2 && e2.code ? e2.code : String(e2); }
+    b.setFetch(null);
+    ok('W10c 后端返回 media not found 时判空，后端未升级返回 404 not found 时明确报错 UNSUPPORTED_MEDIA',
+      missingPull === null && errListCode === 'UNSUPPORTED_MEDIA' && errPullCode === 'UNSUPPORTED_MEDIA',
+      JSON.stringify({ missingPull, errListCode, errPullCode }));
   }
 
   /* ── W11–W12：私密笔记本防漏 & 每本 sortDir & Markdown/JSON 导入去重 ── */
@@ -1109,6 +1125,37 @@ function payload(books, entries, at) { return { books: books, entries: entries, 
       ls0 && ls0.enabled === true && ls0.unlocked === false && ls0.hasPin === false && ls0.bio === false
       && savedFont === 'serif' && afterPinFont === 'serif',
       JSON.stringify({ ls0, savedFont, afterPinFont }));
+  }
+
+  /* ── W16：有生物识别但未设 PIN 时访问/创建私密笔记本必须强制设 PIN + 自定义书脊色同步 ── */
+  {
+    const cloud = await makeCloud();
+    const a = makeDevice(cloud, 'SECPIN1', true);
+    const b = makeDevice(cloud, 'SECPIN2', true);
+    a.setup(); b.setup();
+    await a.openAndSkip();
+    await b.openAndSkip();
+
+    // 开启硬件生物识别能力（但未设 PIN）：unlockSecret 必须进设置 PIN 界面（而非直接用生物识别放行）
+    a.AR.Bridge.canBiometric = function () { return true; };
+    const stInit = a.Whisper.state();
+    stInit.lock.bio = true;
+    stInit.lock.hash = '';
+    a.__whisper.persist();
+    a.__whisper.unlockSecret();
+    await sleep(30);
+    const lockTitle = a.$('lockTitle') ? a.$('lockTitle').textContent : '';
+    const bioHidden = a.$('bioBtn') ? a.$('bioBtn').style.display === 'none' : false;
+
+    const stCustom = a.Whisper.state();
+    stCustom.books.push({ id: 'bspine', name: '自定义色本', spine: '#7d6fb3', sortDir: 'desc', hidden: false, updatedMs: Date.now() });
+    a.__whisper.persist();
+    await a.Whisper.syncNow();
+    await b.Whisper.syncNow();
+    const syncedBook = b.Whisper.state().books.find((x) => x.id === 'bspine');
+    ok('W16 未设 PIN 时解锁私密模式强制要求设置 6 位 PIN（不可仅靠生物识别绕过），自定义书脊色完整同步',
+      lockTitle.indexOf('设置 6 位 PIN') >= 0 && bioHidden && syncedBook && syncedBook.spine === '#7d6fb3',
+      JSON.stringify({ lockTitle, bioHidden, syncedSpine: syncedBook && syncedBook.spine }));
   }
 
   /* ── 汇总 ── */
