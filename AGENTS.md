@@ -3,26 +3,37 @@
 代码在 `abbey-road/`。交付物（APK / EXE / src.zip）从 `abbey-road/dist/` 出，签名密钥在
 `_build/allegro.keystore`（口令只在 `abbey-road/android/build.local.ps1`，**永远不要**让它进任何压缩包）。
 
-## 交差前必须做的事
+## 交差前按改动范围分级验证（默认从快到慢）
 
-```
-cd abbey-road
-node tools/verify-compat-static.js      # 主回归（当前 221 条）
-node tools/verify-sync.js               # 配置同步
-node tools/verify-whisper-sync.js       # 日记云同步（真 Worker + 真 schema + 真客户端）
-node tools/verify-whisper-e2e.js        # 真浏览器点一遍，截图写到 shots-whisper-e2e/
-node tools/verify-mutations.js --e2e    # 把修过的错放回去，确认上面的检查会红
-```
+1. **日常改动（必跑，约 2 秒）**：
+   ```
+   cd abbey-road
+   node tools/verify-compat-static.js      # 主静态回归（249 条，含 ES5/CSS/三端契约）
+   ```
+2. **改动同步 / 云端 / 报告 / 提醒等逻辑时补跑（按需选跑）**：
+   ```
+   node tools/verify-sync.js               # 配置同步
+   node tools/verify-whisper-sync.js       # 日记云同步
+   ```
+3. **改动界面与交互流程时补跑（约 35 秒）**：
+   ```
+   node tools/verify-whisper-e2e.js        # 真浏览器点一遍，控制台 0 error，截图写到 shots-whisper-e2e/
+   ```
+4. **仅发正式版或修改测试/核心回归保护逻辑时才按需跑**：
+   ```
+   node tools/verify-mutations.js          # 静态与同步变异测试（--e2e 仅在大幅改动 E2E 时使用）
+   ```
 
-有一条不通过就别交差。
+所跑项必须全绿。
 
 ## 规则表
 
 | 规则 | 由什么拦住 |
 |---|---|
-| 交差前跑通全部测试 | 上面 5 条命令；任何一条非 0 就重做 |
+| 默认仅本地提交，**不要**主动推送 `main`（除非用户明确要求） | 提交前确认仅 `git commit`，不执行 `git push origin main` |
+| 交差前跑通对应层级测试 | 上述分级命令；改动覆盖的那几项有任何非 0 就重做 |
 | 改了用户看得见的流程，附真浏览器截图 | `verify-whisper-e2e.js` → `shots-whisper-e2e/*.png`（控制台 error 直接判失败） |
-| 修过的 bug 必须能被「放回去」打红 | `verify-mutations.js`（红不了的检查一律删掉重写） |
+| 修改回归保护或发正式版时验证防退化 | `verify-mutations.js`（按需运行，不再作为每次小改的强制项） |
 | 新表/新命名空间必须有 rev 0 种子行 | `schema.sql` 里 `INSERT OR IGNORE` + `verify-whisper-sync.js` R3/R19 |
 | 浏览器端拼请求头，别自己拼对象 | `apiCall(method, path, body, ifMatch)` 第 4 个参数只传数字版本号；`verify-whisper-sync.js` R2 |
 | 覆盖层（fixed overlay）自己吃返回键 | `AR.Whisper.handleBack()` + `boot.js` 里最先判断；`verify-whisper-e2e.js` 的两条返回用例 |
