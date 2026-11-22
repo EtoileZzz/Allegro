@@ -98,8 +98,8 @@ const core = fs.readFileSync(path.join(appDir, 'js', 'core.js'), 'utf8');
 const ver = (/var APP_VERSION = '([^']+)'/.exec(core) || [])[1];
 ok('C11 APP_VERSION 能读到', !!ver, 'ver=' + ver);
 const html = fs.readFileSync(path.join(appDir, 'index.html'), 'utf8');
-const badV = (html.match(/\?v=(?![\d.]+[a-z]?)/g) || []);
-const versions = Array.from(new Set((html.match(/\?v=([\d.]+[a-z]?)/g) || []).map(function (s) { return s.replace('?v=', ''); })));
+const badV = (html.match(/\?v=(?![\d.]+(?:[a-z]+\d*)?)/g) || []);
+const versions = Array.from(new Set((html.match(/\?v=([\d.]+(?:[a-z]+\d*)?)/g) || []).map(function (s) { return s.replace('?v=', ''); })));
 ok('C12 index.html 所有 ?v= 都指向 ' + ver,
   versions.length > 0 && versions.every(function (v) { return v === ver; }),
   versions.join(', '));
@@ -118,7 +118,7 @@ const winInst = fs.readFileSync(path.join(appDir, '..', 'windows', 'installer', 
 ok('C14b Windows 四处版本号与 APP_VERSION 一致',
   (/FallbackVersion = "([^"]+)"/.exec(winAppPaths) || [])[1] === ver
   && (/\$version\s*=\s*'([^']+)'/.exec(winBuildPs1) || [])[1] === ver
-  && (/v([\d.]+[a-z]*)/.exec(winReadme) || [])[1] === ver
+  && (/v([\d.]+[a-z]*\d*)/.exec(winReadme) || [])[1] === ver
   && (/internal const string Version = "([^"]+)"/.exec(winInst) || [])[1] === ver,
   'ver=' + ver);
 
@@ -1048,6 +1048,38 @@ ok('C14b Windows 四处版本号与 APP_VERSION 一致',
     && whJs.indexOf('pullMediaFromCloud') >= 0
     && whJs.indexOf('sheetOpenedAt') >= 0
     && whJs.indexOf('copyWithMeta') >= 0);
+
+  /* ── v0.5.6+ 体验与原生桌面能力升级契约 ── */
+  const appDelM = fs.existsSync(path.join(root5, '../macos/src/AppDelegate.m'))
+    ? fs.readFileSync(path.join(root5, '../macos/src/AppDelegate.m'), 'utf8') : '';
+  const winHelloCs = fs.existsSync(path.join(root5, 'windows/src/WindowsHello.cs'))
+    ? fs.readFileSync(path.join(root5, 'windows/src/WindowsHello.cs'), 'utf8') : '';
+  const mainFormCs = fs.readFileSync(path.join(root5, 'windows/src/MainForm.cs'), 'utf8');
+  const uiSrc = fs.readFileSync(path.join(appDir, 'js/ui.js'), 'utf8');
+
+  ok('C231 Mac LocalAuthentication / Windows Hello 原生生物识别与触控板捏合禁用对齐',
+    appDelM.indexOf('LAPolicyDeviceOwnerAuthentication') >= 0
+    && appDelM.indexOf('magnifyWithEvent:') >= 0
+    && winHelloCs.indexOf('IUserConsentVerifierInterop') >= 0
+    && mainFormCs.indexOf('IsPinchZoomEnabled = false') >= 0
+    && bridge5.indexOf('refreshBiometric: refreshBiometric') >= 0
+    && bridge5.indexOf('onBiometricReady: onBiometricReady') >= 0);
+
+  ok('C232 私密笔记本强制先设 PIN、书脊自定义配色、书架下拉刷新与灯箱手势契约',
+    whJs.indexOf('if (!S.lock.hash)') >= 0
+    && whJs.indexOf('SPINE_COLORS') >= 0
+    && whJs.indexOf('shPullHint') >= 0
+    && whJs.indexOf('__allegroTrackpadMagnify') >= 0
+    && whCss.indexOf('Songti SC') >= 0
+    && whCss.indexOf('min-width: 760px') >= 0);
+
+  ok('C233 Whisper 分层设置与全局触控板双指滑动 / 右键菜单适配契约',
+    panels5.indexOf('whisperSettingsSub') >= 0
+    && panels5.indexOf('data-wh-sub') >= 0
+    && uiSrc.indexOf('data-swipe-row') >= 0
+    && uiSrc.indexOf('ev.deltaX') >= 0
+    && uiSrc.indexOf('contextmenu') >= 0
+    && whJs.indexOf('contextmenu') >= 0);
 
 }
 

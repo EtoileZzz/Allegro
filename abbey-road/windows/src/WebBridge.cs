@@ -55,6 +55,27 @@ namespace Allegro
 
             try
             {
+                string methodLower = (method ?? "").ToLowerInvariant();
+                if (methodLower == "canbiometric")
+                {
+                    System.Threading.ThreadPool.QueueUserWorkItem(delegate
+                    {
+                        bool avail = WindowsHello.IsAvailable();
+                        BeginInvoke(delegate { Reply(id, avail); });
+                    });
+                    return;
+                }
+                if (methodLower == "biometricverify")
+                {
+                    IntPtr hwnd = _form != null && !_form.IsDisposed ? _form.Handle : IntPtr.Zero;
+                    string reason = Str(args, 0);
+                    System.Threading.ThreadPool.QueueUserWorkItem(delegate
+                    {
+                        bool verified = WindowsHello.RequestVerification(hwnd, reason);
+                        BeginInvoke(delegate { Reply(id, verified); });
+                    });
+                    return;
+                }
                 object result = Dispatch(method, args);
                 Reply(id, result);
             }

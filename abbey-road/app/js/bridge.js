@@ -47,7 +47,8 @@ var AR = window.AR || (window.AR = {});
   }
 
   /** 统一调用入口 */
-  function call(method, args) {
+  function call(method, args, timeoutMs) {
+    var waitMs = (typeof timeoutMs === 'number' && timeoutMs > 0) ? timeoutMs : 8000;
     args = args || [];
     if (hasAndroid) {
       try {
@@ -72,7 +73,7 @@ var AR = window.AR || (window.AR = {});
         }
         setTimeout(function () {
           if (pending[id]) { delete pending[id]; resolve(null); }
-        }, 8000);
+        }, waitMs);
       });
     }
     return Promise.resolve(null);
@@ -375,8 +376,44 @@ var AR = window.AR || (window.AR = {});
   }
 
 
-  /* ── 生物识别（Whisper 解锁用；Android 走 BiometricPrompt，Windows/Web 明确不支持） ── */
+  /* ── 生物识别（Whisper 解锁用；Android 走 BiometricPrompt，Mac 走 LocalAuthentication，Windows 走 Windows Hello） ── */
   var bioPending = {};
+  var cachedBioAvail = false;
+  var cachedBioChecked = false;
+  var bioListeners = [];
+  function notifyBioListeners() {
+    for (var i = 0; i < bioListeners.length; i++) {
+      try { bioListeners[i](cachedBioAvail); } catch (e) { }
+    }
+  }
+  function refreshBiometric() {
+    if (hasAndroid) { return Promise.resolve(canBiometric()); }
+    if (hasWebView2) {
+      return call('canbiometric', []).then(function (ok) {
+        cachedBioAvail = (ok === true || ok === 'true');
+        cachedBioChecked = true;
+        notifyBioListeners();
+        return cachedBioAvail;
+      }, function () {
+        cachedBioChecked = true;
+        return cachedBioAvail;
+      });
+    }
+    return Promise.resolve(false);
+  }
+  function onBiometricReady(fn) {
+    if (typeof fn !== 'function') { return; }
+    bioListeners.push(fn);
+    if (cachedBioChecked) {
+      setTimeout(function () { try { fn(cachedBioAvail); } catch (e) { } }, 0);
+    }
+  }
+  if (hasWebView2) {
+    call('platform', []).then(function (p) {
+      if (p === 'macos' || p === 'windows') { PLATFORM = p; }
+    });
+    refreshBiometric();
+  }
   window.__whBioResult = function (id, ok) {
     var fn = bioPending[id];
     if (fn) { delete bioPending[id]; fn(!!ok); }
@@ -388,19 +425,29 @@ var AR = window.AR || (window.AR = {});
       }
       return typeof window.ARBridge.biometricVerify === 'function';
     }
+    if (hasWebView2) { return !!cachedBioAvail; }
     return false;
   }
-  function biometricVerify() {
-    if (!canBiometric()) { return Promise.resolve(false); }
-    if (hasAndroid && window.ARBridge && typeof window.ARBridge.biometricVerify === 'function') {
-      return new Promise(function (resolve) {
-        var id = 'bio' + (++seq);
-        bioPending[id] = resolve;
-        try { window.ARBridge.biometricVerify(id); } catch (e) { delete bioPending[id]; resolve(false); }
-        setTimeout(function () {
-          if (bioPending[id]) { delete bioPending[id]; resolve(false); }
-        }, 60000);
-      });
+  function biometricVerify(reason) {
+    if (hasAndroid) {
+      if (!canBiometric()) { return Promise.resolve(false); }
+      if (window.ARBridge && typeof window.ARBridge.biometricVerify === 'function') {
+        return new Promise(function (resolve) {
+          var id = 'bio' + (++seq);
+          bioPending[id] = resolve;
+          try { window.ARBridge.biometricVerify(id); } catch (e) { delete bioPending[id]; resolve(false); }
+          setTimeout(function () {
+            if (bioPending[id]) { delete bioPending[id]; resolve(false); }
+          }, 60000);
+        });
+      }
+      return Promise.resolve(false);
+    }
+    if (hasWebView2) {
+      if (cachedBioChecked && !cachedBioAvail) { return Promise.resolve(false); }
+      return call('biometricverify', [String(reason || '验证身份以解锁 Whisper')], 60000).then(function (ok) {
+        return ok === true || ok === 'true';
+      }, function () { return false; });
     }
     return Promise.resolve(false);
   }
@@ -418,6 +465,8 @@ var AR = window.AR || (window.AR = {});
     visualPulse: visualPulse,
     copy: copy,
     canBiometric: canBiometric,
+    refreshBiometric: refreshBiometric,
+    onBiometricReady: onBiometricReady,
     biometricVerify: biometricVerify,
     share: share,
     shareFile: shareFile,

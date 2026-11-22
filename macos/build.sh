@@ -36,7 +36,7 @@ rm -rf "$BUILD_TMP"
 mkdir -p "$BUILD_TMP" "$DIST_DIR"
 
 COMMON_CFLAGS=(-fobjc-arc -O2 -Wall -Wextra -Wno-unused-parameter -isysroot "$SDK_PATH")
-COMMON_LDFLAGS=(-isysroot "$SDK_PATH" -framework Cocoa -framework WebKit -framework QuartzCore -framework UserNotifications)
+COMMON_LDFLAGS=(-isysroot "$SDK_PATH" -framework Cocoa -framework WebKit -framework QuartzCore -framework UserNotifications -framework LocalAuthentication)
 
 echo "== Compiling x86_64 =="
 "$CLANG" -target x86_64-apple-macos10.15 "${COMMON_CFLAGS[@]}" -c "$SCRIPT_DIR/src/AppDelegate.m" -o "$BUILD_TMP/AppDelegate_x86.o"

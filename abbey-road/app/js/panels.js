@@ -770,10 +770,12 @@ var AR = window.AR || (window.AR = {});
      改一项只重渲染当前页（不再整页重建），并保住滚动位置 —— 不再跳回顶部。 */
 
   var settingsCat = null;      // null = 首页；否则是当前分类 key
+  var whisperSettingsSub = null; // null = Whisper 设置总览；否则是子分组 key
   var syncTab = 'sync';        // 「数据与同步」二级页的页内标签
   var settingsSearchQ = '';
   var pendingHighlight = '';
   var searchTimer = null;      // 设置搜索的 200ms 防抖（见 settingsSearchBox）
+  var bioSubBound = false;
 
   /** 分类列表：固定的 7 个 + 开发者模式开启时追加 1 个独立分类（无高频项） */
   function settingsCats() {
@@ -1163,6 +1165,7 @@ var AR = window.AR || (window.AR = {});
     if (settingsCat === 'whisper' && key !== 'whisper' && AR.Whisper && AR.Whisper.relock) {
       try { AR.Whisper.relock(); } catch (e) { }
     }
+    whisperSettingsSub = null;
     settingsCat = key;
     renderSettings();
     var b = $('settingsBody');
@@ -1175,6 +1178,7 @@ var AR = window.AR || (window.AR = {});
     if (settingsCat === 'whisper' && AR.Whisper && AR.Whisper.relock) {
       try { AR.Whisper.relock(); } catch (e) { }
     }
+    whisperSettingsSub = null;
     settingsCat = null;
     renderSettings();
     var b = $('settingsBody');
@@ -1188,6 +1192,14 @@ var AR = window.AR || (window.AR = {});
    */
   function settingsBackStep() {
     if (!settingsCat) { return false; }
+    if (settingsCat === 'whisper' && whisperSettingsSub) {
+      whisperSettingsSub = null;
+      renderSettings();
+      var b = $('settingsBody');
+      if (b) { b.scrollTop = 0; }
+      playSettingsEnter();
+      return true;
+    }
     settingsGoHome();
     return true;
   }
@@ -1197,6 +1209,7 @@ var AR = window.AR || (window.AR = {});
     if (settingsCat === 'whisper' && AR.Whisper && AR.Whisper.relock) {
       try { AR.Whisper.relock(); } catch (e) { }
     }
+    whisperSettingsSub = null;
     settingsCat = null;
     settingsSearchQ = '';
   }
@@ -1383,8 +1396,16 @@ var AR = window.AR || (window.AR = {});
     }
   }
 
-  /* Whisper：入口在长按底栏「导入 / 我的」；设置用应用原生组件，不再自建一套 */
+  /* Whisper：入口在长按底栏「导入 / 我的」；设置用应用原生组件，按分组分层展示 */
   function panelWhisper() {
+    if (!bioSubBound && AR.Bridge && AR.Bridge.onBiometricReady) {
+      bioSubBound = true;
+      AR.Bridge.onBiometricReady(function () {
+        if (settingsCat === 'whisper' && AR.UI && AR.UI.currentView && AR.UI.currentView() === 'settings') {
+          renderSettings();
+        }
+      });
+    }
     var box = el('<div></div>');
     if (!AR.Whisper || !AR.Whisper.state) {
       box.appendChild(el('<p class="muted" style="margin:6px 0 0;font-size:12px">Whisper 还没加载好</p>'));
@@ -1445,122 +1466,215 @@ var AR = window.AR || (window.AR = {});
       if (typeof c.showMedia !== 'boolean') { c.showMedia = true; }
       return c;
     }
+    function whBioName() {
+      var plat = (AR.Bridge && AR.Bridge.platform) ? AR.Bridge.platform() : '';
+      if (plat === 'macos') { return 'Touch ID / 系统密码'; }
+      if (plat === 'windows') { return 'Windows Hello'; }
+      return '生物识别';
+    }
 
-    box.appendChild(el('<div class="field-label">模式</div>'));
-    box.appendChild(segmented([
-      { label: '跟随应用', value: 'app' }, { label: '纸', value: 'paper' }, { label: '夜', value: 'night' }
-    ], WS.theme.mode || 'app', function (v) { WS.theme.mode = v; WS.theme.name = ''; commit(); }));
+    var canBio = !!(AR.Bridge && AR.Bridge.canBiometric && AR.Bridge.canBiometric());
+    var bioName = whBioName();
+    var cardCfg = ensureCardCfg();
+    var whSyncCfg = (AR.Sync && AR.Sync.config) ? AR.Sync.config() : null;
 
-    var tokens = [
-      ['主文字 / 深色', 'base', 'dark'], ['浅色背景', 'base', 'light'], ['次级灰', 'base', 'mid'], ['微妙背景', 'base', 'subtle'],
-      ['主强调', 'accent', 'a1'], ['次强调', 'accent', 'a2'], ['第三强调', 'accent', 'a3']
-    ];
-    for (var ti = 0; ti < tokens.length; ti++) {
-      (function (tk) {
-        var cur = WS.theme[tk[1]][tk[2]];
-        var row = el('<div class="setting-row"><div class="setting-text"><div class="t">' + esc(tk[0]) + '</div><div class="d">' + String(cur).toUpperCase() + '</div></div></div>');
-        var dot = el('<span style="display:inline-block;width:18px;height:18px;border-radius:50%;background:' + cur + ';border:1px solid rgba(0,0,0,.15)"></span>');
-        var btn = el('<button class="chip-btn" type="button">选色</button>');
-        btn.addEventListener('click', function () {
-          AR.Bridge.haptic('light', btn);
-          AR.UI.openColorPicker(cur, function (hex) {
-            WS.theme[tk[1]][tk[2]] = hex;
-            WS.theme.name = '';
-            cur = hex;
-            dot.style.background = hex;
-            row.querySelector('.d').textContent = String(hex).toUpperCase();
+    if (!whisperSettingsSub) {
+      var modeLabel = ({ app: '跟随应用', paper: '纸', night: '夜' })[WS.theme.mode || 'app'] || '跟随应用';
+      var dotColors = [WS.theme.base.dark, WS.theme.base.light, WS.theme.accent.a1, WS.theme.accent.a2, WS.theme.accent.a3];
+      var dotHtml = dotColors.map(function (c) {
+        return '<span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:' + esc(c) + ';border:1px solid rgba(0,0,0,.15);margin-right:3px;vertical-align:middle"></span>';
+      }).join('');
+      var shelfLbl = ({ hero: '书架', grid2: '双列', min: '极简' })[WS.opts.shelf || 'hero'] || '书架';
+      var layoutLbl = WS.opts.layout === 'C' ? '卡片流' : '纸感';
+      var fontLbl = WS.opts.font === 'serif' ? '衬线宋' : '手机字体';
+      var mdLbl = WS.opts.mdEnabled !== false ? 'Markdown 开' : '纯文本';
+      var cardFlags = ['frame', 'renderMd', 'showDate', 'showTime', 'showComments', 'showMedia', 'showPersona', 'showFooter'];
+      var cardOnCnt = 0;
+      for (var fi = 0; fi < cardFlags.length; fi++) { if (cardCfg[cardFlags[fi]]) { cardOnCnt++; } }
+      var ratioLbl = ({ auto: '自适应', '3:4': '3:4', '1:1': '1:1' })[cardCfg.ratio] || '自适应';
+      var secDesc = (WS.lock && WS.lock.enabled ? '锁屏已开启' : '锁屏已关闭')
+        + ' · ' + (WS.lock && WS.lock.hash ? '已设 PIN' : '未设 PIN')
+        + ' · ' + (canBio ? (bioName + (WS.lock && WS.lock.bio ? '开' : '关')) : '无硬件生物识别');
+      var syncDesc = whSyncCfg
+        ? ((whSyncCfg.syncWhisperEnabled !== false ? '日记云同步开' : '日记云同步关')
+          + ' · ' + (whSyncCfg.syncWhisperMedia !== false ? '图片同步开' : '图片同步关'))
+        : '本地加密存储 · 导入 / 导出 / 回收站';
+
+      var subCards = [
+        { key: 'appearance', icon: '🎨', label: '外观与配色', desc: '模式：' + modeLabel + ' · 自定义 7 项色彩与背景', extra: dotHtml },
+        { key: 'reading', icon: '📖', label: '阅读与写作', desc: shelfLbl + ' · ' + layoutLbl + ' · ' + fontLbl + ' · ' + mdLbl },
+        { key: 'card', icon: '🖼️', label: '生成图片默认项', desc: '默认比例 ' + ratioLbl + ' · 已开启 ' + cardOnCnt + '/' + cardFlags.length + ' 项元素' },
+        { key: 'security', icon: '🔐', label: '锁屏与安全', desc: secDesc },
+        { key: 'sync', icon: '☁️', label: '同步与数据', desc: syncDesc }
+      ];
+
+      var gridWrap = el('<div style="display:flex;flex-direction:column;gap:10px;margin-top:2px"></div>');
+      for (var si = 0; si < subCards.length; si++) {
+        (function (sc) {
+          var card = el('<div class="set-cat" data-wh-sub="' + esc(sc.key) + '"></div>');
+          var head = el('<button class="set-cat-head" type="button">'
+            + '<span class="set-cat-ico">' + sc.icon + '</span>'
+            + '<span class="set-cat-main"><b>' + esc(sc.label) + '</b><i>' + esc(sc.desc) + '</i>'
+            + (sc.extra ? '<span style="display:block;margin-top:4px">' + sc.extra + '</span>' : '')
+            + '</span>'
+            + '<span class="set-cat-go">进入 ›</span></button>');
+          head.addEventListener('click', function () {
+            AR.Bridge.haptic('light', head);
+            whisperSettingsSub = sc.key;
+            renderSettings();
+            var bd = $('settingsBody');
+            if (bd) { bd.scrollTop = 0; }
+            playSettingsEnter();
+          });
+          card.appendChild(head);
+          gridWrap.appendChild(card);
+        })(subCards[si]);
+      }
+      box.appendChild(gridWrap);
+      box.appendChild(el('<p class="muted" style="margin:12px 0 0;font-size:12px">热力图大小跟随「外观 → 热力图大小」的全局设置；日记数据独立加密存储，与主课表同步及「清空所有数据」完全隔离。</p>'));
+      return panel('Whisper', box, 'whisper');
+    }
+
+    var subTitles = {
+      appearance: '外观与配色',
+      reading: '阅读与写作',
+      card: '生成图片默认项',
+      security: '锁屏与安全',
+      sync: '同步与数据'
+    };
+    var backRow = el('<div style="display:flex;align-items:center;gap:8px;margin-bottom:12px">'
+      + '<button class="chip-btn" type="button" id="whSubBack">‹ Whisper 设置</button>'
+      + '<span style="font-size:13px;font-weight:700;color:var(--text-primary)">' + esc(subTitles[whisperSettingsSub] || '') + '</span></div>');
+    backRow.querySelector('#whSubBack').addEventListener('click', function () {
+      AR.Bridge.haptic('light', backRow);
+      settingsBackStep();
+    });
+    box.appendChild(backRow);
+
+    if (whisperSettingsSub === 'appearance') {
+      box.appendChild(el('<div class="field-label">模式</div>'));
+      box.appendChild(segmented([
+        { label: '跟随应用', value: 'app' }, { label: '纸', value: 'paper' }, { label: '夜', value: 'night' }
+      ], WS.theme.mode || 'app', function (v) { WS.theme.mode = v; WS.theme.name = ''; commit(); }));
+
+      var tokens = [
+        ['主文字 / 深色', 'base', 'dark'], ['浅色背景', 'base', 'light'], ['次级灰', 'base', 'mid'], ['微妙背景', 'base', 'subtle'],
+        ['主强调', 'accent', 'a1'], ['次强调', 'accent', 'a2'], ['第三强调', 'accent', 'a3']
+      ];
+      for (var ti = 0; ti < tokens.length; ti++) {
+        (function (tk) {
+          var cur = WS.theme[tk[1]][tk[2]];
+          var row = el('<div class="setting-row"><div class="setting-text"><div class="t">' + esc(tk[0]) + '</div><div class="d">' + String(cur).toUpperCase() + '</div></div></div>');
+          var dot = el('<span style="display:inline-block;width:18px;height:18px;border-radius:50%;background:' + cur + ';border:1px solid rgba(0,0,0,.15)"></span>');
+          var btn = el('<button class="chip-btn" type="button">选色</button>');
+          btn.addEventListener('click', function () {
+            AR.Bridge.haptic('light', btn);
+            AR.UI.openColorPicker(cur, function (hex) {
+              WS.theme[tk[1]][tk[2]] = hex;
+              WS.theme.name = '';
+              cur = hex;
+              dot.style.background = hex;
+              row.querySelector('.d').textContent = String(hex).toUpperCase();
+              commit();
+            });
+          });
+          var right = el('<div style="display:flex;align-items:center;gap:8px"></div>');
+          right.appendChild(dot); right.appendChild(btn);
+          row.appendChild(right);
+          box.appendChild(row);
+        })(tokens[ti]);
+      }
+      return panel('Whisper · 外观与配色', box, 'whisper');
+    }
+
+    if (whisperSettingsSub === 'reading') {
+      box.appendChild(el('<div class="field-label">列表与阅读</div>'));
+      addSeg('列表样式', [{ label: '书架', value: 'hero' }, { label: '双列', value: 'grid2' }, { label: '极简', value: 'min' }], WS.opts.shelf, function (v) { WS.opts.shelf = v; commit(); });
+      addSeg('排版', [{ label: '纸感', value: 'A' }, { label: '卡片流', value: 'C' }], WS.opts.layout, function (v) { WS.opts.layout = v; commit(); });
+      addSeg('正文字体', [{ label: '手机字体', value: 'ui' }, { label: '衬线宋', value: 'serif' }], WS.opts.font === 'serif' ? 'serif' : 'ui', function (v) { WS.opts.font = v; commit(); });
+      addSeg('按日期分组', [{ label: '开', value: 'on' }, { label: '关', value: 'off' }], WS.opts.grouped ? 'on' : 'off', function (v) { WS.opts.grouped = v === 'on'; commit(); });
+      addSeg('菜单样式', [{ label: '列表', value: 'list' }, { label: '动作格', value: 'grid' }], WS.opts.menu, function (v) { WS.opts.menu = v; commit(); });
+      addSeg('写作样式', [{ label: '底部', value: 'sheet' }, { label: '全屏', value: 'full' }], WS.opts.composer, function (v) { WS.opts.composer = v; commit(); });
+      addSeg('进入动效', [{ label: '开', value: 'on' }, { label: '关', value: 'off' }], WS.opts.enterFx === false ? 'off' : 'on', function (v) { WS.opts.enterFx = v === 'on'; commit(); });
+      addSeg('双击条目快捷操作', [
+        { label: '编辑', value: 'edit' },
+        { label: '评论', value: 'comment' },
+        { label: '复制', value: 'copy' },
+        { label: '菜单', value: 'menu' },
+        { label: '关', value: 'off' }
+      ], WS.opts.dblTapAction || 'edit', function (v) { WS.opts.dblTapAction = v; commit(); });
+      addToggle('启用 Markdown 格式', '正文支持 **加粗**、# 标题、> 引用、列表与高亮', function () { return WS.opts.mdEnabled !== false; }, function (v) { WS.opts.mdEnabled = v; commit(); });
+      addToggle('显示写作格式条', '在写作与编辑栏下方显示 Markdown 快捷格式按钮', function () { return WS.opts.mdToolbar !== false; }, function (v) { WS.opts.mdToolbar = v; commit(); });
+      addToggle('复制纯文本附带时间与元信息', '关闭时仅复制正文纯文本（默认）；开启后附带日期、本名与追记', function () { return WS.opts.copyWithMeta === true; }, function (v) { WS.opts.copyWithMeta = v; commit(); });
+      return panel('Whisper · 阅读与写作', box, 'whisper');
+    }
+
+    if (whisperSettingsSub === 'card') {
+      box.appendChild(el('<div class="field-label">生成图片默认项</div>'));
+      addSeg('默认卡片比例', [{ label: '自适应', value: 'auto' }, { label: '3:4', value: '3:4' }, { label: '1:1', value: '1:1' }], cardCfg.ratio, function (v) {
+        ensureCardCfg().ratio = v;
+        commit();
+      });
+      var cardItems = [
+        ['frame', '卡片圆角外框与阴影', '外围留白并绘制纸张卡片阴影'],
+        ['renderMd', '卡片渲染 Markdown', '在生成图片中按排版效果绘制加粗、标题、列表等'],
+        ['showDate', '显示日期与星期', '卡片顶部显示月日与星期栏'],
+        ['showTime', '显示具体时间', '每段正文上方显示 HH:mm'],
+        ['showComments', '显示追记评论', '在卡片内附带条目下的追记'],
+        ['showMedia', '显示附带配图', '将条目配图一并绘入导出卡片'],
+        ['showPersona', '显示 Persona 署名', '卡片底部附带当前条目署名'],
+        ['showFooter', '显示底部标识与本名', '卡片底栏显示日记本名与 Whisper 标识']
+      ];
+      for (var ci = 0; ci < cardItems.length; ci++) {
+        (function (item) {
+          addToggle(item[1], item[2], function () { return !!ensureCardCfg()[item[0]]; }, function (v) {
+            ensureCardCfg()[item[0]] = v;
             commit();
           });
-        });
-        var right = el('<div style="display:flex;align-items:center;gap:8px"></div>');
-        right.appendChild(dot); right.appendChild(btn);
-        row.appendChild(right);
-        box.appendChild(row);
-      })(tokens[ti]);
-    }
-
-    box.appendChild(el('<div class="field-label">列表与阅读</div>'));
-    addSeg('列表样式', [{ label: '书架', value: 'hero' }, { label: '双列', value: 'grid2' }, { label: '极简', value: 'min' }], WS.opts.shelf, function (v) { WS.opts.shelf = v; commit(); });
-    addSeg('排版', [{ label: '纸感', value: 'A' }, { label: '卡片流', value: 'C' }], WS.opts.layout, function (v) { WS.opts.layout = v; commit(); });
-    addSeg('正文字体', [{ label: '手机字体', value: 'ui' }, { label: '衬线宋', value: 'serif' }], WS.opts.font === 'serif' ? 'serif' : 'ui', function (v) { WS.opts.font = v; commit(); });
-    addSeg('按日期分组', [{ label: '开', value: 'on' }, { label: '关', value: 'off' }], WS.opts.grouped ? 'on' : 'off', function (v) { WS.opts.grouped = v === 'on'; commit(); });
-    addSeg('菜单样式', [{ label: '列表', value: 'list' }, { label: '动作格', value: 'grid' }], WS.opts.menu, function (v) { WS.opts.menu = v; commit(); });
-    addSeg('写作样式', [{ label: '底部', value: 'sheet' }, { label: '全屏', value: 'full' }], WS.opts.composer, function (v) { WS.opts.composer = v; commit(); });
-    addSeg('进入动效', [{ label: '开', value: 'on' }, { label: '关', value: 'off' }], WS.opts.enterFx === false ? 'off' : 'on', function (v) { WS.opts.enterFx = v === 'on'; commit(); });
-    addSeg('双击条目快捷操作', [
-      { label: '编辑', value: 'edit' },
-      { label: '评论', value: 'comment' },
-      { label: '复制', value: 'copy' },
-      { label: '菜单', value: 'menu' },
-      { label: '关', value: 'off' }
-    ], WS.opts.dblTapAction || 'edit', function (v) { WS.opts.dblTapAction = v; commit(); });
-    addToggle('启用 Markdown 格式', '正文支持 **加粗**、# 标题、> 引用、列表与高亮', function () { return WS.opts.mdEnabled !== false; }, function (v) { WS.opts.mdEnabled = v; commit(); });
-    addToggle('显示写作格式条', '在写作与编辑栏下方显示 Markdown 快捷格式按钮', function () { return WS.opts.mdToolbar !== false; }, function (v) { WS.opts.mdToolbar = v; commit(); });
-    addToggle('复制纯文本附带时间与元信息', '关闭时仅复制正文纯文本（默认）；开启后附带日期、本名与追记', function () { return WS.opts.copyWithMeta === true; }, function (v) { WS.opts.copyWithMeta = v; commit(); });
-
-    box.appendChild(el('<div class="field-label">生成图片默认项</div>'));
-    var cardCfg = ensureCardCfg();
-    addSeg('默认卡片比例', [{ label: '自适应', value: 'auto' }, { label: '3:4', value: '3:4' }, { label: '1:1', value: '1:1' }], cardCfg.ratio, function (v) {
-      ensureCardCfg().ratio = v;
-      commit();
-    });
-    var cardItems = [
-      ['frame', '卡片圆角外框与阴影', '外围留白并绘制纸张卡片阴影'],
-      ['renderMd', '卡片渲染 Markdown', '在生成图片中按排版效果绘制加粗、标题、列表等'],
-      ['showDate', '显示日期与星期', '卡片顶部显示月日与星期栏'],
-      ['showTime', '显示具体时间', '每段正文上方显示 HH:mm'],
-      ['showComments', '显示追记评论', '在卡片内附带条目下的追记'],
-      ['showMedia', '显示附带配图', '将条目配图一并绘入导出卡片'],
-      ['showPersona', '显示 Persona 署名', '卡片底部附带当前条目署名'],
-      ['showFooter', '显示底部标识与本名', '卡片底栏显示日记本名与 Whisper 标识']
-    ];
-    for (var ci = 0; ci < cardItems.length; ci++) {
-      (function (item) {
-        addToggle(item[1], item[2], function () { return !!ensureCardCfg()[item[0]]; }, function (v) {
-          ensureCardCfg()[item[0]] = v;
-          commit();
-        });
-      })(cardItems[ci]);
-    }
-
-    box.appendChild(el('<div class="field-label">安全</div>'));
-    var canBio = !!(AR.Bridge && AR.Bridge.canBiometric && AR.Bridge.canBiometric());
-    addToggle('锁屏', '进入 Whisper 需要 PIN' + (canBio ? ' 或生物识别' : ''), function () { return !!(WS.lock && WS.lock.enabled); }, function (v, inp) {
-      if (v && !WS.lock.hash && !(canBio && WS.lock.bio)) {
-        if (inp) { inp.checked = false; }
-        AR.UI.toast('请先设置 6 位 PIN');
-        if (W.openLock) {
-          W.openLock(function () {
-            var st2 = W.state ? W.state() : null;
-            if (st2 && st2.lock && (st2.lock.hash || (canBio && st2.lock.bio))) {
-              st2.lock.enabled = true;
-              W.save(st2);
-              W.apply();
-            }
-            renderSettings();
-          });
-        }
-        return;
+        })(cardItems[ci]);
       }
-      WS.lock.enabled = v;
-      commit();
-    });
-    if (canBio) {
-      addToggle('生物识别', '使用指纹 / 面容解锁', function () { return !!(WS.lock && WS.lock.bio); }, function (v) { WS.lock.bio = v; commit(); });
-    } else {
-      box.appendChild(el('<p class="muted" style="margin:6px 0 0;font-size:12px">当前设备仅支持 PIN 锁屏。</p>'));
+      return panel('Whisper · 生成图片默认项', box, 'whisper');
     }
-    var pinBtn = el('<button class="btn" type="button" style="width:100%;margin-top:10px">' + (WS.lock && WS.lock.hash ? '修改 PIN' : '设置 PIN') + '</button>');
-    pinBtn.addEventListener('click', function () {
-      AR.Bridge.haptic('light', pinBtn);
-      if (W.changePin && WS.lock && WS.lock.hash) { W.changePin(); }
-      else if (W.openLock) { W.openLock(function () { renderSettings(); }); }
-    });
-    box.appendChild(pinBtn);
+
+    if (whisperSettingsSub === 'security') {
+      box.appendChild(el('<div class="field-label">安全</div>'));
+      addToggle('锁屏', '进入 Whisper 需要 PIN' + (canBio ? (' 或 ' + bioName) : ''), function () { return !!(WS.lock && WS.lock.enabled); }, function (v, inp) {
+        if (v && !WS.lock.hash && !(canBio && WS.lock.bio)) {
+          if (inp) { inp.checked = false; }
+          AR.UI.toast('请先设置 6 位 PIN');
+          if (W.openLock) {
+            W.openLock(function () {
+              var st2 = W.state ? W.state() : null;
+              if (st2 && st2.lock && (st2.lock.hash || (canBio && st2.lock.bio))) {
+                st2.lock.enabled = true;
+                W.save(st2);
+                W.apply();
+              }
+              renderSettings();
+            });
+          }
+          return;
+        }
+        WS.lock.enabled = v;
+        commit();
+      });
+      if (canBio) {
+        addToggle(bioName, '使用 ' + bioName + ' 快速解锁（创建或解锁私密笔记本须先设 PIN）', function () { return !!(WS.lock && WS.lock.bio); }, function (v) { WS.lock.bio = v; commit(); });
+      } else {
+        box.appendChild(el('<p class="muted" style="margin:6px 0 0;font-size:12px">当前设备仅支持 PIN 锁屏；创建或解锁私密笔记本须先设置 6 位 PIN。</p>'));
+      }
+      var pinBtn = el('<button class="btn" type="button" style="width:100%;margin-top:10px">' + (WS.lock && WS.lock.hash ? '修改 PIN' : '设置 PIN') + '</button>');
+      pinBtn.addEventListener('click', function () {
+        AR.Bridge.haptic('light', pinBtn);
+        if (W.changePin && WS.lock && WS.lock.hash) { W.changePin(); }
+        else if (W.openLock) { W.openLock(function () { renderSettings(); }); }
+      });
+      box.appendChild(pinBtn);
+      return panel('Whisper · 锁屏与安全', box, 'whisper');
+    }
 
     box.appendChild(el('<div class="field-label">数据与同步</div>'));
-    if (AR.Sync && AR.Sync.config && AR.Sync.setConfig) {
-      var whSyncCfg = AR.Sync.config();
+    if (whSyncCfg && AR.Sync && AR.Sync.setConfig) {
       addToggle('日记云同步', '仅日记改动时同步日记（与课表/配置独立）', function () { return whSyncCfg.syncWhisperEnabled !== false; }, function (v) {
         AR.Sync.setConfig({ syncWhisperEnabled: v });
         whSyncCfg.syncWhisperEnabled = v;
@@ -1658,8 +1772,7 @@ var AR = window.AR || (window.AR = {});
       });
     });
     box.appendChild(bReset);
-    box.appendChild(el('<p class="muted" style="margin:10px 0 0;font-size:12px">热力图大小跟随「外观 → 热力图大小」的全局设置；日记数据独立加密存储，与主课表同步及「清空所有数据」完全隔离。</p>'));
-    return panel('Whisper', box, 'whisper');
+    return panel('Whisper · 同步与数据', box, 'whisper');
   }
 
   function panel(title, inner, key) {

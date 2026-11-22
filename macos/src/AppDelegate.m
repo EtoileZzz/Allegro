@@ -1,6 +1,27 @@
 #import "AppDelegate.h"
+#import <LocalAuthentication/LocalAuthentication.h>
 #import <QuartzCore/QuartzCore.h>
 #import <UserNotifications/UserNotifications.h>
+
+@interface AllegroWebView : WKWebView
+@end
+
+@implementation AllegroWebView
+- (void)magnifyWithEvent:(NSEvent *)event {
+    NSPoint pt = [self convertPoint:event.locationInWindow fromView:nil];
+    CGFloat yTop = [self isFlipped] ? pt.y : (self.bounds.size.height - pt.y);
+    NSString *phase = @"changed";
+    if (event.phase == NSEventPhaseBegan) {
+        phase = @"began";
+    } else if (event.phase == NSEventPhaseEnded || event.phase == NSEventPhaseCancelled) {
+        phase = @"ended";
+    }
+    NSString *js = [NSString stringWithFormat:
+        @"if(window.__allegroTrackpadMagnify){window.__allegroTrackpadMagnify(%.6f,%.1f,%.1f,'%@');}",
+        (double)event.magnification, (double)pt.x, (double)yTop, phase];
+    [self evaluateJavaScript:js completionHandler:nil];
+}
+@end
 
 static const unsigned long long kMaxImportBytes = 8ULL * 1024ULL * 1024ULL;
 
@@ -114,8 +135,10 @@ static const unsigned long long kMaxImportBytes = 8ULL * 1024ULL * 1024ULL;
     [ucc addUserScript:userScript];
     config.userContentController = ucc;
 
-    self.webView = [[WKWebView alloc] initWithFrame:contentView.bounds configuration:config];
+    self.webView = [[AllegroWebView alloc] initWithFrame:contentView.bounds configuration:config];
     self.webView.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+    self.webView.allowsBackForwardNavigationGestures = NO;
+    self.webView.allowsMagnification = NO;
     self.webView.navigationDelegate = self;
     self.webView.UIDelegate = self;
     self.webView.wantsLayer = YES;
@@ -372,8 +395,25 @@ completionHandler:(void (^)(NSArray<NSURL *> * _Nullable))completionHandler {
         [self replyToId:msgId result:@"unsupported" error:nil];
     } else if ([m isEqualToString:@"getautostart"]) {
         [self replyToId:msgId result:@"false" error:nil];
-    } else if ([m isEqualToString:@"canbiometric"] || [m isEqualToString:@"biometricverify"]) {
-        [self replyToId:msgId result:@NO error:nil];
+    } else if ([m isEqualToString:@"canbiometric"]) {
+        LAContext *ctx = [[LAContext alloc] init];
+        NSError *laErr = nil;
+        BOOL ok = [ctx canEvaluatePolicy:LAPolicyDeviceOwnerAuthentication error:&laErr];
+        [self replyToId:msgId result:@(ok) error:nil];
+    } else if ([m isEqualToString:@"biometricverify"]) {
+        NSString *reason = [self strArg:args at:0];
+        if (reason.length == 0) { reason = @"验证身份以解锁 Whisper"; }
+        LAContext *ctx = [[LAContext alloc] init];
+        NSError *laErr = nil;
+        if (![ctx canEvaluatePolicy:LAPolicyDeviceOwnerAuthentication error:&laErr]) {
+            [self replyToId:msgId result:@NO error:nil];
+            return;
+        }
+        [ctx evaluatePolicy:LAPolicyDeviceOwnerAuthentication
+            localizedReason:reason
+                      reply:^(BOOL success, NSError * _Nullable evalErr) {
+            [self replyToId:msgId result:@(success) error:nil];
+        }];
     } else if ([m isEqualToString:@"exitapp"]) {
         [self replyToId:msgId result:@"ok" error:nil];
         dispatch_async(dispatch_get_main_queue(), ^{ [NSApp terminate:nil]; });

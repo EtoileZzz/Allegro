@@ -414,14 +414,22 @@ const TOAST_INFO = `(function(){
       await page.ev(ENTER_PIN + "('123456')");
       await sleep(250);
     }
+    const whSubCards = await page.ev("document.querySelectorAll('#set-whisper [data-wh-sub]').length");
     const switchedToC = await page.ev(`(function(){
+      var subHead = document.querySelector('#set-whisper [data-wh-sub="reading"] .set-cat-head');
+      if (subHead) { subHead.click(); }
       var btns = document.querySelectorAll('#set-whisper .segmented button');
       for (var i = 0; i < btns.length; i++) {
         if ((btns[i].innerText || '').indexOf('卡片流') >= 0) { btns[i].click(); return true; }
       }
       return false;
     })()`);
-    ok('设置 → Whisper 解锁后可在 UI 切换到「卡片流」', switchedToC === true);
+    await page.ev('AR.onBack(); true');
+    await sleep(120);
+    const backToWhSetHome = await page.ev("document.querySelectorAll('#set-whisper [data-wh-sub]').length === 5");
+    ok('设置 → Whisper 呈现 5 组分层设置，解锁后进「阅读与写作」切到「卡片流」并支持逐级返回',
+      whSubCards === 5 && switchedToC === true && backToWhSetHome === true,
+      JSON.stringify({ whSubCards, switchedToC, backToWhSetHome }));
 
     /* 回到 Whisper 打开该本 → 确认是 .cards 且带 data-eid */
     await page.ev("AR.UI.show('today'); true");
@@ -1116,6 +1124,65 @@ const TOAST_INFO = `(function(){
     ok('本机缺少配图时打开阅读页自动从云端拉取并渲染出图片（无需显示失败）',
       autoPullImg && autoPullImg.loaded && autoPullImg.w === 48,
       JSON.stringify(autoPullImg));
+
+    /* ── 5g. 灯箱双击放大手势 / 书脊配色自定义 / 书架下拉刷新 / 宽屏居中弹窗 ── */
+    const lbZoomRes = await page.ev(`(async function(){
+      var th = document.querySelector('#wBody .m-thumb[data-mid="m_e2e_autopull"]');
+      if (!th) { return { ok: false, reason: 'no-thumb' }; }
+      th.click();
+      await new Promise(function(r){ setTimeout(r, 180); });
+      var img = document.getElementById('lbImg');
+      img.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true, clientX: 200, clientY: 400 }));
+      await new Promise(function(r){ setTimeout(r, 120); });
+      var tx = img ? img.style.transform : '';
+      AR.onBack();
+      await new Promise(function(r){ setTimeout(r, 120); });
+      return { ok: tx.indexOf('scale(2.5') >= 0 && !!document.getElementById('whLightbox').hidden, tx: tx };
+    })()`);
+    ok('图片灯箱支持双击放大 2.5× 缩放变换且返回键即刻收起', !!(lbZoomRes && lbZoomRes.ok), JSON.stringify(lbZoomRes));
+
+    await page.ev("document.getElementById('wBack').click(); true");
+    await sleep(180);
+    const spineAndPullRes = await page.ev(`(async function(){
+      document.getElementById('shNew').click();
+      await new Promise(function(r){ setTimeout(r, 120); });
+      var sw = document.querySelector('#nbSpineBox .spine-sw[data-sc="#7d6fb3"]');
+      if (sw) { sw.click(); }
+      document.getElementById('nbName').value = '紫色书脊本';
+      document.getElementById('nbOk').click();
+      await new Promise(function(r){ setTimeout(r, 160); });
+      var bk = AR.Whisper.state().books.filter(function(b){ return b.name === '紫色书脊本'; })[0];
+      var shBody = document.getElementById('shBody');
+      shBody.scrollTop = 0;
+      shBody.dispatchEvent(new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaY: -130, deltaX: 0 }));
+      var hintShown = !!(document.getElementById('shPullHint') && document.getElementById('shPullHint').classList.contains('on'));
+      var hintTxt = document.getElementById('shPullHint') ? document.getElementById('shPullHint').textContent : '';
+      await new Promise(function(r){ setTimeout(r, 380); });
+      return {
+        spine: bk ? bk.spine : '',
+        hintShown: hintShown,
+        hintTxt: hintTxt,
+        bookCount: document.querySelectorAll('#shelfList .book').length
+      };
+    })()`);
+    ok('新建日记本支持自定义书脊配色，且书架顶部下拉可唤出同步刷新提示',
+      spineAndPullRes && spineAndPullRes.spine === '#7d6fb3' && spineAndPullRes.hintShown && spineAndPullRes.bookCount >= 2,
+      JSON.stringify(spineAndPullRes));
+
+    await page.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+    await sleep(140);
+    const wideRes = await page.ev(`(async function(){
+      document.getElementById('shNew').click();
+      await new Promise(function(r){ setTimeout(r, 240); });
+      var r = document.getElementById('sheet').getBoundingClientRect();
+      AR.onBack();
+      await new Promise(function(r){ setTimeout(r, 120); });
+      return { width: Math.round(r.width), left: Math.round(r.left), right: Math.round(r.right) };
+    })()`);
+    await page.send('Emulation.clearDeviceMetricsOverride');
+    ok('宽屏（1280×800）下 Whisper 弹层改为居中限宽弹窗而非铺满底栏',
+      wideRes && wideRes.width > 0 && wideRes.width <= 540 && wideRes.left > 200,
+      JSON.stringify(wideRes));
 
     /* ── 6. 控制台必须干净 ── */
     ok('全程控制台没有 error / 未捕获异常', page.errors.length === 0, page.errors.slice(0, 3).join(' | '));
