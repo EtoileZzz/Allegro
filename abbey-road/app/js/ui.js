@@ -7506,7 +7506,9 @@ var AR = window.AR || (window.AR = {});
     node.style.touchAction = 'pan-y';
     node.setAttribute('data-swipe-row', '1');
     var x0 = 0, y0 = 0, dx = 0, armed = false, horizontal = false, raf = 0, holdTimer = 0;
-    var wTimer = null, wCoolUntil = 0, wActive = false;
+    var W_HIT = Math.max(HIT + 32, 96);
+    var W_DEAD = 28;
+    var wTimer = null, wCoolUntil = 0, wVLockUntil = 0, wActive = false, wRaw = 0;
     function shown() {
       var d = dx * FOLLOW;
       if (Math.abs(d) > MAX) { d = (d > 0 ? 1 : -1) * (MAX + (Math.abs(d) - MAX) * RUBBER); }
@@ -7515,7 +7517,7 @@ var AR = window.AR || (window.AR = {});
     function paint() {
       raf = 0;
       node.style.transform = 'translate3d(' + shown() + 'px,0,0)';
-      node.classList.toggle('swipe-ok', Math.abs(shown()) >= HIT);
+      node.classList.toggle('swipe-ok', Math.abs(shown()) >= (wActive ? W_HIT : HIT));
     }
     function clearHold() {
       if (holdTimer) { clearTimeout(holdTimer); holdTimer = 0; }
@@ -7578,31 +7580,28 @@ var AR = window.AR || (window.AR = {});
     }
     node.addEventListener('wheel', function (ev) {
       if (ev.ctrlKey || Date.now() < wCoolUntil) { return; }
-      if (Math.abs(ev.deltaX) <= Math.abs(ev.deltaY) * 1.25 || Math.abs(ev.deltaX) < 1) {
-        if (wActive && Math.abs(ev.deltaY) > 6) {
+      if (Math.abs(ev.deltaY) > 4 && Math.abs(ev.deltaY) >= Math.abs(ev.deltaX) * 0.65) {
+        wVLockUntil = Date.now() + 260;
+        wRaw = 0;
+        if (wActive) {
           clearTimeout(wTimer); wTimer = null; wActive = false;
           slideBackRow(node, shown()); reset();
         }
         return;
       }
-      if (ev.cancelable) { ev.preventDefault(); }
-      ev.stopPropagation();
-      if (!wActive) {
-        wActive = true; horizontal = true; node.__swiped = true; dx = 0;
-        node.classList.add('swiping');
-      }
-      dx -= ev.deltaX * 0.9;
-      if (!raf) { raf = requestAnimationFrame(paint); }
+      if (Date.now() < wVLockUntil) { return; }
+      if (Math.abs(ev.deltaX) <= Math.abs(ev.deltaY) * 2.2 || Math.abs(ev.deltaX) < 2) { return; }
+      wRaw -= Math.max(-24, Math.min(24, ev.deltaX * 0.45));
       clearTimeout(wTimer);
       wTimer = setTimeout(function () {
         wTimer = null;
-        if (!wActive) { return; }
-        wActive = false;
+        if (!wActive) { wRaw = 0; return; }
+        wActive = false; wRaw = 0;
         var d = shown();
-        var hit = Math.abs(d) >= HIT;
+        var hit = Math.abs(d) >= W_HIT;
         var dir = d > 0 ? 1 : -1;
-        if (hit) { wCoolUntil = Date.now() + 550; }
         if (!hit) { slideBackRow(node, d); reset(); return; }
+        wCoolUntil = Date.now() + 800;
         if (cfg.flyOut) {
           armed = false;
           if (raf) { cancelAnimationFrame(raf); raf = 0; }
@@ -7612,7 +7611,16 @@ var AR = window.AR || (window.AR = {});
         slideBackRow(node, d);
         reset();
         if (cfg.onCommit) { cfg.onCommit(); }
-      }, 140);
+      }, 170);
+      if (!wActive) {
+        if (Math.abs(wRaw) < W_DEAD) { return; }
+        wActive = true; horizontal = true; node.__swiped = true;
+        node.classList.add('swiping');
+      }
+      if (ev.cancelable) { ev.preventDefault(); }
+      ev.stopPropagation();
+      dx = wRaw > 0 ? (wRaw - W_DEAD) : (wRaw + W_DEAD);
+      if (!raf) { raf = requestAnimationFrame(paint); }
     }, { passive: false });
   }
 
@@ -10111,40 +10119,6 @@ var AR = window.AR || (window.AR = {});
         if (!closeModal()) { if (Layout.expanded) { setExpanded(null); } }
       }
     });
-    /* 触控板双指右滑返回（关弹窗 / 选色器 / 设置二级页，不误退出应用） */
-    (function () {
-      var accX = 0, idleT = null, coolUntil = 0;
-      function hasHScroll(el) {
-        while (el && el !== document.body && el !== document.documentElement) {
-          if (el.getAttribute && el.getAttribute('data-swipe-row')) { return true; }
-          if (el.scrollWidth > el.clientWidth + 2) {
-            var st = window.getComputedStyle ? getComputedStyle(el) : null;
-            if (st && (st.overflowX === 'auto' || st.overflowX === 'scroll')) { return true; }
-          }
-          el = el.parentElement;
-        }
-        return false;
-      }
-      function canPopView() {
-        if (document.querySelector('.cp-root')) { return true; }
-        if (modalOpen()) { return true; }
-        if (currentView === 'settings' && !document.querySelector('.set-home')) { return true; }
-        return false;
-      }
-      document.addEventListener('wheel', function (e) {
-        if (e.ctrlKey || document.body.classList.contains('wh-open') || Date.now() < coolUntil) { return; }
-        if (Math.abs(e.deltaX) <= Math.abs(e.deltaY) * 1.4 || Math.abs(e.deltaX) < 1) { return; }
-        if (hasHScroll(e.target) || !canPopView()) { return; }
-        accX += e.deltaX;
-        clearTimeout(idleT);
-        idleT = setTimeout(function () { accX = 0; }, 160);
-        if (accX < -95) {
-          accX = 0; coolUntil = Date.now() + 500;
-          if (e.cancelable) { e.preventDefault(); }
-          if (AR.onBack) { AR.onBack(); }
-        }
-      }, { passive: false });
-    })();
     // 调休 / 借课：默认来源用"当前正在看的那一天"
     var dsBtn = $('btnDayShift');
     if (dsBtn) {
