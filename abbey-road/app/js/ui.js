@@ -1088,16 +1088,20 @@ var AR = window.AR || (window.AR = {});
       ? { item: ongoing, day: U.startOfDay(now), offsetDays: 0, ongoing: true }
       : next;
 
-    /* 2. 近期日程：已过未归档 + 今天 + 未来 7 天 */
+    /* 2. 近期日程：已过未归档 + 今天 + 未来 7 天（30 天内星标日程也纳入并置顶着重展示） */
+    var plus7K = U.dateKey(U.addDays(now, 7));
     var evRaw = AR.Store.eventsBetween
-      ? AR.Store.eventsBetween(U.dateKey(U.addDays(now, -30)), U.dateKey(U.addDays(now, 7))) : [];
-    var evAll = evRaw.slice();
+      ? AR.Store.eventsBetween(U.dateKey(U.addDays(now, -30)), U.dateKey(U.addDays(now, 30))) : [];
+    var evAll = [];
+    for (var eri = 0; eri < evRaw.length; eri++) {
+      if (evRaw[eri].star || evRaw[eri].date <= plus7K) { evAll.push(evRaw[eri]); }
+    }
     var evBucket = function (ev) { return ev.date < todayK ? 0 : (ev.date === todayK ? 1 : 2); };
     evAll.sort(function (a, b) {
+      if (!!a.star !== !!b.star) { return a.star ? -1 : 1; }
       var ba = evBucket(a), bb = evBucket(b);
       if (ba !== bb) { return ba - bb; }
       if (a.date !== b.date) { return String(a.date).localeCompare(String(b.date)); }
-      if (!!a.star !== !!b.star) { return a.star ? -1 : 1; }
       return String(a.start || '99:99').localeCompare(String(b.start || '99:99'));
     });
     var evPastN = 0;
@@ -1240,8 +1244,11 @@ var AR = window.AR || (window.AR = {});
     var evSec = buildFocusSec('events', '日程', evAll, evExtra, function (ev) {
       var row = agendaRow(ev, today0);
       if (ev.star) {
+        row.classList.add('cm-line-star');
         var nm = row.querySelector('.cm-name');
-        if (nm) { nm.insertBefore(el('<span class="fc-star">★</span>'), nm.firstChild); }
+        if (nm) { nm.insertBefore(el('<span class="cm-star-badge">★</span>'), nm.firstChild); }
+        var cd = row.querySelector('.cm-cd-day');
+        if (cd) { cd.classList.add('cm-star-pill'); }
       }
       var eye = row.querySelector('.cm-eye');
       if (eye && eye.parentNode) { eye.parentNode.removeChild(eye); }
@@ -1679,10 +1686,13 @@ var AR = window.AR || (window.AR = {});
     for (var dd = 1; dd <= lastDay; dd++) {
       var key = U.dateKey(new Date(y, mo, dd));
       var evs = byDay[key] || [];
-      var cls = 'agv-gd' + (evs.length ? ' ev' : '')
+      var hasStar = false;
+      for (var swi = 0; swi < evs.length; swi++) { if (evs[swi].star) { hasStar = true; break; } }
+      var cls = 'agv-gd' + (evs.length ? ' ev' : '') + (hasStar ? ' has-star' : '')
         + (key === todayK ? ' today' : '') + (key === selDay ? ' sel' : '');
       out += '<button class="' + cls + '" type="button" data-day="' + key + '"'
         + ' title="' + key + (evs.length ? ' · ' + evs.length + ' 条' : ' · 无安排') + '">'
+        + (hasStar ? '<span class="agv-star-dot" aria-hidden="true">★</span>' : '')
         + '<span class="agv-gdd">' + dd + '</span>';
       if (evs.length) {
         out += '<span class="agv-pks">';
@@ -1706,12 +1716,12 @@ var AR = window.AR || (window.AR = {});
         var d = U.parseDateKey(e.date);
         var n = AR.Store.daysUntil(e.date);
         var rel = n === 0 ? '今天' : (n === 1 ? '明天' : (n > 0 ? ('还有 ' + n + ' 天') : (Math.abs(n) + ' 天前')));
-        out += '<div class="agv-vi' + (n === 0 ? ' now' : '') + '">'
+        out += '<div class="agv-vi' + (n === 0 ? ' now' : '') + (e.star ? ' star' : '') + '">'
           + '<span class="agv-vd"><b>' + e.date.slice(5).replace('-', '/') + '</b><em>'
           + (d ? U.WEEKDAY_NAMES[U.weekdayOf(d)] : '') + '</em></span>'
           + '<span class="agv-vdot" style="background:' + agvColor(e.type) + '"></span>'
-          + '<div class="agv-vcard"><b>' + U.escapeHtml(e.title || '') + '</b>'
-          + (e.star ? ' <span style="color:var(--accent)">★</span>' : '') + '</div>'
+          + '<div class="agv-vcard">' + (e.star ? '<span class="cm-star-badge">★</span>' : '')
+          + '<b>' + U.escapeHtml(e.title || '') + '</b></div>'
           + '<div class="agv-vsub">' + U.escapeHtml(agvTypeOf(e.type).label) + ' · ' + rel + '</div>'
           + '</div>';
       })(list[i]);
@@ -1933,12 +1943,16 @@ var AR = window.AR || (window.AR = {});
       bodyEl.appendChild(chips);
     }
 
-    var groupHead = function (title, n, key, dfltOpen, isPast) {
+    var groupHead = function (title, n, key, dfltOpen, tone) {
       var isOpen = agendaOpen[key] != null ? agendaOpen[key] : dfltOpen;
+      var isPast = (tone === true || tone === 'past');
+      var isStar = (tone === 'star');
       var countHtml = isPast
         ? ('<span class="cm-past-pill">' + n + ' 项</span>')
-        : ('<span class="muted"> · ' + n + ' 项</span>');
-      var head = el('<button class="cm-group-head' + (isPast ? ' cm-group-head-past' : '')
+        : (isStar
+          ? ('<span class="cm-star-pill">' + n + ' 项</span>')
+          : ('<span class="muted"> · ' + n + ' 项</span>'));
+      var head = el('<button class="cm-group-head' + (isPast ? ' cm-group-head-past' : '') + (isStar ? ' cm-group-head-star' : '')
         + '" type="button"><span class="cm-group-arrow">'
         + (isOpen ? '▾' : '▸') + '</span>' + U.escapeHtml(title)
         + countHtml + '</button>');
@@ -1959,7 +1973,7 @@ var AR = window.AR || (window.AR = {});
 
     // ① 星标段置顶
     if (starred.length) {
-      var sg = groupHead('★ 星标日程', starred.length, '★star', true);
+      var sg = groupHead('★ 星标日程', starred.length, '★star', true, 'star');
       for (var si = 0; si < starred.length; si++) { sg.wrap.appendChild(starRow(starred[si], today0)); }
       bodyEl.appendChild(sg.head);
       bodyEl.appendChild(sg.wrap);
@@ -2036,17 +2050,19 @@ var AR = window.AR || (window.AR = {});
     return row;
   }
 
-  /** 星标行：标题 + 日期时间 + 倒数大字（3 天内红、今天金）；不绑滑动手势 */
+  /** 星标行：类型色标 + 暖金底纹左线 + 星标徽章 + 倒数胶囊；不绑滑动手势 */
   function starRow(ev, today0) {
+    var t = AR.Store.eventType(ev.type);
     var d = U.parseDateKey(ev.date);
     var days = d ? Math.round((U.startOfDay(d).getTime() - today0) / 86400000) : null;
     var dayTxt = days == null ? '' : (days > 0 ? '还有 ' + days + ' 天' : (days === 0 ? '就是今天' : '已过 ' + (-days) + ' 天'));
     var dt = (d ? ((d.getMonth() + 1) + '/' + d.getDate()) : ev.date) + (ev.start ? ' ' + ev.start : '');
-    var cls = (days != null && days >= 0 && days <= 3) ? ' near' : (days === 0 ? ' today' : (days != null && days < 0 ? ' past' : ''));
-    var row = el('<div class="cm-line">'
-      + '<span class="cm-name">' + U.escapeHtml(ev.title || '未命名')
+    var cls = days === 0 ? ' today' : ((days != null && days > 0 && days <= 3) ? ' near' : (days != null && days < 0 ? ' past' : ''));
+    var row = el('<div class="cm-line cm-line-star">'
+      + '<span class="cm-tag" style="background:' + U.escapeHtml(t.hex) + '">' + U.escapeHtml(t.mark || '事') + '</span>'
+      + '<span class="cm-name"><span class="cm-star-badge">★</span>' + U.escapeHtml(ev.title || '未命名')
       + '<span class="cm-sub">' + U.escapeHtml(dt) + (ev.place ? ' · ' + U.escapeHtml(ev.place) : '') + '</span></span>'
-      + '<span class="cm-star-day' + cls + '">' + U.escapeHtml(dayTxt) + '</span></div>');
+      + '<span class="cm-star-day cm-star-pill' + cls + '">' + U.escapeHtml(dayTxt) + '</span></div>');
     row.addEventListener('click', function () {
       AR.Bridge.haptic('light', row);
       openEventForm(ev);
@@ -2988,10 +3004,11 @@ var AR = window.AR || (window.AR = {});
   function eventStrip(ev) {
     var t = AR.Store.eventType(ev.type);
     var tc = AR.Util.cssColor(t.hex);
-    var node = el('<div class="strip ev-strip">'
-      + '<span class="st-bar" style="background:' + tc + '"></span>'
+    var barC = ev.star ? '#D9A22B' : tc;
+    var node = el('<div class="strip ev-strip' + (ev.star ? ' ev-strip-star' : '') + '">'
+      + '<span class="st-bar" style="background:' + barC + '"></span>'
       + '<div class="st-body">'
-      + '<div class="st-head"><span class="st-title">' + U.escapeHtml(ev.title) + '</span>'
+      + '<div class="st-head"><span class="st-title">' + (ev.star ? '<span class="cm-star-badge">★</span>' : '') + U.escapeHtml(ev.title) + '</span>'
       + '<span class="ev-tag" style="background:' + tc + '">' + U.escapeHtml(t.label) + '</span></div>'
       + '<div class="st-meta"><span class="st-time">' + U.escapeHtml(eventWhenText(ev)) + '</span>'
       + (ev.place ? ' · ' + U.escapeHtml(ev.place) : '')
@@ -3015,8 +3032,8 @@ var AR = window.AR || (window.AR = {});
     for (var i = 0; i < evs.length; i++) {
       (function (ev) {
         var t = AR.Store.eventType(ev.type);
-        var row = el('<div class="ev-row"><span class="ev-tag" style="background:' + AR.Util.cssColor(t.hex) + '">'
-          + U.escapeHtml(t.label) + '</span><span class="ev-name">' + U.escapeHtml(ev.title) + '</span>'
+        var row = el('<div class="ev-row' + (ev.star ? ' ev-row-star' : '') + '"><span class="ev-tag" style="background:' + AR.Util.cssColor(t.hex) + '">'
+          + U.escapeHtml(t.label) + '</span><span class="ev-name">' + (ev.star ? '<span class="cm-star-badge">★</span>' : '') + U.escapeHtml(ev.title) + '</span>'
           + '<span class="ev-when">' + U.escapeHtml(eventWhenText(ev)) + '</span></div>');
         row.addEventListener('click', function () { openEventModal(ev); });
         wrap.appendChild(row);
@@ -4361,14 +4378,15 @@ var AR = window.AR || (window.AR = {});
           var wd = window.AR && U.weekdayOf(U.parseDateKey(stripSrc[we].date));
           if (wd === ed) { mine.push(stripSrc[we]); }
         }
+        mine.sort(function (a, b) { return (b.star ? 1 : 0) - (a.star ? 1 : 0); });
         for (var mi = 0; mi < Math.min(mine.length, 2); mi++) {
           (function (ev) {
             var t = AR.Store.eventType(ev.type);
             var tc = AR.Util.cssColor(t.hex);
-            var chip = el('<button class="ev-chip' + (mini ? ' mini' : '') + '" type="button"'
-              + ' style="background:' + tc + ';border-color:' + tc + '" title="'
-              + U.escapeHtml(t.label + ' · ' + ev.title) + '">'
-              + '<span class="mark">' + t.mark + '</span>'
+            var chip = el('<button class="ev-chip' + (mini ? ' mini' : '') + (ev.star ? ' star' : '') + '" type="button"'
+              + ' style="background:' + tc + ';border-color:' + (ev.star ? '#D9A22B' : tc) + '" title="'
+              + U.escapeHtml((ev.star ? '★ ' : '') + t.label + ' · ' + ev.title) + '">'
+              + '<span class="mark">' + (ev.star ? '★' : t.mark) + '</span>'
               + (mini ? '' : '<span class="txt">' + U.escapeHtml(ev.title) + '</span>')
               + '</button>');
             chip.addEventListener('click', function (ev2) {

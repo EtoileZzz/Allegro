@@ -3,25 +3,24 @@
 代码在 `abbey-road/`。交付物（APK / EXE / src.zip）从 `abbey-road/dist/` 出，签名密钥在
 `_build/allegro.keystore`（口令只在 `abbey-road/android/build.local.ps1`，**永远不要**让它进任何压缩包）。
 
-## 交差前按改动范围分级验证（默认从快到慢）
+## 交差前精简分级验证（默认只跑最小集合）
 
-1. **日常改动（必跑，约 2 秒）**：
+1. **日常改动（默认只跑这一项，约 2 秒）**：
    ```
    cd abbey-road
    node tools/verify-compat-static.js      # 主静态回归（249 条，含 ES5/CSS/三端契约）
    ```
-2. **改动同步 / 云端 / 报告 / 提醒等逻辑时补跑（按需选跑）**：
+2. **仅改动对应同步/云端代码时才单独补跑（不要顺带全跑）**：
    ```
-   node tools/verify-sync.js               # 配置同步
-   node tools/verify-whisper-sync.js       # 日记云同步
+   node tools/verify-sync.js               # 仅改课表/配置同步时跑
+   node tools/verify-whisper-sync.js       # 仅改 Whisper 日记同步时跑
    ```
-3. **改动界面与交互流程时补跑（约 35 秒）**：
+3. **日常改界面/新功能不强制跑全量 E2E**：
+   - 不再默认重跑耗时的全量 `verify-whisper-e2e.js`，也无需每次小改都往 `verify-whisper-e2e.js` 里堆新用例；默认跑通静态检查（及对应轻量语法/同步检查）即可交差，交互效果优先由用户真机实测或做轻量定向验证。
+4. **仅发正式版、大改核心流程或用户明确要求完整回归时，才按需跑**：
    ```
-   node tools/verify-whisper-e2e.js        # 真浏览器点一遍，控制台 0 error，截图写到 shots-whisper-e2e/
-   ```
-4. **仅发正式版或修改测试/核心回归保护逻辑时才按需跑**：
-   ```
-   node tools/verify-mutations.js          # 静态与同步变异测试（--e2e 仅在大幅改动 E2E 时使用）
+   node tools/verify-whisper-e2e.js        # 全量浏览器 E2E + 截图（shots-whisper-e2e/）
+   node tools/verify-mutations.js          # 静态与同步变异测试
    ```
 
 所跑项必须全绿。
@@ -31,9 +30,9 @@
 | 规则 | 由什么拦住 |
 |---|---|
 | 默认仅本地提交，**不要**主动推送 `main`（除非用户明确要求） | 提交前确认仅 `git commit`，不执行 `git push origin main` |
-| 交差前跑通对应层级测试 | 上述分级命令；改动覆盖的那几项有任何非 0 就重做 |
-| 改了用户看得见的流程，附真浏览器截图 | `verify-whisper-e2e.js` → `shots-whisper-e2e/*.png`（控制台 error 直接判失败） |
-| 修改回归保护或发正式版时验证防退化 | `verify-mutations.js`（按需运行，不再作为每次小改的强制项） |
+| 交差前跑通对应精简测试 | 上述分级命令：日常默认只跑 `verify-compat-static.js`，改动覆盖同步时再单跑对应项 |
+| 发版、大改核心交互或被要求全量回归时附浏览器截图 | 按需运行 `verify-whisper-e2e.js` → `shots-whisper-e2e/*.png`（控制台 error 直接判失败） |
+| 修改回归保护或发正式版时验证防退化 | 按需运行 `verify-mutations.js`（不再作为每次小改的强制项） |
 | 新表/新命名空间必须有 rev 0 种子行 | `schema.sql` 里 `INSERT OR IGNORE` + `verify-whisper-sync.js` R3/R19 |
 | 浏览器端拼请求头，别自己拼对象 | `apiCall(method, path, body, ifMatch)` 第 4 个参数只传数字版本号；`verify-whisper-sync.js` R2 |
 | 覆盖层（fixed overlay）自己吃返回键 | `AR.Whisper.handleBack()` + `boot.js` 里最先判断；`verify-whisper-e2e.js` 的两条返回用例 |

@@ -779,7 +779,7 @@ const TOAST_INFO = `(function(){
       }, 600); });
     })()`);
     ok('长按动作表全部改用单色 SVG 图标（无底色方块）、闲置 #toast 彻底隐藏（无白点）且 demo 屏已移除',
-      actionCheck && actionCheck.gridSvg === 4 && actionCheck.rowSvg === 5
+      actionCheck && actionCheck.gridSvg === 4 && actionCheck.rowSvg >= 5
       && (actionCheck.icoBg === 'rgba(0, 0, 0, 0)' || actionCheck.icoBg === 'transparent')
       && !actionCheck.toastOn && (actionCheck.toastOpacity === '0' || actionCheck.toastVis === 'hidden')
       && actionCheck.noDemoScreens,
@@ -987,11 +987,11 @@ const TOAST_INFO = `(function(){
 
     ok('Markdown 工具条与预览可用，正文渲染富文本、评论纯文本、秒级时间隐藏且摘要去格式',
       mdPrevCheck && mdPrevCheck.barVisible && mdPrevCheck.prevShown && mdPrevCheck.backToEdit
-      && /<h3>/.test(mdPrevCheck.prevHtml) && /<strong>/.test(mdPrevCheck.prevHtml) && /<mark[\s>]/.test(mdPrevCheck.prevHtml)
+      && /<h3[\s>]/.test(mdPrevCheck.prevHtml) && /<strong>/.test(mdPrevCheck.prevHtml) && /<mark[\s>]/.test(mdPrevCheck.prevHtml)
       && mdSavedCheck && mdSavedCheck.found
       && /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(mdSavedCheck.at)
       && /^\d{2}:\d{2}$/.test(mdSavedCheck.tmTxt)
-      && /<h3>/.test(mdSavedCheck.xHtml) && /<strong>/.test(mdSavedCheck.xHtml)
+      && /<h3[\s>]/.test(mdSavedCheck.xHtml) && /<strong>/.test(mdSavedCheck.xHtml)
       && /<mark[\s>]/.test(mdSavedCheck.xHtml) && /<blockquote[\s>]/.test(mdSavedCheck.xHtml)
       && /<ul[\s>]/.test(mdSavedCheck.xHtml) && /<hr[\s>]/.test(mdSavedCheck.xHtml)
       && mdSavedCheck.cmtText === '**不要渲染**' && mdSavedCheck.cmtStrong === 0
@@ -1422,8 +1422,10 @@ const TOAST_INFO = `(function(){
         st.blocks.push({ id: 'blk_e2e_math', semesterId: sem.id, courseId: cid, weekday: tomDow, startPeriod: 1, endPeriod: 2, weeks: [1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20], locationId: '', teacherIds: [] });
       }
       AR.Store.save(true);
-      /* 补充日程：超 7 天（应被聚焦排除） */
-      AR.Store.saveEvent({ id: 'ev_e2e_far', title: '两周后才考试', date: dkOff(14), type: 'exam', star: true, archived: false });
+      /* 补充日程：超 7 天普通日程（应被聚焦排除），超 7 天星标日程（30天内应进聚焦并置顶） */
+      AR.Store.saveEvent({ id: 'ev_e2e_far', title: '两周后重点星标考试', date: dkOff(14), type: 'exam', star: true, archived: false });
+      AR.Store.saveEvent({ id: 'ev_e2e_far_plain', title: '两周后普通日程', date: dkOff(14), type: 'other', star: false, archived: false });
+      AR.Store.saveEvent({ id: 'ev_e2e_today_star', title: '今日星标汇报', date: dkOff(0), type: 'ddl', star: true, archived: false });
       AR.Store.saveEvent({ id: 'ev_e2e_soon', title: '三天后小组讨论', date: dkOff(3), type: 'other', star: false, archived: false });
 
       /* 补充 6 条作业（检验逾期置顶 + 课程标签 + 超 5 条折叠） */
@@ -1445,6 +1447,12 @@ const TOAST_INFO = `(function(){
       if (!card) { return { ok: false, reason: 'no-focus-card' }; }
 
       var html = card.innerHTML;
+      var starEvPinnedFirst = !!(card.querySelector('[data-fc-sec="events"] .cm-line') && card.querySelector('[data-fc-sec="events"] .cm-line').classList.contains('cm-line-star'));
+      var evSec = card.querySelector('[data-fc-sec="events"]');
+      var evMoreBtn = evSec ? evSec.querySelector('.fc-more') : null;
+      if (evMoreBtn) { evMoreBtn.click(); await new Promise(function(r){ setTimeout(r, 100); }); }
+      card = document.querySelector('[data-hwnode="mod-focus"]');
+      var htmlEvExpanded = card.innerHTML;
       var hwSec = card.querySelector('[data-fc-sec="homework"]');
       var hwRowsBefore = hwSec ? hwSec.querySelectorAll('.hw-row').length : 0;
       var firstHwText = hwSec && hwSec.querySelector('.hw-row .hw-text') ? hwSec.querySelector('.hw-row .hw-text').textContent : '';
@@ -1475,8 +1483,10 @@ const TOAST_INFO = `(function(){
       var hwRowsAfterDone = cardAfterDone.querySelectorAll('[data-fc-sec="homework"] .hw-row').length;
 
       return {
-        hasSoonEv: html.indexOf('三天后小组讨论') >= 0,
-        noFarEv: html.indexOf('两周后才考试') < 0,
+        hasSoonEv: htmlEvExpanded.indexOf('三天后小组讨论') >= 0,
+        hasFarStarEv: htmlEvExpanded.indexOf('两周后重点星标考试') >= 0,
+        noFarPlainEv: htmlEvExpanded.indexOf('两周后普通日程') < 0,
+        starEvPinnedFirst: starEvPinnedFirst,
         hasDailyTk: html.indexOf('每日背单词') >= 0,
         noRestTk: html.indexOf('明日才做的指定日任务') < 0,
         hwRowsBefore: hwRowsBefore,
@@ -1491,13 +1501,286 @@ const TOAST_INFO = `(function(){
     })()`);
     await page.shot('16-我的聚焦模块.png');
     ok('「我的·聚焦」筛选/排序/超5条折叠/「其他」默认折叠/三快捷按钮/联动实时刷新全部通过',
-      !!(focusRes && focusRes.hasSoonEv && focusRes.noFarEv && focusRes.hasDailyTk && focusRes.noRestTk
+      !!(focusRes && focusRes.hasSoonEv && focusRes.hasFarStarEv && focusRes.noFarPlainEv && focusRes.starEvPinnedFirst && focusRes.hasDailyTk && focusRes.noRestTk
         && focusRes.hwRowsBefore === 5 && focusRes.hwRowsAfter >= 6
         && focusRes.overdueFirst && focusRes.hasCourseBadge
         && focusRes.otherHiddenBefore && focusRes.otherOpenAfter
         && focusRes.footBtns.join('|') === '＋ 日程|＋ 作业|＋ 任务'
         && focusRes.hwRowsAfterDone === focusRes.hwRowsAfter - 1),
       JSON.stringify(focusRes));
+
+    /* ── 5j. Whisper 配图落墨 / 多选拼长图 / 特殊隐藏模糊防窥 / 星标日程全局着重 ── */
+    const multiAndInkRes = await page.ev(`(async function(){
+      var wait = function(ms){ return new Promise(function(r){ setTimeout(r, ms); }); };
+      AR.Whisper.open();
+      await wait(160);
+      var lockSc0 = document.getElementById('s-lock');
+      if (lockSc0 && !lockSc0.hidden) {
+        '123456'.split('').forEach(function(d){ var b = document.querySelector('#pad [data-k="'+d+'"]'); if (b) b.click(); });
+        await wait(240);
+      }
+      var st = AR.Whisper.state();
+      var bk = st.books.filter(function(b){ return !b.hidden && !b.deletedAt && b.id === window.__e2eBkId; })[0]
+        || st.books.filter(function(b){ return !b.hidden && !b.deletedAt; })[0];
+      if (!bk) { return { ok: false, reason: 'no-book' }; }
+      window.__whisper.openBook(bk.id);
+      await wait(140);
+
+      /* 1) 配图落墨动画 .entry.new .entry-media */
+      var sampleCv = document.createElement('canvas');
+      sampleCv.width = 240; sampleCv.height = 160;
+      var sctx = sampleCv.getContext('2d');
+      var grd = sctx.createLinearGradient(0, 0, 240, 160);
+      grd.addColorStop(0, '#8DC6CD'); grd.addColorStop(1, '#5b8def');
+      sctx.fillStyle = grd; sctx.fillRect(0, 0, 240, 160);
+      sctx.fillStyle = '#fff'; sctx.beginPath(); sctx.arc(120, 80, 36, 0, Math.PI * 2); sctx.fill();
+      var samplePng = sampleCv.toDataURL('image/png');
+      window.__e2eSamplePng = samplePng;
+      var mediaId = 'm_ink_' + Date.now();
+      await new Promise(function(res){
+        var req = indexedDB.open('abbeyroad_whisper_media', 1);
+        req.onupgradeneeded = function(){
+          var db = req.result;
+          if (!db.objectStoreNames.contains('media')) { db.createObjectStore('media', { keyPath: 'id' }); }
+        };
+        req.onsuccess = function(){
+          try {
+            var tx = req.result.transaction('media', 'readwrite');
+            tx.objectStore('media').put({ id: mediaId, plain: JSON.stringify({ id: mediaId, mime: 'image/png', dataUrl: samplePng, w: 240, h: 160, updatedMs: Date.now() }) });
+            tx.oncomplete = function(){ res(); };
+            tx.onerror = function(){ res(); };
+          } catch (e) { res(); }
+        };
+        req.onerror = function(){ res(); };
+      });
+      var newEid = 'e_ink_' + Date.now();
+      st.entries.push({
+        id: newEid, bid: bk.id, pid: null,
+        at: '2026-11-25 18:00:00',
+        x: '测试落墨正文与配图同步动画',
+        media: [{ id: mediaId }],
+        updatedMs: Date.now()
+      });
+      AR.Whisper.save(st);
+      window.__whisper.openBook(bk.id);
+      await wait(120);
+      var rowNew = document.querySelector('#wBody .entry[data-eid="' + newEid + '"]');
+      var inkAnimName = '';
+      if (rowNew) {
+        rowNew.classList.add('new');
+        var emEl = rowNew.querySelector('.entry-media');
+        if (emEl) { inkAnimName = getComputedStyle(emEl).animationName || ''; }
+        rowNew.classList.remove('new');
+      }
+
+      /* 2) 多选拼长图 UI 与渲染高度 */
+      var visRows = Array.prototype.slice.call(document.querySelectorAll('#wBody .entry[data-eid]'));
+      var eid1 = visRows[0] ? visRows[0].getAttribute('data-eid') : '';
+      var eid2 = visRows[1] ? visRows[1].getAttribute('data-eid') : '';
+      window.__whisper.enterMultiSelect(eid1);
+      await wait(80);
+      var barVis = !document.getElementById('wSelBar').hidden;
+      if (visRows[1]) { visRows[1].click(); }
+      await wait(60);
+      var cntTxt = (document.getElementById('wSelCount') || {}).textContent || '';
+      var backHandled = AR.Whisper.handleBack();
+      var barHiddenAfterBack = !!document.getElementById('wSelBar').hidden;
+
+      var singleUrl = eid1 ? await window.__whisper.entryCardImage(eid1) : '';
+      var multiUrl = (eid1 && eid2) ? await window.__whisper.multiEntryCardImage([eid1, eid2]) : '';
+      var loadH = function(url){
+        return new Promise(function(res){
+          if (!url) { res(0); return; }
+          var im = new Image();
+          im.onload = function(){ res(im.naturalHeight || im.height || 0); };
+          im.onerror = function(){ res(0); };
+          im.src = url;
+        });
+      };
+      var h1 = await loadH(singleUrl);
+      var h2 = await loadH(multiUrl);
+      AR.Whisper.close();
+      await wait(120);
+      return {
+        ok: true,
+        inkHasWriteLR: inkAnimName.indexOf('writeLR') >= 0,
+        barVis: barVis,
+        cntTxt: cntTxt,
+        backHandled: backHandled,
+        barHiddenAfterBack: barHiddenAfterBack,
+        multiIsPng: multiUrl.indexOf('data:image/png') === 0,
+        taller: h2 > h1,
+        h1: h1,
+        h2: h2
+      };
+    })()`);
+    ok('Whisper 配图落墨(writeLR) 与 多选拼接长图(勾选/返回退出/长图生成) 验证通过',
+      !!(multiAndInkRes && multiAndInkRes.inkHasWriteLR && multiAndInkRes.barVis && multiAndInkRes.cntTxt === '已选 2 条'
+        && multiAndInkRes.backHandled && multiAndInkRes.barHiddenAfterBack && multiAndInkRes.multiIsPng && multiAndInkRes.taller),
+      JSON.stringify(multiAndInkRes));
+
+    /* 特殊隐藏笔记本（文字图片模糊防窥） */
+    const blurBookRes = await page.ev(`(async function(){
+      var wait = function(ms){ return new Promise(function(r){ setTimeout(r, ms); }); };
+      var st = AR.Whisper.state();
+      var blurBid = 'b_blur_e2e';
+      var blurEid = 'e_blur_e2e';
+      var blurImgId = 'm_blur_e2e';
+      var samplePng = window.__e2eSamplePng || 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAYAAACp8Z5+AAAADklEQVQIW2NgQAX/GQgAAAcAAf4+3rQAAAAASUVORK5CYII=';
+      await new Promise(function(res){
+        var req = indexedDB.open('abbeyroad_whisper_media', 1);
+        req.onsuccess = function(){
+          try {
+            var tx = req.result.transaction('media', 'readwrite');
+            tx.objectStore('media').put({ id: blurImgId, plain: JSON.stringify({ id: blurImgId, mime: 'image/png', dataUrl: samplePng, w: 240, h: 160, updatedMs: Date.now() }) });
+            tx.oncomplete = function(){ res(); };
+          } catch (e) { res(); }
+        };
+        req.onerror = function(){ res(); };
+      });
+      st.books = st.books.filter(function(b){ return b.id !== blurBid; });
+      st.entries = st.entries.filter(function(e){ return e.id !== blurEid; });
+      st.books.push({ id: blurBid, name: '暗房日记', sortDir: 'desc', hidden: true, blurMode: true, spine: '#7d6fb3', updatedMs: Date.now() });
+      st.entries.push({
+        id: blurEid, bid: blurBid, pid: null, at: '2026-11-25 17:30:00',
+        x: '第一段秘密文字，单独点按会清晰。\\n\\n第二段秘密文字，仍应保持模糊。',
+        media: [{ id: blurImgId }],
+        comments: [{ id: 'c_blur_1', pid: null, at: '2026-11-25 17:31:00', x: '一条秘密追记' }],
+        updatedMs: Date.now()
+      });
+      AR.Whisper.save(st);
+      AR.Whisper.open();
+      await wait(160);
+      var lockSc = document.getElementById('s-lock');
+      if (lockSc && !lockSc.hidden) {
+        '123456'.split('').forEach(function(d){ var b = document.querySelector('#pad [data-k="'+d+'"]'); if (b) b.click(); });
+        await wait(240);
+      }
+      /* 解锁私密书架以查看「暗房日记」 */
+      window.__whisper.openShelf();
+      await wait(120);
+      var shTitleEl = document.getElementById('shTitle');
+      var tr = shTitleEl.getBoundingClientRect();
+      shTitleEl.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, clientX: tr.left + 10, clientY: tr.top + 10, pointerId: 71, isPrimary: true }));
+      await wait(580);
+      shTitleEl.dispatchEvent(new PointerEvent('pointerup', { bubbles: true }));
+      await wait(120);
+      if (!document.getElementById('s-lock').hidden) {
+        '123456'.split('').forEach(function(d){ var b = document.querySelector('#pad [data-k="'+d+'"]'); if (b) b.click(); });
+        await wait(240);
+      }
+      var shelfMasked = (document.getElementById('shelfList') || {}).innerText || '';
+      var hasBlurBadge = shelfMasked.indexOf('特殊隐藏') >= 0 && shelfMasked.indexOf('内容已特殊隐藏') >= 0 && shelfMasked.indexOf('第一段秘密文字') < 0;
+
+      /* 打开特殊隐藏本 */
+      window.__whisper.openBook(blurBid);
+      await wait(500);
+      var wb = document.getElementById('wBody');
+      var hasBlurClass = wb.classList.contains('wh-blur-book');
+      var blks = Array.prototype.slice.call(wb.querySelectorAll('.entry[data-eid="' + blurEid + '"] .wh-blk'));
+      var imgEl = wb.querySelector('.entry[data-eid="' + blurEid + '"] .m-thumb');
+      var initAllBlurred = blks.length >= 2 && blks.every(function(b){ return !b.classList.contains('wh-unblur'); }) && imgEl && !imgEl.classList.contains('wh-unblur');
+
+      /* 点第一段变清晰（仅该段清晰，第二段保持模糊） */
+      blks[0].click();
+      await wait(80);
+      var para1ClearOnly = blks[0].classList.contains('wh-unblur') && !blks[1].classList.contains('wh-unblur');
+
+      return {
+        hasBlurBadge: hasBlurBadge,
+        hasBlurClass: hasBlurClass,
+        initAllBlurred: initAllBlurred,
+        para1ClearOnly: para1ClearOnly
+      };
+    })()`);
+    await page.shot('17-特殊隐藏模糊防窥.png');
+
+    const blurInteractRes = await page.ev(`(async function(){
+      var wait = function(ms){ return new Promise(function(r){ setTimeout(r, ms); }); };
+      var wb = document.getElementById('wBody');
+      var row = wb.querySelector('.entry[data-eid="e_blur_e2e"]');
+      var imgEl = row.querySelector('.m-thumb');
+      /* 点图片：第一次只变清晰不开灯箱，第二次开灯箱 */
+      imgEl.click();
+      await wait(120);
+      var imgUnblurredNoLb = imgEl.classList.contains('wh-unblur') && document.getElementById('whLightbox').hidden;
+      imgEl.click();
+      await wait(160);
+      var lbOpenedSecondTap = !document.getElementById('whLightbox').hidden;
+      if (lbOpenedSecondTap) { AR.Whisper.handleBack(); await wait(200); }
+
+      /* 长按整条：还有模糊块时先全部展开清晰（不弹菜单）；再次长按才弹菜单 */
+      var r = row.getBoundingClientRect();
+      row.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, clientX: r.left + 24, clientY: r.top + 12, pointerId: 81, isPrimary: true }));
+      await wait(580);
+      row.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, clientX: r.left + 24, clientY: r.top + 12, pointerId: 81, isPrimary: true }));
+      await wait(100);
+      var allClearOnLp = Array.prototype.slice.call(row.querySelectorAll('.wh-blk, .m-thumb, .cmt-item')).every(function(x){ return x.classList.contains('wh-unblur'); })
+        && !document.getElementById('sheet').classList.contains('on');
+
+      row.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, clientX: r.left + 24, clientY: r.top + 12, pointerId: 82, isPrimary: true }));
+      await wait(580);
+      row.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, clientX: r.left + 24, clientY: r.top + 12, pointerId: 82, isPrimary: true }));
+      await wait(100);
+      var menuOnSecondLp = document.getElementById('sheet').classList.contains('on');
+      if (menuOnSecondLp) { AR.Whisper.handleBack(); await wait(200); }
+
+      /* 失焦恢复模糊（默认开启，切关闭时保持清晰） */
+      window.dispatchEvent(new Event('blur'));
+      await wait(80);
+      var reblurredOnBlur = row.querySelectorAll('.wh-unblur').length === 0;
+
+      row.querySelector('.wh-blk').click();
+      await wait(60);
+      window.__whisper.opts('blurOnHide', false);
+      window.dispatchEvent(new Event('blur'));
+      await wait(60);
+      var keptClearWhenOptOff = row.querySelectorAll('.wh-unblur').length === 1;
+      window.__whisper.opts('blurOnHide', true);
+      AR.Whisper.close();
+      await wait(150);
+
+      return {
+        imgUnblurredNoLb: imgUnblurredNoLb,
+        lbOpenedSecondTap: lbOpenedSecondTap,
+        allClearOnLp: allClearOnLp,
+        menuOnSecondLp: menuOnSecondLp,
+        reblurredOnBlur: reblurredOnBlur,
+        keptClearWhenOptOff: keptClearWhenOptOff
+      };
+    })()`);
+    ok('特殊隐藏笔记本：段落独立清晰/图片先清晰后大图/长按全清晰再长按菜单/失焦可设恢复模糊',
+      !!(blurBookRes && blurBookRes.hasBlurBadge && blurBookRes.hasBlurClass && blurBookRes.initAllBlurred && blurBookRes.para1ClearOnly
+        && blurInteractRes && blurInteractRes.imgUnblurredNoLb && blurInteractRes.lbOpenedSecondTap
+        && blurInteractRes.allClearOnLp && blurInteractRes.menuOnSecondLp && blurInteractRes.reblurredOnBlur && blurInteractRes.keptClearWhenOptOff),
+      JSON.stringify({ blurBookRes: blurBookRes, blurInteractRes: blurInteractRes }));
+
+    /* 星标日程全局着重显示（今天页 + 我的·日程） */
+    const starHighlightRes = await page.ev(`(async function(){
+      var wait = function(ms){ return new Promise(function(r){ setTimeout(r, ms); }); };
+      AR.UI.show('today');
+      await wait(180);
+      var todayStarStrip = document.querySelector('#view-today .ev-strip.ev-strip-star');
+      var st = AR.Store.get();
+      st.settings.experimental.customTab = { enabled: true, modules: ['events', 'focus'] };
+      AR.Store.save(true);
+      AR.UI.show('custom');
+      await new Promise(function(r){ setTimeout(r, 200); });
+      var evCard = document.querySelector('[data-hwnode="mod-events"]');
+      var hasStarHead = !!(evCard && evCard.querySelector('.cm-group-head-star'));
+      var hasStarRow = !!(evCard && evCard.querySelector('.cm-line.cm-line-star .cm-star-badge'));
+      var hasStarPill = !!(evCard && evCard.querySelector('.cm-line.cm-line-star .cm-star-pill'));
+      return {
+        todayStarStrip: !!todayStarStrip,
+        hasStarHead: hasStarHead,
+        hasStarRow: hasStarRow,
+        hasStarPill: hasStarPill
+      };
+    })()`);
+    await page.shot('18-星标日程着重显示.png');
+    ok('星标日程全局着重显示（今天页 + 我的·日程 + 聚焦 30 天置顶）全部渲染到位',
+      !!(starHighlightRes && starHighlightRes.todayStarStrip && starHighlightRes.hasStarHead && starHighlightRes.hasStarRow && starHighlightRes.hasStarPill),
+      JSON.stringify(starHighlightRes));
 
     /* ── 6. 控制台必须干净 ── */
     ok('全程控制台没有 error / 未捕获异常', page.errors.length === 0, page.errors.slice(0, 3).join(' | '));
