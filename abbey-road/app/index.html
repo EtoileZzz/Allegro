@@ -81,7 +81,7 @@
               <h2 class="zone-title">本周概览</h2>
               <div class="zone-head-right">
                 <span class="zone-badge" id="weekBadge">—</span>
-                <button class="zone-toggle" data-zone-toggle="week" type="button" title="展开本周">⤢</button>
+                <button class="zone-toggle" data-zone-toggle="week" type="button" title="展开本周" aria-label="展开本周">⤢</button>
               </div>
             </header>
             <div class="zone-body scroll" id="weekBody"></div>
@@ -96,7 +96,7 @@
               <h2 class="zone-title">今日日程</h2>
               <div class="zone-head-right">
                 <span class="zone-badge" id="todayBadge">—</span>
-                <button class="zone-toggle" data-zone-toggle="today" type="button" title="展开今日">⤢</button>
+                <button class="zone-toggle" data-zone-toggle="today" type="button" title="展开今日" aria-label="展开今日">⤢</button>
               </div>
             </header>
             <div class="zone-body scroll" id="todayBody"></div>
@@ -104,15 +104,14 @@
         </section>
 
         <!-- 最近的课 -->
-        <section class="zone zone-next" id="zoneNext" tabindex="0" role="button"
-                 aria-label="查看最近的课程详情">
+        <section class="zone zone-next" id="zoneNext">
           <div class="zone-glass" aria-hidden="true"></div>
           <div class="zone-inner">
             <header class="zone-head">
               <h2 class="zone-title">最近的课</h2>
               <div class="zone-head-right">
                 <span class="zone-badge" id="nextBadge">—</span>
-                <button class="zone-toggle" data-zone-toggle="next" type="button" title="展开详情">⤢</button>
+                <button class="zone-toggle" data-zone-toggle="next" type="button" title="展开详情" aria-label="展开详情">⤢</button>
               </div>
             </header>
             <div class="zone-body scroll" id="nextBody"></div>
@@ -344,10 +343,11 @@
 
     <!-- 设置 -->
     <section class="view" id="view-settings" data-view="settings" hidden>
-      <header class="view-head">
+      <header class="view-head" id="settingsHead">
+        <button class="chip-btn set-head-back" id="settingsBackBtn" type="button" hidden aria-label="返回上一级">‹ 返回</button>
         <div class="head-left">
-          <h1 class="view-title">设置</h1>
-          <p class="view-sub">外观、布局、课表、提醒、导入、系统集成、数据、关于</p>
+          <h1 class="view-title" id="settingsTitle">设置</h1>
+          <p class="view-sub" id="settingsSub">外观、布局、课表、提醒、导入、系统集成、数据、关于</p>
         </div>
       </header>
       <div class="settings-shell">
@@ -379,7 +379,7 @@
   <div class="ob-card glass" id="obCard"></div>
 </div>
 
-<div class="toast-host" id="toastHost"></div>
+<div class="toast-host" id="toastHost" role="status" aria-live="polite"></div>
 
 <script src="js/core.js?v=0.5.6a"></script>
 <script src="js/mdparse.js?v=0.5.6a"></script>
