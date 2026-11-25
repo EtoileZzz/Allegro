@@ -71,7 +71,22 @@ var AR = window.AR || (window.AR = {});
 
   /* ══════════════════════ 导入入口 ══════════════════════ */
 
-  function openFromFile() { AR.Bridge.importText(); }
+  function openFromFile() {
+    var p = AR.Bridge.importText();
+    if (p && typeof p.then === 'function') {
+      p.then(function (res) {
+        if (typeof res === 'string' && res && res !== 'cancelled' && res !== 'ok') {
+          if (/^(文件|读取|无法|导入失败|错误|error)/i.test(res)) {
+            if (AR.UI && AR.UI.toast) { AR.UI.toast(res); }
+          }
+        }
+      }, function (err) {
+        if (AR.UI && AR.UI.toast) {
+          AR.UI.toast('读取文件失败：' + ((err && err.message) || '请重试'));
+        }
+      });
+    }
+  }
 
   /**
    * 「从导出目录导入」：把 App 自己导出过的配置文件列出来，点一条就导入。
@@ -100,6 +115,8 @@ var AR = window.AR || (window.AR = {});
         body: body,
         actions: [{ label: '取消', onClick: function (c) { c(); } }]
       });
+    }, function (err) {
+      if (AR.UI && AR.UI.toast) { AR.UI.toast('读取导出目录失败：' + ((err && err.message) || '请重试')); }
     });
   }
 
@@ -117,6 +134,9 @@ var AR = window.AR || (window.AR = {});
         AR.UI.closeModal();
         if (!text) { AR.UI.toast('这个文件读不出来，换一个试试'); return; }
         importFromText(text, rec.name);
+      }, function (err) {
+        AR.UI.closeModal();
+        AR.UI.toast('读取文件失败：' + ((err && err.message) || '请重试'));
       });
     });
     return row;
@@ -313,12 +333,14 @@ var AR = window.AR || (window.AR = {});
     try {
       if (AR.UI.applyTheme) { AR.UI.applyTheme(); }
       if (AR.UI.applyBgStyle) { AR.UI.applyBgStyle(); }
+      if (AR.UI.applyFontScale) { AR.UI.applyFontScale(); }
       if (AR.UI.applyOdStyle) { AR.UI.applyOdStyle(); }
       if (AR.UI.applyHeatSize) { AR.UI.applyHeatSize(); }
       if (AR.UI.applyModalTuning) { AR.UI.applyModalTuning(); }
       if (AR.UI.applyPerf) { AR.UI.applyPerf(); }
       if (AR.UI.applyGlass) { AR.UI.applyGlass(); }
       if (AR.UI.applyMotion) { AR.UI.applyMotion(); }
+      if (AR.Panels && AR.Panels.syncWidgetAppearance) { AR.Panels.syncWidgetAppearance(); }
     } catch (e) { /* 外观重套失败不该让导入整体失败 */ }
 
     try {

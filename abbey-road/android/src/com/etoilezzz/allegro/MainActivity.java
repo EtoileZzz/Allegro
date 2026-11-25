@@ -86,10 +86,11 @@ public class MainActivity extends Activity {
     private static final String PREF_NOTIF_ASKED = "notif_perm_asked";
     private static final String PREF_NOTIF_ASKED_AT = "notif_perm_asked_at";
 
-    /** 桌面卡片点进来的目标视图：today / week / import / settings */
+    /** 桌面卡片点进来的目标视图：today / week / import / custom / settings */
     static final String EXTRA_VIEW = "ar_view";
 
     private WebView web;
+    private int lastUiModeNight = Configuration.UI_MODE_NIGHT_UNDEFINED;
     /** 生物识别请求 id（JS 侧生成，回来时回调 __whBioResult） */
     private String pendingBioId = null;
     private String pendingExportContent = null;
@@ -124,8 +125,9 @@ public class MainActivity extends Activity {
          * 现在：不读缓存 + 换版本号时再清一次，保证新资源一定生效。
          */
         s.setCacheMode(WebSettings.LOAD_NO_CACHE);
-        s.setTextZoom(100);
-        // 系统字号放大时不要让网页文字跟着变大（否则会撑破布局）
+        // 放宽系统字号缩放：尊重系统无障碍大字号，同时平滑封顶在 125% 防撑破窄屏布局
+        lastUiModeNight = getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
+        applySafeTextZoom(s, getResources().getConfiguration());
         try {
             s.setMinimumFontSize(1);
             s.setMinimumLogicalFontSize(1);
@@ -381,7 +383,9 @@ public class MainActivity extends Activity {
         if (intent == null) { return null; }
         String v = intent.getStringExtra(EXTRA_VIEW);
         if (v == null || v.length() == 0) { return null; }
-        if (!"today".equals(v) && !"week".equals(v) && !"import".equals(v) && !"settings".equals(v)) {
+        if ("mine".equals(v)) { v = "custom"; }
+        if (!"today".equals(v) && !"week".equals(v) && !"import".equals(v)
+                && !"custom".equals(v) && !"settings".equals(v)) {
             return null;
         }
         return v;
@@ -608,7 +612,7 @@ public class MainActivity extends Activity {
                     try {
                         ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
                         cm.setPrimaryClip(ClipData.newPlainText("Allegro", text));
-                        toast("已复制");
+                        // 网页 bridge.js 已统一弹「已复制」提示，避免原生 + 网页双 Toast 叠加
                     } catch (Exception e) {
                         toast("复制失败");
                     }
@@ -1455,16 +1459,20 @@ public class MainActivity extends Activity {
                 getSharedPreferences(WidgetData.PREFS, Context.MODE_PRIVATE)
                         .edit().putString("payload", json).apply();
             } catch (Exception ignored) { }
-            final Context ctx = MainActivity.this;
-            new Thread(new Runnable() {
-                public void run() {
-                    try {
-                        WidgetRenderer.refresh(ctx);
-                    } catch (Exception e) {
-                        Log.w(TAG, "桌面卡片刷新失败", e);
-                    }
-                }
-            }).start();
+            refreshWidgetsAsync();
+        }
+
+        /** 同步用户主题色 / 深浅主题偏好 / 「我的」开关到桌面小组件并立即重绘 */
+        @JavascriptInterface
+        public void setWidgetAppearance(final String accentHex, final String themeMode, final boolean customTab) {
+            try {
+                SharedPreferences.Editor ed = getSharedPreferences(WidgetData.PREFS, Context.MODE_PRIVATE).edit();
+                if (accentHex != null && accentHex.length() > 0) { ed.putString("accent", accentHex); }
+                if (themeMode != null && themeMode.length() > 0) { ed.putString("theme", themeMode); }
+                ed.putBoolean("customTab", customTab);
+                ed.apply();
+            } catch (Exception ignored) { }
+            refreshWidgetsAsync();
         }
 
         /**
@@ -1797,8 +1805,11 @@ public class MainActivity extends Activity {
                 }
             }
             if (ok) {
-                toast("已保存：" + uri.getLastPathSegment());
-                callJs("window.AR && AR.onExported && AR.onExported(" + q(uri.getLastPathSegment()) + ")");
+                if (web != null) {
+                    callJs("window.AR && AR.onExported && AR.onExported(" + q(uri.getLastPathSegment()) + ")");
+                } else {
+                    toast("已保存：" + uri.getLastPathSegment());
+                }
             } else {
                 // 写失败：删掉刚被创建/清空的空文件
                 try {
@@ -1858,9 +1869,52 @@ public class MainActivity extends Activity {
         handleBack();
     }
 
+    /** 将系统字号缩放平滑限制在 [100%, 125%]，兼顾无障碍大字号与窄屏排版安全 */
+    private void applySafeTextZoom(WebSettings settings, Configuration cfg) {
+        if (settings == null) { return; }
+        int sysZoom = 100;
+        try {
+            if (cfg != null && cfg.fontScale > 0f) {
+                sysZoom = Math.round(cfg.fontScale * 100f);
+            } else {
+                sysZoom = settings.getTextZoom();
+            }
+        } catch (Exception ignored) { }
+        int safeZoom = Math.min(Math.max(sysZoom, 100), 125);
+        try {
+            settings.setTextZoom(safeZoom);
+        } catch (Exception ignored) { }
+    }
+
+    /** 后台线程刷新全部 5 种桌面小组件 */
+    private void refreshWidgetsAsync() {
+        final Context ctx = MainActivity.this;
+        new Thread(new Runnable() {
+            public void run() {
+                try {
+                    WidgetRenderer.refresh(ctx);
+                } catch (Exception e) {
+                    Log.w(TAG, "桌面卡片刷新失败", e);
+                }
+            }
+        }).start();
+    }
+
     @Override
     public void onConfigurationChanged(Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
+        if (web != null) {
+            applySafeTextZoom(web.getSettings(), newConfig);
+        }
+        int night = (newConfig != null)
+                ? (newConfig.uiMode & Configuration.UI_MODE_NIGHT_MASK)
+                : Configuration.UI_MODE_NIGHT_UNDEFINED;
+        if (night != lastUiModeNight) {
+            lastUiModeNight = night;
+            boolean isDark = (night == Configuration.UI_MODE_NIGHT_YES);
+            callJs("window.AR && AR.onSystemTheme && AR.onSystemTheme(" + (isDark ? "true" : "false") + ")");
+            refreshWidgetsAsync();
+        }
         callJs("window.AR && AR.onResize && AR.onResize()");
     }
 

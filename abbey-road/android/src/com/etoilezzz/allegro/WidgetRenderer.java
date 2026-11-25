@@ -5,6 +5,7 @@ import android.appwidget.AppWidgetManager;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
+import android.content.res.Configuration;
 import android.graphics.Color;
 import android.os.Build;
 import android.view.View;
@@ -61,6 +62,7 @@ final class WidgetRenderer {
         v.setTextViewText(R.id.h_title, empty(d.dateText, "Allegro"));
         v.setTextViewText(R.id.h_sub, empty(d.todaySub, "还没有导入课表"));
         v.setTextViewText(R.id.h_badge, empty(d.todayBadge, "—"));
+        v.setTextColor(R.id.h_badge, resolveAccent(ctx, d));
         // 0.4.1c：元素开关（关掉的直接隐藏，不留空位）
         v.setViewVisibility(R.id.h_sub, d.hidden("headSub") ? View.GONE : View.VISIBLE);
         v.setViewVisibility(R.id.h_badge, d.hidden("headBadge") ? View.GONE : View.VISIBLE);
@@ -88,10 +90,13 @@ final class WidgetRenderer {
             timeText = withDayPrefix(d, now, d.nextTime);
         }
 
+        int accent = resolveAccent(ctx, d);
         v.setTextViewText(R.id.n_label, label);
         v.setTextViewText(R.id.n_in, inText);
+        v.setTextColor(R.id.n_in, accent);
         v.setTextViewText(R.id.n_name, has ? d.nextName : "最近没有安排");
         v.setTextViewText(R.id.n_time, timeText);
+        v.setTextColor(R.id.n_time, accent);
         v.setTextViewText(R.id.n_place, placeText);
         // 0.4.1c：元素开关 —— 关掉的行隐藏
         v.setViewVisibility(R.id.n_in, d.hidden("nextIn") ? View.GONE : View.VISIBLE);
@@ -251,8 +256,8 @@ final class WidgetRenderer {
                 v.setInt(WEEK_CELLS[row][day], "setBackgroundColor", col);
             }
         }
-        // 日期行：今天是星期几就高亮哪一个
-        int accent = ctx.getResources().getColor(R.color.accent);
+        // 日期行：今天是星期几就高亮哪一个（跟随用户主题色）
+        int accent = resolveAccent(ctx, d);
         int dim = ctx.getResources().getColor(R.color.widget_dim);
         for (int day = 0; day < 7; day++) {
             String txt = day < d.dates.size() ? d.dates.get(day) : "";
@@ -271,14 +276,47 @@ final class WidgetRenderer {
                 ? (empty(d.dateText, "今天") + " · " + d.today.size() + " 节课")
                 : empty(d.dateText, "Allegro") + " · 今天没有课";
         v.setTextViewText(R.id.s_title, title);
+        v.setTextViewText(R.id.s_import, d.customTab ? "我的" : "导入");
         v.setOnClickPendingIntent(R.id.s_today, open(ctx, "today", 20));
         v.setOnClickPendingIntent(R.id.s_week, open(ctx, "week", 21));
-        v.setOnClickPendingIntent(R.id.s_import, open(ctx, "import", 22));
+        v.setOnClickPendingIntent(R.id.s_import, open(ctx, d.customTab ? "custom" : "import", 22));
         v.setOnClickPendingIntent(R.id.s_settings, open(ctx, "settings", 23));
         return v;
     }
 
     /* ── 公共 ─────────────────────────────────────────────────── */
+
+    /** 当前桌面宿主是否处于系统深色模式 */
+    private static boolean isSystemNight(Context ctx) {
+        try {
+            int uiMode = ctx.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
+            return uiMode == Configuration.UI_MODE_NIGHT_YES;
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    /** 解析桌面卡片强调色：优先采用用户自定义 accent，并按系统深浅色微调对比度 */
+    private static int resolveAccent(Context ctx, WidgetData d) {
+        int fallback = ctx.getResources().getColor(R.color.accent);
+        if (d == null || d.accent == null || d.accent.length() == 0) { return fallback; }
+        int c = color(d.accent, fallback);
+        int r = Color.red(c), g = Color.green(c), b = Color.blue(c);
+        double lum = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255.0;
+        if (isSystemNight(ctx)) {
+            if (lum < 0.36) {
+                float mix = 0.34f;
+                r = Math.min(255, Math.round(r + (255 - r) * mix));
+                g = Math.min(255, Math.round(g + (255 - g) * mix));
+                b = Math.min(255, Math.round(b + (255 - b) * mix));
+                c = Color.rgb(r, g, b);
+            }
+        } else if (lum > 0.72) {
+            float scale = 0.74f;
+            c = Color.rgb(Math.round(r * scale), Math.round(g * scale), Math.round(b * scale));
+        }
+        return c;
+    }
 
     /** 打开 App 并直接切到某个视图（today / week / import / settings） */
     static PendingIntent open(Context ctx, String view, int req) {
