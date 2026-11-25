@@ -1878,7 +1878,7 @@ var AR = window.AR || (window.AR = {});
       { label: '色块', value: 'blobs' },
       { label: '纯色', value: 'plain' },
       { label: '渐变', value: 'gradient' }
-    ], (ap.bgStyle === 'plain' || ap.bgStyle === 'gradient') ? ap.bgStyle : 'blobs', function (v) {
+    ], (ap.bgStyle === 'blobs' || ap.bgStyle === 'plain') ? ap.bgStyle : 'gradient', function (v) {
       ap.bgStyle = v;
       AR.Store.save(true);
       if (AR.UI.applyBgStyle) { AR.UI.applyBgStyle(); }

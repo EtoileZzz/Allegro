@@ -977,6 +977,7 @@ var AR = window.AR || (window.AR = {});
 
   /** 模块注册表：k=键 t=名 d=说明（精简版）。顺序就是「可添加」列表的顺序。 */
   var CUSTOM_MODULES = [
+    { k: 'focus', t: '聚焦', d: '当下课程 · 近期日程 · 未完成作业与任务' },
     { k: 'tasks', t: '任务', d: '每天/每周要做的事 · 带进度' },
     { k: 'homework', t: '作业', d: '今天的作业' },
     { k: 'todaycourses', t: '今日课表', d: '今天要上的课' },
@@ -994,10 +995,10 @@ var AR = window.AR || (window.AR = {});
     if (!exp || typeof exp !== 'object') { exp = S.settings.experimental = {}; }
     var ct = exp.customTab;
     if (!ct || typeof ct !== 'object') {
-      ct = exp.customTab = { enabled: false, modules: ['tasks', 'homework', 'weekgrid'] };
+      ct = exp.customTab = { enabled: false, modules: ['focus', 'tasks', 'homework', 'weekgrid'] };
     }
     if (!ct.modules || Object.prototype.toString.call(ct.modules) !== '[object Array]') {
-      ct.modules = ['tasks', 'homework', 'weekgrid'];
+      ct.modules = ['focus', 'tasks', 'homework', 'weekgrid'];
     }
     // v0.4.0 旧 key 映射：重要事件 / 倒计时 / 星标日程 → 都并进「日程」一张卡
     // v0.5.2：hwstats（作业统计模块）已并进作业卡卡底的「作业统计…」弹窗，直接从清单里丢弃
@@ -1067,6 +1068,248 @@ var AR = window.AR || (window.AR = {});
   }
 
   /* ── 各个模块的卡片（都走 data-hwnode 自刷新，改动后不用整页重画） ── */
+
+  var focusMore = {};
+  var focusOtherOpen = false;
+
+  /** 「我的 · 聚焦」：当下课程 + 近期日程 + 未完成作业 + 未满任务 */
+  function modFocus() {
+    var now = new Date();
+    var todayK = U.dateKey(now);
+    var today0 = U.startOfDay(now).getTime();
+    var card = el('<div class="hw-card fc-card"></div>');
+    card.setAttribute('data-hwnode', 'mod-focus');
+    card.__rebuild = modFocus;
+
+    /* 1. 顶部课程条（同「接下来」逻辑；未来两周无课时隐藏） */
+    var ongoing = AR.Schedule.ongoingItem ? AR.Schedule.ongoingItem(now) : null;
+    var next = ongoing ? null : (AR.Schedule.nextItem ? AR.Schedule.nextItem(now) : null);
+    var targetCourse = ongoing
+      ? { item: ongoing, day: U.startOfDay(now), offsetDays: 0, ongoing: true }
+      : next;
+
+    /* 2. 近期日程：已过未归档 + 今天 + 未来 7 天 */
+    var evRaw = AR.Store.eventsBetween
+      ? AR.Store.eventsBetween(U.dateKey(U.addDays(now, -30)), U.dateKey(U.addDays(now, 7))) : [];
+    var evAll = evRaw.slice();
+    var evBucket = function (ev) { return ev.date < todayK ? 0 : (ev.date === todayK ? 1 : 2); };
+    evAll.sort(function (a, b) {
+      var ba = evBucket(a), bb = evBucket(b);
+      if (ba !== bb) { return ba - bb; }
+      if (a.date !== b.date) { return String(a.date).localeCompare(String(b.date)); }
+      if (!!a.star !== !!b.star) { return a.star ? -1 : 1; }
+      return String(a.start || '99:99').localeCompare(String(b.start || '99:99'));
+    });
+    var evPastN = 0;
+    for (var ei = 0; ei < evAll.length; ei++) {
+      if (evAll[ei].date < todayK) { evPastN++; }
+    }
+
+    /* 3. 未完成作业：已逾期 → 今天截止 → 临近截止 → 无截止日 */
+    var hwBoard = AR.Store.taskBoard ? AR.Store.taskBoard(todayK) : { open: [] };
+    var hwOpen = (hwBoard.open || []).slice();
+    var hwBucket = function (t) {
+      if (!t.due) { return 3; }
+      if (t.due < todayK) { return 0; }
+      if (t.due === todayK) { return 1; }
+      return 2;
+    };
+    hwOpen.sort(function (a, b) {
+      var ba = hwBucket(a), bb = hwBucket(b);
+      if (ba !== bb) { return ba - bb; }
+      if (a.due !== b.due && (a.due || b.due)) {
+        return String(a.due || '9999-99-99').localeCompare(String(b.due || '9999-99-99'));
+      }
+      return String(a.date || '').localeCompare(String(b.date || ''));
+    });
+    var hwOverN = 0;
+    for (var hi = 0; hi < hwOpen.length; hi++) {
+      if (hwOpen[hi].due && hwOpen[hi].due < todayK) { hwOverN++; }
+    }
+
+    /* 4. 任务：有计划当前未做满 vs 无计划「其他」 */
+    var todoAll = AR.Store.todoList ? AR.Store.todoList() : [];
+    var plannedItems = [], otherItems = [];
+    for (var ti = 0; ti < todoAll.length; ti++) {
+      var tk = todoAll[ti];
+      var p = AR.Store.todoProgress ? AR.Store.todoProgress(tk, now) : null;
+      if (!p) { continue; }
+      var cad = tk.cadence || {};
+      if (!cad.type || cad.type === 'unlimited' || p.periodGoal <= 0) {
+        otherItems.push({ task: tk, today: p.today });
+        continue;
+      }
+      if (p.periodDone >= p.periodGoal) { continue; }
+      if (cad.type === 'weekly') {
+        plannedItems.push({ task: tk, tier: 2, today: p.today });
+        continue;
+      }
+      if (p.required > 0 && p.required !== Infinity && p.today < p.required) {
+        plannedItems.push({ task: tk, tier: (p.today === 0 ? 0 : 1), today: p.today });
+      }
+    }
+    plannedItems.sort(function (a, b) {
+      return a.tier !== b.tier ? (a.tier - b.tier) : (a.today - b.today);
+    });
+    otherItems.sort(function (a, b) {
+      return (a.today === 0 ? 0 : 1) - (b.today === 0 ? 0 : 1);
+    });
+
+    /* 头部计数 */
+    var totalTodo = evAll.length + hwOpen.length + plannedItems.length;
+    var overdueN = evPastN + hwOverN;
+    var headRight = totalTodo > 0
+      ? (totalTodo + ' 项待办' + (overdueN > 0 ? '<span class="fc-head-warn"> · ' + overdueN + ' 项逾期</span>' : ''))
+      : '全部清零';
+    card.appendChild(el('<div class="hw-head"><span class="lt-ico fc-ico">◎</span>'
+      + '<span class="hw-t">聚焦</span>'
+      + '<span class="hw-n">' + headRight + '</span></div>'));
+
+    var bodyEl = el('<div class="hw-body fc-body"></div>');
+
+    /* 课程状态条 */
+    if (targetCourse && targetCourse.item) {
+      (function (tc) {
+        var it = tc.item;
+        var whenText = tc.ongoing ? '正在进行'
+          : (tc.offsetDays === 0 ? '就在今天'
+            : (tc.offsetDays === 1 ? '明天' : tc.offsetDays + ' 天后'));
+        var subBits = [];
+        if (it.periodLabel) { subBits.push(it.periodLabel); }
+        if (it.location && it.location.raw) { subBits.push(it.location.raw); }
+        var relTxt = relativeText(it, now, tc.day);
+        if (relTxt) { subBits.push(relTxt); }
+        var subHtml = subBits.length ? ('<span class="cm-next-sub">' + U.escapeHtml(subBits.join(' · ')) + '</span>') : '';
+        var nextBtn = el('<button class="fc-next" type="button">'
+          + '<span class="cm-next-top"><span class="cm-next-when">' + U.escapeHtml(whenText) + '</span>'
+          + '<span class="cm-next-time">' + U.escapeHtml(fmtRange(it)) + '</span></span>'
+          + '<span class="cm-next-name">' + U.escapeHtml(it.course.name) + '</span>'
+          + subHtml + '</button>');
+        nextBtn.addEventListener('click', function () {
+          AR.Bridge.haptic('light', nextBtn);
+          openCourseModal(it, { readOnly: true });
+        });
+        bodyEl.appendChild(nextBtn);
+      })(targetCourse);
+    }
+
+    function buildFocusSec(key, title, items, extraCountHtml, buildRow) {
+      if (!items.length) { return null; }
+      var sec = el('<div class="fc-sec" data-fc-sec="' + key + '"></div>');
+      sec.appendChild(el('<div class="fc-sec-head">'
+        + '<span class="fc-sec-title">' + title + '</span>'
+        + '<span class="fc-sec-cnt"> · ' + items.length + '</span>'
+        + (extraCountHtml || '')
+        + '</div>'));
+      var listEl = el('<div class="fc-sec-list' + (key === 'homework' ? ' hw-list' : '') + '"></div>');
+      var expanded = !!focusMore[key];
+      var showN = (expanded || items.length <= 5) ? items.length : 5;
+      for (var i = 0; i < showN; i++) {
+        listEl.appendChild(buildRow(items[i]));
+      }
+      sec.appendChild(listEl);
+      if (items.length > 5) {
+        var moreBtn = el('<button class="fc-more" type="button">'
+          + (expanded ? '收起' : ('展开其余 ' + (items.length - 5) + ' 项'))
+          + '</button>');
+        moreBtn.addEventListener('click', function () {
+          focusMore[key] = !expanded;
+          AR.Bridge.haptic('light', moreBtn);
+          refreshHomework();
+        });
+        sec.appendChild(moreBtn);
+      }
+      return sec;
+    }
+
+    function focusTaskRow(t) {
+      var row = tkTaskRow(t);
+      var pdAt = 0;
+      row.addEventListener('pointerdown', function () { pdAt = Date.now(); });
+      row.addEventListener('click', function () {
+        if (row.__swiped || modalStack.length > 0) { return; }
+        if (pdAt && Date.now() - pdAt > 460) { return; }
+        AR.Bridge.haptic('light', row);
+        openTaskDetail(t);
+      });
+      return row;
+    }
+
+    /* 分组 1：日程 */
+    var evExtra = evPastN ? ('<span class="fc-sec-od" data-kind="past"> · ' + evPastN + ' 项已过</span>') : '';
+    var evSec = buildFocusSec('events', '日程', evAll, evExtra, function (ev) {
+      var row = agendaRow(ev, today0);
+      if (ev.star) {
+        var nm = row.querySelector('.cm-name');
+        if (nm) { nm.insertBefore(el('<span class="fc-star">★</span>'), nm.firstChild); }
+      }
+      var eye = row.querySelector('.cm-eye');
+      if (eye && eye.parentNode) { eye.parentNode.removeChild(eye); }
+      return row;
+    });
+    if (evSec) { bodyEl.appendChild(evSec); }
+
+    /* 分组 2：作业 */
+    var hwExtra = hwOverN ? ('<span class="fc-sec-od"> · ' + hwOverN + ' 项逾期</span>') : '';
+    var hwSec = buildFocusSec('homework', '作业', hwOpen, hwExtra, function (task) {
+      var row = hwRow(task);
+      var c = (task.courseId && AR.Store.courseById) ? AR.Store.courseById(task.courseId) : null;
+      if (c && c.name) {
+        var txtEl = row.querySelector('.hw-text');
+        var courseBadge = el('<span class="fc-hw-course">' + U.escapeHtml(c.name) + '</span>');
+        if (txtEl && txtEl.parentNode) { txtEl.parentNode.insertBefore(courseBadge, txtEl.nextSibling); }
+      }
+      return row;
+    });
+    if (hwSec) { bodyEl.appendChild(hwSec); }
+
+    /* 分组 3：任务 + 底部「其他」折叠区 */
+    var tkSec = buildFocusSec('tasks', '任务', plannedItems, '', function (it) {
+      return focusTaskRow(it.task);
+    });
+    if (tkSec) { bodyEl.appendChild(tkSec); }
+    if (otherItems.length) {
+      var otherHost = tkSec || el('<div class="fc-sec fc-other-sec" data-fc-sec="other"></div>');
+      var otherBtn = el('<button class="fc-other-head" type="button">'
+        + '<span class="cm-group-arrow">' + (focusOtherOpen ? '▾' : '▸') + '</span>'
+        + '其他<span class="muted"> · ' + otherItems.length + ' 项</span></button>');
+      otherBtn.addEventListener('click', function () {
+        focusOtherOpen = !focusOtherOpen;
+        AR.Bridge.haptic('light', otherBtn);
+        refreshHomework();
+      });
+      otherHost.appendChild(otherBtn);
+      var otherList = el('<div class="fc-other-list"' + (focusOtherOpen ? '' : ' hidden') + '></div>');
+      if (focusOtherOpen) {
+        for (var oi = 0; oi < otherItems.length; oi++) {
+          otherList.appendChild(focusTaskRow(otherItems[oi].task));
+        }
+      }
+      otherHost.appendChild(otherList);
+      if (!tkSec) { bodyEl.appendChild(otherHost); }
+    }
+
+    if (!evAll.length && !hwOpen.length && !plannedItems.length && !otherItems.length) {
+      bodyEl.appendChild(el('<div class="fc-empty">近期安排都清零了，好好喘口气。</div>'));
+    }
+
+    card.appendChild(bodyEl);
+
+    /* 卡底三枚快捷按钮 */
+    var foot = el('<div class="tk-foot fc-foot"></div>');
+    var bEv = el('<button class="tk-fbtn" type="button">＋ 日程</button>');
+    bEv.addEventListener('click', function () { AR.Bridge.haptic('light', bEv); openEventForm(null); });
+    var bHw = el('<button class="tk-fbtn" type="button">＋ 作业</button>');
+    bHw.addEventListener('click', function () { AR.Bridge.haptic('light', bHw); openHomeworkEdit(null); });
+    var bTk = el('<button class="tk-fbtn tk-fbtn-p" type="button">＋ 任务</button>');
+    bTk.addEventListener('click', function () { AR.Bridge.haptic('light', bTk); openTaskEdit(null); });
+    foot.appendChild(bEv);
+    foot.appendChild(bHw);
+    foot.appendChild(bTk);
+    card.appendChild(foot);
+
+    return card;
+  }
 
   function modHomework() {
     var board = AR.Store.taskBoard ? AR.Store.taskBoard(U.dateKey(new Date())) : { open: [], done: [], doneWeek: [] };
@@ -1332,13 +1575,14 @@ var AR = window.AR || (window.AR = {});
     var d = U.parseDateKey(ev.date);
     var days = d ? Math.round((U.startOfDay(d).getTime() - today0) / 86400000) : null;
     var dayTxt = days == null ? '' : (days > 0 ? '还有 ' + days + ' 天' : (days === 0 ? '今天' : '已过 ' + (-days) + ' 天'));
+    var dayCls = (days != null && days >= 0 && days <= 3) ? ' near' : (days != null && days < 0 ? ' past' : '');
     var when = (d ? ((d.getMonth() + 1) + '/' + d.getDate()) : '') + (ev.start ? ' ' + ev.start : '');
     var row = el('<div class="cm-line">'
       + '<span class="cm-tag" style="background:' + U.escapeHtml(t.hex) + '">' + U.escapeHtml(t.mark || '事') + '</span>'
       + '<span class="cm-name">' + U.escapeHtml(ev.title || '未命名')
       + (ev.place ? '<span class="cm-sub">' + U.escapeHtml(ev.place) + '</span>' : '') + '</span>'
       + '<span class="cm-num">' + U.escapeHtml(when)
-      + '<span class="cm-cd-day' + (days != null && days >= 0 && days <= 3 ? ' near' : '') + '">'
+      + '<span class="cm-cd-day' + dayCls + '">'
       + U.escapeHtml(dayTxt) + '</span></span>'
       + '<span class="cm-swipe-hint">归档</span>'
       + '<button class="chip-btn cm-eye' + (ev.showOnTimetable ? ' on' : '')
@@ -1648,6 +1892,7 @@ var AR = window.AR || (window.AR = {});
       gFar[gk].items.push(ev);
     }
     var groups = [];
+    if (gPast.length) { groups.push({ t: '已过', items: gPast, open: true, past: true }); }
     if (gToday.length) { groups.push({ t: '今天', items: gToday, open: true }); }
     if (gWeek.length) { groups.push({ t: '本周', items: gWeek, open: true }); }
     if (gNext.length) { groups.push({ t: '下周', items: gNext, open: false }); }
@@ -1657,7 +1902,6 @@ var AR = window.AR || (window.AR = {});
       gFar[farKeys[fk]].open = false;
       groups.push(gFar[farKeys[fk]]);
     }
-    if (gPast.length) { groups.push({ t: '已过', items: gPast, open: false }); }
 
     var card = el('<div class="hw-card"></div>');
     card.setAttribute('data-hwnode', 'mod-events');
@@ -1689,11 +1933,15 @@ var AR = window.AR || (window.AR = {});
       bodyEl.appendChild(chips);
     }
 
-    var groupHead = function (title, n, key, dfltOpen) {
+    var groupHead = function (title, n, key, dfltOpen, isPast) {
       var isOpen = agendaOpen[key] != null ? agendaOpen[key] : dfltOpen;
-      var head = el('<button class="cm-group-head" type="button"><span class="cm-group-arrow">'
+      var countHtml = isPast
+        ? ('<span class="cm-past-pill">' + n + ' 项</span>')
+        : ('<span class="muted"> · ' + n + ' 项</span>');
+      var head = el('<button class="cm-group-head' + (isPast ? ' cm-group-head-past' : '')
+        + '" type="button"><span class="cm-group-arrow">'
         + (isOpen ? '▾' : '▸') + '</span>' + U.escapeHtml(title)
-        + '<span class="muted"> · ' + n + ' 项</span></button>');
+        + countHtml + '</button>');
       head.addEventListener('click', function () {
         agendaOpen[key] = !isOpen;
         AR.Bridge.haptic('light', head);
@@ -1720,7 +1968,7 @@ var AR = window.AR || (window.AR = {});
     // ② 时间线段（非星标）
     for (var g = 0; g < groups.length; g++) {
       (function (grp) {
-        var gg = groupHead(grp.t, grp.items.length, grp.t, grp.open);
+        var gg = groupHead(grp.t, grp.items.length, grp.t, grp.open, grp.past);
         for (var r = 0; r < grp.items.length; r++) { gg.wrap.appendChild(agendaRow(grp.items[r], today0)); }
         bodyEl.appendChild(gg.head);
         bodyEl.appendChild(gg.wrap);
@@ -2315,6 +2563,7 @@ var AR = window.AR || (window.AR = {});
   }
 
   var CUSTOM_MODULE_BUILDERS = {
+    focus: modFocus,
     tasks: modTasks,
     homework: modHomework,
     longterm: modLongterm,
@@ -11149,7 +11398,7 @@ var AR = window.AR || (window.AR = {});
    */
   function applyBgStyle() {
     if (typeof document === 'undefined' || !document.body) { return; }
-    var v = appearanceCfg().bgStyle;
+    var v = appearanceCfg().bgStyle || 'gradient';
     if (v !== 'plain' && v !== 'gradient') { document.body.removeAttribute('data-bg'); return; }
     document.body.setAttribute('data-bg', v);
   }

@@ -1152,6 +1152,93 @@ const TOAST_INFO = `(function(){
     })()`);
     ok('图片灯箱支持双击放大 2.5× 缩放变换且返回键即刻收起', !!(lbZoomRes && lbZoomRes.ok), JSON.stringify(lbZoomRes));
 
+    const lbTouchAndBlankRes = await page.ev(`(async function(){
+      var th = document.querySelector('#wBody .m-thumb[data-mid="m_e2e_autopull"]');
+      if (!th) { return { ok: false, reason: 'no-thumb' }; }
+      th.click();
+      await new Promise(function(r){ setTimeout(r, 340); });
+      var stage = document.getElementById('lbStage');
+      var img = document.getElementById('lbImg');
+      var bg = document.getElementById('lbBg');
+      var lb = document.getElementById('whLightbox');
+      var ir = img.getBoundingClientRect();
+      var cx = Math.round(ir.left + ir.width / 2), cy = Math.round(ir.top + ir.height / 2);
+      function touchTap(target, x1, y1, x2, y2, id) {
+        var t1 = new Touch({ identifier: id, target: target, clientX: x1, clientY: y1 });
+        target.dispatchEvent(new TouchEvent('touchstart', { bubbles: true, cancelable: true, touches: [t1], targetTouches: [t1], changedTouches: [t1] }));
+        var t2 = new Touch({ identifier: id, target: target, clientX: x2, clientY: y2 });
+        target.dispatchEvent(new TouchEvent('touchmove', { bubbles: true, cancelable: true, touches: [t2], targetTouches: [t2], changedTouches: [t2] }));
+        target.dispatchEvent(new TouchEvent('touchend', { bubbles: true, cancelable: true, touches: [], targetTouches: [], changedTouches: [t2] }));
+      }
+      touchTap(img, cx, cy, cx + 8, cy + 5, 101);
+      await new Promise(function(r){ setTimeout(r, 90); });
+      touchTap(img, cx + 2, cy - 1, cx + 10, cy + 4, 102);
+      img.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true, clientX: cx, clientY: cy }));
+      await new Promise(function(r){ setTimeout(r, 90); });
+      var txAfterDbl = img.style.transform || '';
+      await new Promise(function(r){ setTimeout(r, 360); });
+      touchTap(stage, 16, 200, 16, 200, 103);
+      await new Promise(function(r){ setTimeout(r, 80); });
+      touchTap(stage, 18, 202, 18, 202, 104);
+      await new Promise(function(r){ setTimeout(r, 120); });
+      var txAfterBlank = img.style.transform || '';
+      var td0 = new Touch({ identifier: 105, target: img, clientX: cx, clientY: 200 });
+      stage.dispatchEvent(new TouchEvent('touchstart', { bubbles: true, cancelable: true, touches: [td0], targetTouches: [td0], changedTouches: [td0] }));
+      var td1 = new Touch({ identifier: 105, target: img, clientX: cx, clientY: 360 });
+      stage.dispatchEvent(new TouchEvent('touchmove', { bubbles: true, cancelable: true, touches: [td1], targetTouches: [td1], changedTouches: [td1] }));
+      var dragBgOp = parseFloat(bg ? bg.style.opacity : '1');
+      var dragBoxBg = lb ? (lb.style.background || '') : 'no-lb';
+      stage.dispatchEvent(new TouchEvent('touchend', { bubbles: true, cancelable: true, touches: [], targetTouches: [], changedTouches: [td1] }));
+      var releaseBgOp = parseFloat(bg ? bg.style.opacity : '1');
+      await new Promise(function(r){ setTimeout(r, 340); });
+      return {
+        hasBg: !!bg,
+        zoomed: txAfterDbl.indexOf('scale(2.5') >= 0,
+        resetOnBlank: txAfterBlank.indexOf('scale(1') >= 0,
+        dragBgDimmed: dragBgOp > 0 && dragBgOp < 0.9 && !dragBoxBg,
+        noSnapBlack: releaseBgOp === 0,
+        closed: !!(lb && lb.hidden),
+        txAfterDbl: txAfterDbl,
+        txAfterBlank: txAfterBlank,
+        dragBgOp: dragBgOp,
+        releaseBgOp: releaseBgOp
+      };
+    })()`);
+    ok('灯箱触摸微抖双击放大不被合成dblclick回弹、已放大点空白可复位、下滑关闭使用独立背景层不闪黑',
+      !!(lbTouchAndBlankRes && lbTouchAndBlankRes.hasBg && lbTouchAndBlankRes.zoomed && lbTouchAndBlankRes.resetOnBlank && lbTouchAndBlankRes.dragBgDimmed && lbTouchAndBlankRes.noSnapBlack && lbTouchAndBlankRes.closed),
+      JSON.stringify(lbTouchAndBlankRes));
+
+    const blankLineRes = await page.ev(`(async function(){
+      document.getElementById('wWrite').click();
+      await new Promise(function(r){ setTimeout(r, 180); });
+      var ta = document.getElementById('wText') || document.getElementById('cText');
+      var bar = document.getElementById('wText') ? document.getElementById('wsMdBar') : document.getElementById('cMdBar');
+      var prev = document.getElementById('wText') ? document.getElementById('wsMdPrev') : document.getElementById('cMdPrev');
+      var saveBtn = document.getElementById('wText') ? document.getElementById('wSave') : document.getElementById('cSave');
+      ta.value = '第一段\\n\\n第二段\\n\\n\\n第三段';
+      var prevBtn = bar ? bar.querySelector('[data-mdk="preview"]') : null;
+      if (prevBtn) { prevBtn.click(); }
+      await new Promise(function(r){ setTimeout(r, 80); });
+      var prevBlanks = prev ? prev.querySelectorAll('.md-blank').length : 0;
+      if (prevBtn) { prevBtn.click(); }
+      if (saveBtn) { saveBtn.click(); }
+      await new Promise(function(r){ setTimeout(r, 220); });
+      var bodies = document.querySelectorAll('#wBody .entry .x.md-body');
+      var targetBody = null;
+      for (var i = 0; i < bodies.length; i++) {
+        if ((bodies[i].textContent || '').indexOf('第一段') >= 0 && (bodies[i].textContent || '').indexOf('第三段') >= 0) {
+          targetBody = bodies[i];
+          break;
+        }
+      }
+      var blanks = targetBody ? targetBody.querySelectorAll('.md-blank') : [];
+      var h0 = blanks.length ? Math.round(blanks[0].getBoundingClientRect().height) : 0;
+      return { prevBlanks: prevBlanks, readBlanks: blanks.length, blankHeight: h0 };
+    })()`);
+    ok('日记空行在写作预览与阅读页所见即所得保留（含单空行与连续双空行）',
+      !!(blankLineRes && blankLineRes.prevBlanks === 3 && blankLineRes.readBlanks === 3 && blankLineRes.blankHeight > 16),
+      JSON.stringify(blankLineRes));
+
     await page.ev("document.getElementById('wBack').click(); true");
     await sleep(180);
     const spineAndPullRes = await page.ev(`(async function(){
@@ -1200,6 +1287,217 @@ const TOAST_INFO = `(function(){
     ok('宽屏（1280×800）下 Whisper 弹层保持底部滑出且居中限宽',
       wideRes && wideRes.width > 0 && wideRes.width <= 540 && wideRes.left > 200 && Math.abs(wideRes.bottom - 800) <= 2,
       JSON.stringify(wideRes));
+
+    /* ── 5h. 主页面：已过日程置顶展开不折叠 + 轻提醒样式 ── */
+    const pastEventRes = await page.ev(`(async function(){
+      AR.Whisper.close();
+      await new Promise(function(r){ setTimeout(r, 150); });
+      var now = new Date();
+      var yest = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 2);
+      function dk(d) {
+        return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+      }
+      var pastK = dk(yest), todayK = dk(now);
+      var st = AR.Store.get();
+      if (!st.settings.experimental) { st.settings.experimental = {}; }
+      st.settings.experimental.customTab = { enabled: true, modules: ['events', 'tasks'] };
+      AR.Store.saveEvent({ id: 'ev_e2e_past_1', title: '昨天截止的实验报告', date: pastK, type: 'other', star: false, archived: false });
+      AR.Store.saveEvent({ id: 'ev_e2e_past_star', title: '已过星标重要日程', date: pastK, type: 'other', star: true, archived: false });
+      AR.Store.saveEvent({ id: 'ev_e2e_today_1', title: '今天的常规日程', date: todayK, type: 'other', star: false, archived: false });
+      AR.UI.show('custom');
+      await new Promise(function(r){ setTimeout(r, 200); });
+      var card = document.querySelector('[data-hwnode="mod-events"]');
+      if (!card) { return { ok: false, reason: 'no-events-card' }; }
+      var heads = Array.prototype.slice.call(card.querySelectorAll('.cm-group-head'));
+      var titles = heads.map(function(h){ return h.textContent || ''; });
+      var pastIdx = -1, todayIdx = -1, starIdx = -1;
+      heads.forEach(function(h, i){
+        var t = h.textContent || '';
+        if (t.indexOf('星标日程') >= 0) { starIdx = i; }
+        else if (t.indexOf('已过') >= 0) { pastIdx = i; }
+        else if (t.indexOf('今天') >= 0) { todayIdx = i; }
+      });
+      var pastHead = pastIdx >= 0 ? heads[pastIdx] : null;
+      var pastGroup = pastHead ? pastHead.nextElementSibling : null;
+      var openBefore = !!(pastGroup && !pastGroup.hidden);
+      var hasPastHeadCls = !!(pastHead && pastHead.classList.contains('cm-group-head-past'));
+      var hasPill = !!(pastHead && pastHead.querySelector('.cm-past-pill'));
+      var hasRowPastCls = !!(pastGroup && pastGroup.querySelector('.cm-cd-day.past'));
+      var hasStarPastCls = !!card.querySelector('.cm-star-day.past');
+      return {
+        titles: titles,
+        orderOk: starIdx >= 0 && pastIdx === starIdx + 1 && (todayIdx < 0 || pastIdx < todayIdx),
+        openBefore: openBefore,
+        hasPastHeadCls: hasPastHeadCls,
+        hasPill: hasPill,
+        hasRowPastCls: hasRowPastCls,
+        hasStarPastCls: hasStarPastCls
+      };
+    })()`);
+    await page.shot('15-已过日程轻提醒.png');
+    const pastToggleRes = await page.ev(`(async function(){
+      var card = document.querySelector('[data-hwnode="mod-events"]');
+      var pastHead = card ? card.querySelector('.cm-group-head-past') : null;
+      if (!pastHead) { return { collapsed: false }; }
+      pastHead.click();
+      await new Promise(function(r){ setTimeout(r, 120); });
+      var card2 = document.querySelector('[data-hwnode="mod-events"]');
+      var pastHead2 = card2 ? card2.querySelector('.cm-group-head-past') : null;
+      var grp2 = pastHead2 ? pastHead2.nextElementSibling : null;
+      var collapsed = !!(grp2 && grp2.hidden);
+      if (pastHead2) { pastHead2.click(); }
+      return { collapsed: collapsed };
+    })()`);
+    ok('已过日程置于星标下方今天上方、默认展开带暖橙轻提醒胶囊与已过天数高亮且可手动收起',
+      !!(pastEventRes && pastEventRes.orderOk && pastEventRes.openBefore && pastEventRes.hasPastHeadCls && pastEventRes.hasPill && pastEventRes.hasRowPastCls && pastEventRes.hasStarPastCls && pastToggleRes && pastToggleRes.collapsed),
+      JSON.stringify({ pastEventRes: pastEventRes, pastToggleRes: pastToggleRes }));
+
+    /* ── 5i. 默认渐变背景 / Whisper #8DC6CD / 写一条键盘FLip同步 / 「我的·聚焦」模块 ── */
+    const defaultsAndKbRes = await page.ev(`(async function(){
+      var st = AR.Store.get();
+      var defBg = st && st.settings && st.settings.appearance && st.settings.appearance.bgStyle;
+      var bodyBg = document.body.getAttribute('data-bg');
+      var wTheme = window.__whisper && window.__whisper.theme ? window.__whisper.theme() : null;
+      var wA1 = (wTheme && wTheme.accent && wTheme.accent.a1 || '').toUpperCase();
+
+      /* 验证一次性聚焦迁移（未含 focus 时自动置顶，用户删掉后不再加回） */
+      var fakeOld = AR.Util.deepCopy(st);
+      if (!fakeOld.meta) { fakeOld.meta = {}; }
+      delete fakeOld.meta.customTabFocusAdded;
+      if (!fakeOld.settings.experimental) { fakeOld.settings.experimental = {}; }
+      fakeOld.settings.experimental.customTab = { enabled: true, modules: ['tasks', 'homework'] };
+      AR.Store.migrate(fakeOld);
+      var afterFirstMig = (fakeOld.settings.experimental.customTab.modules || []).slice();
+      fakeOld.settings.experimental.customTab.modules = afterFirstMig.filter(function(k){ return k !== 'focus'; });
+      AR.Store.migrate(fakeOld);
+      var afterManualRm = (fakeOld.settings.experimental.customTab.modules || []).slice();
+
+      /* 打开 Whisper，测试「写一条」同步聚焦与视口 resize 后的 FLIP 动画清理 */
+      AR.Whisper.open();
+      await new Promise(function(r){ setTimeout(r, 150); });
+      document.getElementById('wWrite').click();
+      var taImmediate = document.activeElement && document.activeElement.id === 'wText';
+      var sheetEl = document.getElementById('sheet');
+      var whRootEl = document.getElementById('whRoot');
+      var oldH = whRootEl.style.height;
+      whRootEl.style.height = '420px';
+      window.dispatchEvent(new Event('resize'));
+      await new Promise(function(r){ setTimeout(r, 80); });
+      var flipCleaned = !sheetEl.classList.contains('sheet-flip') && !sheetEl.classList.contains('sheet-kb-wait') && sheetEl.style.transform === '';
+      whRootEl.style.height = oldH;
+      AR.Whisper.close();
+      await new Promise(function(r){ setTimeout(r, 150); });
+
+      return {
+        defBg: defBg,
+        bodyBg: bodyBg,
+        wA1: wA1,
+        migAdded: afterFirstMig[0] === 'focus',
+        migIdempotent: afterManualRm.indexOf('focus') < 0,
+        taImmediate: taImmediate,
+        flipCleaned: flipCleaned
+      };
+    })()`);
+    ok('默认背景渐变 / Whisper主强调色#8DC6CD / 聚焦一次性迁移 / 写一条同步聚焦与键盘缩放平滑清理',
+      !!(defaultsAndKbRes && defaultsAndKbRes.defBg === 'gradient' && defaultsAndKbRes.bodyBg === 'gradient' && defaultsAndKbRes.wA1 === '#8DC6CD' && defaultsAndKbRes.migAdded && defaultsAndKbRes.migIdempotent && defaultsAndKbRes.taImmediate && defaultsAndKbRes.flipCleaned),
+      JSON.stringify(defaultsAndKbRes));
+
+    const focusRes = await page.ev(`(async function(){
+      var now = new Date();
+      function dkOff(off) {
+        var d = new Date(now.getFullYear(), now.getMonth(), now.getDate() + off);
+        return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+      }
+      var st = AR.Store.get();
+      var sem = (st.semesters && st.semesters[0]) || null;
+      if (!st.courses || !st.courses.length) {
+        st.courses = st.courses || [];
+        st.courses.push({ id: 'c_e2e_math', semesterId: sem ? sem.id : 'sem1', name: '高等数学', color: '#5B8DEF' });
+      }
+      var cid = (st.courses[0] || {}).id || 'c_e2e_math';
+      if (sem && (!st.blocks || !st.blocks.length)) {
+        st.blocks = st.blocks || [];
+        var tom = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+        var tomDow = AR.Util.weekdayOf(tom);
+        st.blocks.push({ id: 'blk_e2e_math', semesterId: sem.id, courseId: cid, weekday: tomDow, startPeriod: 1, endPeriod: 2, weeks: [1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20], locationId: '', teacherIds: [] });
+      }
+      AR.Store.save(true);
+      /* 补充日程：超 7 天（应被聚焦排除） */
+      AR.Store.saveEvent({ id: 'ev_e2e_far', title: '两周后才考试', date: dkOff(14), type: 'exam', star: true, archived: false });
+      AR.Store.saveEvent({ id: 'ev_e2e_soon', title: '三天后小组讨论', date: dkOff(3), type: 'other', star: false, archived: false });
+
+      /* 补充 6 条作业（检验逾期置顶 + 课程标签 + 超 5 条折叠） */
+      var odHw = AR.Store.taskUpsert({ text: '逾期高等数学实验报告', courseId: cid, date: dkOff(-3), due: dkOff(-1), source: 'manual' });
+      for (var i = 1; i <= 5; i++) {
+        AR.Store.taskUpsert({ text: '聚焦测试作业 ' + i, courseId: cid, date: dkOff(0), due: dkOff(i), source: 'manual' });
+      }
+
+      /* 补充任务：1 条今天有计划未满，1 条休息日（今天不该进），1 条无计划（应进「其他」且默认收起） */
+      AR.Store.todoUpsert({ id: 'tk_fc_daily', text: '每日背单词', cadence: { type: 'daily', times: 1 }, color: '#5B8DEF' });
+      var tomWd = (now.getDay() + 1) % 7;
+      AR.Store.todoUpsert({ id: 'tk_fc_rest', text: '明日才做的指定日任务', cadence: { type: 'weekdays', weekdays: [tomWd], times: 1 }, color: '#8DC6CD' });
+      AR.Store.todoUpsert({ id: 'tk_fc_other', text: '随手阅读《设计心理学》', cadence: { type: 'unlimited', times: 1 }, color: '#d97757' });
+
+      st.settings.experimental.customTab = { enabled: true, modules: ['focus', 'tasks', 'homework'] };
+      AR.UI.show('custom');
+      await new Promise(function(r){ setTimeout(r, 200); });
+      var card = document.querySelector('[data-hwnode="mod-focus"]');
+      if (!card) { return { ok: false, reason: 'no-focus-card' }; }
+
+      var html = card.innerHTML;
+      var hwSec = card.querySelector('[data-fc-sec="homework"]');
+      var hwRowsBefore = hwSec ? hwSec.querySelectorAll('.hw-row').length : 0;
+      var firstHwText = hwSec && hwSec.querySelector('.hw-row .hw-text') ? hwSec.querySelector('.hw-row .hw-text').textContent : '';
+      var hasCourseBadge = !!(hwSec && hwSec.querySelector('.fc-hw-course'));
+      var moreBtn = hwSec ? hwSec.querySelector('.fc-more') : null;
+      if (moreBtn) { moreBtn.click(); await new Promise(function(r){ setTimeout(r, 120); }); }
+
+      var cardAfterMore = document.querySelector('[data-hwnode="mod-focus"]');
+      var hwSec2 = cardAfterMore.querySelector('[data-fc-sec="homework"]');
+      var hwRowsAfter = hwSec2 ? hwSec2.querySelectorAll('.hw-row').length : 0;
+
+      var otherListBefore = cardAfterMore.querySelector('.fc-other-list');
+      var otherHiddenBefore = !!(otherListBefore && otherListBefore.hidden);
+      var otherBtn = cardAfterMore.querySelector('.fc-other-head');
+      if (otherBtn) { otherBtn.click(); await new Promise(function(r){ setTimeout(r, 120); }); }
+
+      var cardAfterOther = document.querySelector('[data-hwnode="mod-focus"]');
+      var otherListAfter = cardAfterOther.querySelector('.fc-other-list');
+      var otherOpenAfter = !!(otherListAfter && !otherListAfter.hidden && otherListAfter.textContent.indexOf('设计心理学') >= 0);
+
+      /* 核对卡底三快捷按钮 */
+      var footBtns = Array.prototype.slice.call(cardAfterOther.querySelectorAll('.fc-foot button')).map(function(b){ return b.textContent; });
+      /* 在存储层划掉一条作业后局部刷新，确认聚焦卡联动减少 */
+      AR.Store.setTaskDone(odHw.id, true);
+      AR.UI.refreshTasks();
+      await new Promise(function(r){ setTimeout(r, 120); });
+      var cardAfterDone = document.querySelector('[data-hwnode="mod-focus"]');
+      var hwRowsAfterDone = cardAfterDone.querySelectorAll('[data-fc-sec="homework"] .hw-row').length;
+
+      return {
+        hasSoonEv: html.indexOf('三天后小组讨论') >= 0,
+        noFarEv: html.indexOf('两周后才考试') < 0,
+        hasDailyTk: html.indexOf('每日背单词') >= 0,
+        noRestTk: html.indexOf('明日才做的指定日任务') < 0,
+        hwRowsBefore: hwRowsBefore,
+        hwRowsAfter: hwRowsAfter,
+        overdueFirst: firstHwText.indexOf('逾期高等数学实验报告') >= 0,
+        hasCourseBadge: hasCourseBadge,
+        otherHiddenBefore: otherHiddenBefore,
+        otherOpenAfter: otherOpenAfter,
+        footBtns: footBtns,
+        hwRowsAfterDone: hwRowsAfterDone
+      };
+    })()`);
+    await page.shot('16-我的聚焦模块.png');
+    ok('「我的·聚焦」筛选/排序/超5条折叠/「其他」默认折叠/三快捷按钮/联动实时刷新全部通过',
+      !!(focusRes && focusRes.hasSoonEv && focusRes.noFarEv && focusRes.hasDailyTk && focusRes.noRestTk
+        && focusRes.hwRowsBefore === 5 && focusRes.hwRowsAfter >= 6
+        && focusRes.overdueFirst && focusRes.hasCourseBadge
+        && focusRes.otherHiddenBefore && focusRes.otherOpenAfter
+        && focusRes.footBtns.join('|') === '＋ 日程|＋ 作业|＋ 任务'
+        && focusRes.hwRowsAfterDone === focusRes.hwRowsAfter - 1),
+      JSON.stringify(focusRes));
 
     /* ── 6. 控制台必须干净 ── */
     ok('全程控制台没有 error / 未捕获异常', page.errors.length === 0, page.errors.slice(0, 3).join(' | '));

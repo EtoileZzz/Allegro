@@ -273,11 +273,11 @@ var APP_VERSION = '0.5.6a';
         perfMode: 'full',
         /**
          * 背景（v0.5.2）：
-         *   blobs    = 现在这种柔光色块（默认）
+         *   blobs    = 柔光色块
          *   plain    = 纯色（--bg-base），最干净也最省
-         *   gradient = 用主题色的极淡渐变，避免深色下背景太"空"
+         *   gradient = 用主题色的极淡渐变（默认），避免深色下背景太"空"
          */
-        bgStyle: 'blobs',
+        bgStyle: 'gradient',
         /**
          * 作业逾期强调（v0.5.2，设置 → 外观）：
          *   both（默认）= 红底白字 + 行左侧竖条；solid / bar / bold 只取其中一种
@@ -334,7 +334,7 @@ var APP_VERSION = '0.5.6a';
          * v0.4.0：默认开启 —— 导入过课表之后，底栏「导入」直接变成「我的」。
          * 开关仍在 设置 → 我的页面 里，用户可以关掉换回「导入」。
          */
-        customTab: { enabled: true, modules: ['homework', 'longterm', 'hwstats', 'weekgrid'] }
+        customTab: { enabled: true, modules: ['focus', 'tasks', 'homework', 'weekgrid'] }
       },
       integration: {
         university: '', campus: '', city: '', navApp: 'system',
@@ -2096,8 +2096,8 @@ function todoLongList() { return todoDailyList(); }
     // v0.1.8：「减少动效」入口已删除，旧数据里的开关一并清掉，避免"动画不动"的残留状态
     if (s.settings.appearance) { delete s.settings.appearance.reduceMotion; }
     else { s.settings.appearance = defaultSettings(uid()).appearance; }
-    /* v0.5.2：背景样式（色块 / 纯色 / 主题色渐变），老配置补「色块」——视觉不变 */
-    if (s.settings.appearance.bgStyle == null) { s.settings.appearance.bgStyle = 'blobs'; }
+    /* v0.5.2：背景样式（色块 / 纯色 / 主题色渐变），缺失时补「渐变」 */
+    if (s.settings.appearance.bgStyle == null) { s.settings.appearance.bgStyle = 'gradient'; }
     /* v0.5.2：作业逾期强调方式，老配置补「两者都要」 */
     if (s.settings.appearance.overdueStyle == null) { s.settings.appearance.overdueStyle = 'both'; }
     /* v0.5.3：「左侧竖条」那档换成了「左侧投影」（2px 实线太像给整行镶边），旧值迁过去 */
@@ -2208,6 +2208,19 @@ function todoLongList() { return todoDailyList(); }
         s.settings.experimental.customTab.enabled = true;
       }
       s.meta.customTabDefaultOn = APP_VERSION;
+    }
+    /**
+     * 新增「我的 · 聚焦」模块后，对老配置做一次一次性置顶迁移：
+     * 若 modules 尚未含 'focus' 则插到首位；之后用户手动移除不再自动加回。
+     */
+    if (!s.meta.customTabFocusAdded) {
+      if (s.settings && s.settings.experimental && s.settings.experimental.customTab) {
+        var fmods = s.settings.experimental.customTab.modules;
+        if (Object.prototype.toString.call(fmods) === '[object Array]' && fmods.indexOf('focus') < 0) {
+          fmods.unshift('focus');
+        }
+      }
+      s.meta.customTabFocusAdded = APP_VERSION;
     }
     /**
      * v0.4.4：去掉一次性闸门，改成按 id 判重的增量迁移（幂等）。
