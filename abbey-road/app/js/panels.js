@@ -1663,6 +1663,7 @@ var AR = window.AR || (window.AR = {});
       } else {
         box.appendChild(el('<p class="muted" style="margin:6px 0 0;font-size:12px">当前设备仅支持 PIN 锁屏；创建或解锁私密笔记本须先设置 6 位 PIN。</p>'));
       }
+      addToggle('切屏时自动恢复模糊', '应用失去焦点或切到后台时，特殊隐藏日记本已展开的内容自动重新模糊', function () { return !(WS.opts && WS.opts.blurOnHide === false); }, function (v) { WS.opts.blurOnHide = v; commit(); });
       var pinBtn = el('<button class="btn" type="button" style="width:100%;margin-top:10px">' + (WS.lock && WS.lock.hash ? '修改 PIN' : '设置 PIN') + '</button>');
       pinBtn.addEventListener('click', function () {
         AR.Bridge.haptic('light', pinBtn);

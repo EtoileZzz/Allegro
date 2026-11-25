@@ -1170,22 +1170,28 @@
         h += '<hr class="md-hr">';
       } else if (blk.type === 'heading') {
         var tag = blk.level === 1 ? 'h2' : (blk.level === 2 ? 'h3' : 'h4');
-        h += '<' + tag + '>' + renderMdRunsHtml(blk.lines[0].runs) + '</' + tag + '>';
+        h += '<' + tag + ' class="wh-blk">' + renderMdRunsHtml(blk.lines[0].runs) + '</' + tag + '>';
       } else if (blk.type === 'quote') {
-        h += '<blockquote class="md-q">' + blk.lines.map(function (ln) { return renderMdRunsHtml(ln.runs); }).join('<br>') + '</blockquote>';
+        h += '<blockquote class="md-q wh-blk">' + blk.lines.map(function (ln) { return renderMdRunsHtml(ln.runs); }).join('<br>') + '</blockquote>';
       } else if (blk.type === 'ul') {
-        h += '<ul class="md-ul">' + blk.items.map(function (it) { return '<li>' + renderMdRunsHtml(it.runs) + '</li>'; }).join('') + '</ul>';
+        h += '<ul class="md-ul wh-blk">' + blk.items.map(function (it) { return '<li>' + renderMdRunsHtml(it.runs) + '</li>'; }).join('') + '</ul>';
       } else if (blk.type === 'ol') {
         var stAttr = blk.start && blk.start !== 1 ? (' start="' + blk.start + '"') : '';
-        h += '<ol class="md-ol"' + stAttr + '>' + blk.items.map(function (it) { return '<li>' + renderMdRunsHtml(it.runs) + '</li>'; }).join('') + '</ol>';
+        h += '<ol class="md-ol wh-blk"' + stAttr + '>' + blk.items.map(function (it) { return '<li>' + renderMdRunsHtml(it.runs) + '</li>'; }).join('') + '</ol>';
       } else {
-        h += '<p>' + blk.lines.map(function (ln) { return renderMdRunsHtml(ln.runs); }).join('<br>') + '</p>';
+        h += '<p class="wh-blk">' + blk.lines.map(function (ln) { return renderMdRunsHtml(ln.runs); }).join('<br>') + '</p>';
       }
     }
     return h;
   }
   function renderEntryBodyHTML(raw) {
-    if (S && S.opts && S.opts.mdEnabled === false) { return esc(raw || ''); }
+    if (S && S.opts && S.opts.mdEnabled === false) {
+      var lines = String(raw || '').replace(/\r\n?/g, '\n').split('\n');
+      return lines.map(function (ln) {
+        if (!ln.trim()) { return '<div class="md-blank" aria-hidden="true"><br></div>'; }
+        return '<div class="wh-blk">' + esc(ln) + '</div>';
+      }).join('');
+    }
     return renderMarkdownHTML(raw || '');
   }
   function stripMarkdown(raw) {
@@ -1214,6 +1220,8 @@
   /* ── 数据 ── */
   function bookById(id) { for (var i = 0; i < S.books.length; i++) { if (S.books[i].id === id && !S.books[i].deletedAt) { return S.books[i]; } } return null; }
   function isBookVisible(b) { return !!(b && !b.deletedAt && (session.secretUnlocked || !b.hidden)); }
+  function isBlurBook(b) { return !!(b && b.hidden && b.blurMode); }
+  function bookPrivacyLabel(b) { return (!b || !b.hidden) ? '普通' : (b.blurMode ? '特殊隐藏' : '私密隐藏'); }
   function personaById(id) {
     if (!id) { return { id: '', n: '', c: '' }; }
     for (var i = 0; i < S.personas.length; i++) { if (S.personas[i].id === id) { return S.personas[i]; } }
@@ -1507,9 +1515,10 @@
       var heroBook = active[0], heroEntry = heroBook ? recentEntryOf(heroBook.id) : null;
       if (heroEntry) {
         var hp = personaById(heroEntry.pid);
+        var heroEx = isBlurBook(heroBook) ? '<span class="wh-blur-hint">内容已特殊隐藏</span>' : esc(previewText(heroEntry.x));
         h += '<button class="hero" data-hero="' + heroBook.id + '"><div class="k">继 续 写</div>'
           + '<div class="d">' + dayLabel(heroEntry.at.slice(0, 10)) + '<span>' + weekday(heroEntry.at.slice(0, 10)) + '</span></div>'
-          + '<div class="x">' + esc(previewText(heroEntry.x)) + '</div>'
+          + '<div class="x">' + heroEx + '</div>'
           + '<div class="m">' + esc(heroBook.name) + ' · ' + entriesOf(heroBook.id).length + ' 条' + (hp.n ? ' · ' + esc(hp.n) : '') + '</div></button>';
       }
     }
@@ -1521,10 +1530,12 @@
       var last = recentEntryOf(b.id), pds = '', seen = {};
       es.slice(0, 12).forEach(function (e) { if (!seen[e.pid]) { seen[e.pid] = 1; var p = personaById(e.pid); if (p.c) { pds += '<i style="background:' + p.c + '"></i>'; } } });
       var meta = last ? dayLabel(last.at.slice(0, 10)) + ' · ' + es.length + ' 条' : '空';
+      var privBadge = b.hidden ? (' <em class="book-lock">' + (b.blurMode ? '特殊隐藏' : '私密') + '</em>') : '';
+      var exHtml = last ? (isBlurBook(b) ? '<span class="wh-blur-hint">内容已特殊隐藏</span>' : esc(previewText(last.x))) : '';
       h += '<button class="book" data-bid="' + b.id + '">'
         + '<span class="spine" style="background:linear-gradient(180deg,' + (b.spine || S.theme.accent.a1) + ',rgba(0,0,0,.18))"></span>'
-        + '<span class="meta"><span class="name">' + esc(b.name) + (b.hidden ? ' <em class="book-lock">私密</em>' : '') + '</span>'
-        + '<span class="ex">' + (last ? esc(previewText(last.x)) : '') + '</span>'
+        + '<span class="meta"><span class="name">' + esc(b.name) + privBadge + '</span>'
+        + '<span class="ex">' + exHtml + '</span>'
         + '<span class="foot"><span>' + meta + '</span><span class="pds">' + pds + '</span></span></span></button>';
     });
     h += '</div>';
@@ -1533,8 +1544,9 @@
       h += '<div class="books min">';
       arch.forEach(function (b) {
         visEntryCount += entriesOf(b.id).length;
+        var archBadge = b.hidden ? (' <em class="book-lock">' + (b.blurMode ? '特殊隐藏' : '私密') + '</em>') : '';
         h += '<button class="book" data-bid="' + b.id + '" style="opacity:.6"><span class="spine" style="background:var(--w-mid)"></span>'
-          + '<span class="meta"><span class="name">' + esc(b.name) + (b.hidden ? ' <em class="book-lock">私密</em>' : '') + '</span></span></button>';
+          + '<span class="meta"><span class="name">' + esc(b.name) + archBadge + '</span></span></button>';
       });
       h += '</div>';
     }
@@ -1557,6 +1569,8 @@
   }
   function hideSecretMode() {
     session.secretUnlocked = false;
+    reblurAll();
+    exitMultiSelect();
     var cur = bookById(S.last.bid);
     if (cur && cur.hidden) {
       S.last = { view: 'shelf', bid: (visibleBooks()[0] || {}).id || '' };
@@ -1605,11 +1619,23 @@
   }
   function newBookSheet(cb) {
     var pickedSpine = SPINE_COLORS[S.books.length % 4];
-    var secRow = '<label class="row" style="cursor:pointer;margin-top:8px;border-top:0"><span>设为私密日记本' + (!S.lock.hash ? '（需先设 PIN）' : '') + '</span><input type="checkbox" id="nbHidden" style="margin-left:auto"></label>';
+    var privacy = 'normal';
+    var privNotes = {
+      normal: '在书架直接显示，正常阅读',
+      hidden: '书架隐藏，长按 Whisper 标题解锁后正常阅读' + (!S.lock.hash ? '（首次需设 PIN）' : ''),
+      blur: '书架隐藏，进入后文字与图片全模糊防窥，点段落清晰' + (!S.lock.hash ? '（首次需设 PIN）' : '')
+    };
+    var privPickHtml = '<div class="field">隐私模式</div>'
+      + '<div class="pick" id="nbPrivPick" style="margin:6px 0 4px">'
+      + '<button type="button" data-nbp="normal" class="on">普通</button>'
+      + '<button type="button" data-nbp="hidden">隐藏</button>'
+      + '<button type="button" data-nbp="blur">特殊隐藏</button>'
+      + '</div>'
+      + '<div id="nbPrivNote" style="font-size:11px;color:var(--w-mid);line-height:1.5;margin-bottom:4px">' + privNotes.normal + '</div>';
     openSheet('<h3>新建日记本</h3><input class="inp" id="nbName" placeholder="日记本名称">'
       + '<div class="field" style="display:flex;align-items:center;gap:6px">书脊颜色 <span class="chip" id="nbSpineChip" style="width:10px;height:10px;border-radius:50%;display:inline-block;background:' + esc(pickedSpine) + '"></span></div>'
       + '<div id="nbSpineBox">' + spinePickerHTML(pickedSpine) + '</div>'
-      + secRow
+      + privPickHtml
       + '<div class="btns"><button id="nbCancel">取消</button><button class="primary" id="nbOk">创建</button></div>'
       + '<div style="text-align:center;margin-top:8px"><button class="linkrow" id="nbImport">从 .md / .json 导入 ›</button></div>', function () {
       $('nbName').focus();
@@ -1617,20 +1643,30 @@
         pickedSpine = hex;
         if ($('nbSpineChip')) { $('nbSpineChip').style.background = hex; }
       });
+      Array.prototype.forEach.call($('nbPrivPick').querySelectorAll('[data-nbp]'), function (btn) {
+        btn.onclick = function () {
+          privacy = btn.getAttribute('data-nbp') || 'normal';
+          Array.prototype.forEach.call($('nbPrivPick').querySelectorAll('[data-nbp]'), function (x) {
+            x.classList.toggle('on', x === btn);
+          });
+          if ($('nbPrivNote')) { $('nbPrivNote').textContent = privNotes[privacy] || ''; }
+        };
+      });
       $('nbCancel').onclick = closeSheet;
       if ($('nbImport')) { $('nbImport').onclick = function () { openImportSheet(); }; }
       $('nbOk').onclick = function () {
         var nm = ($('nbName').value || '').trim();
         if (!nm) { toast('起个名字'); return; }
-        var isHidden = !!($('nbHidden') && $('nbHidden').checked);
+        var isHidden = privacy !== 'normal';
+        var isBlur = privacy === 'blur';
         var finishCreate = function () {
           var id = uid('b');
-          var bk = { id: id, name: nm, sortDir: 'desc', hidden: isHidden, spine: pickedSpine };
+          var bk = { id: id, name: nm, sortDir: 'desc', hidden: isHidden, blurMode: isBlur, spine: pickedSpine };
           stampNow(bk);
           S.books.push(bk);
           S.last = { view: 'shelf', bid: id };
           save(); closeSheet(); renderShelf();
-          if (isHidden && !session.secretUnlocked) { toast('已设为私密，长按顶部 Whisper 标题可解锁'); }
+          if (isHidden && !session.secretUnlocked) { toast(isBlur ? '已设为特殊隐藏，长按顶部 Whisper 标题可解锁' : '已设为私密，长按顶部 Whisper 标题可解锁'); }
           if (cb) { cb(id); }
         };
         if (isHidden && !S.lock.hash) {
@@ -1811,19 +1847,120 @@
       });
     }
   }
+  var multiSel = { on: false, ids: {} };
+  function currentVisibleEntries() {
+    var b = bookById(S.last.bid);
+    if (!b || !isBookVisible(b)) { b = visibleBooks()[0] || null; }
+    if (!b) { return []; }
+    var list = entriesOf(b.id).filter(function (e) { return S.opts.filter === 'all' || e.pid === S.opts.filter; });
+    var gs = groupByDay(list), out = [];
+    gs.forEach(function (g) { g.items.forEach(function (e) { out.push(e); }); });
+    return out;
+  }
+  function syncMultiSelUI() {
+    if (!multiSel.on) { return; }
+    var vis = currentVisibleEntries(), visMap = {}, i, n = 0;
+    for (i = 0; i < vis.length; i++) {
+      visMap[vis[i].id] = true;
+      if (multiSel.ids[vis[i].id]) { n++; }
+    }
+    var cntEl = $('wSelCount'), goEl = $('wSelGo'), allEl = $('wSelAll');
+    if (cntEl) { cntEl.textContent = '已选 ' + n + ' 条'; }
+    if (goEl) { goEl.disabled = (n === 0); }
+    if (allEl) { allEl.textContent = (vis.length > 0 && n >= vis.length) ? '清空' : '全选'; }
+    Array.prototype.forEach.call($('wBody').querySelectorAll('.entry[data-eid]'), function (row) {
+      var eid = row.getAttribute('data-eid');
+      row.classList.toggle('sel-on', !!(visMap[eid] && multiSel.ids[eid]));
+    });
+  }
+  function enterMultiSelect(initialEid) {
+    multiSel.on = true;
+    multiSel.ids = {};
+    if (initialEid) { multiSel.ids[initialEid] = true; }
+    var scr = $('s-whisper'), bar = $('wSelBar');
+    if (scr) { scr.classList.add('wh-selecting'); }
+    if (bar) { bar.hidden = false; }
+    syncMultiSelUI();
+  }
+  function exitMultiSelect() {
+    if (!multiSel.on) { return; }
+    multiSel.on = false;
+    multiSel.ids = {};
+    var scr = $('s-whisper'), bar = $('wSelBar');
+    if (scr) { scr.classList.remove('wh-selecting'); }
+    if (bar) { bar.hidden = true; }
+    Array.prototype.forEach.call($('wBody').querySelectorAll('.entry.sel-on'), function (row) {
+      row.classList.remove('sel-on');
+    });
+  }
+  if ($('wSelCancel')) { $('wSelCancel').onclick = function () { exitMultiSelect(); }; }
+  if ($('wSelAll')) {
+    $('wSelAll').onclick = function () {
+      var vis = currentVisibleEntries(), allSelected = vis.length > 0 && vis.every(function (e) { return !!multiSel.ids[e.id]; });
+      multiSel.ids = {};
+      if (!allSelected) { vis.forEach(function (e) { multiSel.ids[e.id] = true; }); }
+      syncMultiSelUI();
+    };
+  }
+  if ($('wSelGo')) {
+    $('wSelGo').onclick = function () {
+      var b = bookById(S.last.bid);
+      var picked = currentVisibleEntries().filter(function (e) { return !!multiSel.ids[e.id]; });
+      if (!picked.length) { toast('请先选择日记'); return; }
+      openEntryImageSheet(picked, b);
+    };
+  }
+
+  function blurTargetsOf(row) {
+    return row ? row.querySelectorAll('.x .wh-blk, .m-thumb, .cmt-item') : [];
+  }
+  function isEntryFullyClear(row) {
+    var targets = blurTargetsOf(row);
+    if (!targets.length) { return true; }
+    for (var i = 0; i < targets.length; i++) {
+      if (!targets[i].classList.contains('wh-unblur')) { return false; }
+    }
+    return true;
+  }
+  function setEntryClear(row, clear) {
+    Array.prototype.forEach.call(blurTargetsOf(row), function (el) {
+      el.classList.toggle('wh-unblur', !!clear);
+    });
+  }
+  function reblurAll() {
+    var wb = $('wBody');
+    if (wb) {
+      Array.prototype.forEach.call(wb.querySelectorAll('.wh-unblur'), function (el) {
+        el.classList.remove('wh-unblur');
+      });
+    }
+    if (lbState.open) {
+      var curB = bookById(S.last.bid);
+      if (isBlurBook(curB)) { closeLightbox(true); }
+    }
+  }
+
   function renderWhisper() {
     var b = bookById(S.last.bid);
     if (!b || !isBookVisible(b)) { b = visibleBooks()[0] || null; }
-    if (!b) { renderShelf(); show('shelf'); return; }
+    if (!b) { exitMultiSelect(); renderShelf(); show('shelf'); return; }
     $('wTitle').innerHTML = esc(b.name) + (b.hidden ? ' <span class="wh-lock-ic">' + svgIco('lock') + '</span>' : '');
     var all = entriesOf(b.id);
     var list = all.filter(function (e) { return S.opts.filter === 'all' || e.pid === S.opts.filter; });
-    $('wSub').textContent = (b.sortDir === 'asc' ? '正序 · 旧→新' : '');
-    $('wSub').style.display = b.sortDir === 'asc' ? '' : 'none';
+    var blurBook = isBlurBook(b);
+    var subBits = [];
+    if (b.sortDir === 'asc') { subBits.push('正序 · 旧→新'); }
+    if (blurBook) { subBits.push('特殊隐藏 · 点段落清晰 · 长按整条清晰'); }
+    $('wSub').textContent = subBits.join(' · ');
+    $('wSub').style.display = subBits.length ? '' : 'none';
     var body = $('wBody');
-    if (S.opts.layout === 'C') { body.className = 'scroll cards' + (S.opts.grouped ? '' : ' flat'); body.innerHTML = renderCards(list); }
-    else { body.className = 'scroll paper' + (S.opts.grouped ? '' : ' flat'); body.innerHTML = renderPaper(list); }
+    var clsBase = (S.opts.layout === 'C' ? 'scroll cards' : 'scroll paper')
+      + (S.opts.grouped ? '' : ' flat')
+      + (blurBook ? ' wh-blur-book' : '');
+    body.className = clsBase;
+    body.innerHTML = (S.opts.layout === 'C') ? renderCards(list) : renderPaper(list);
     hydrateMediaDom(body);
+    if (multiSel.on) { syncMultiSelUI(); }
   }
   function renderPaper(list) {
     var gs = groupByDay(list), h = '<div class="inner">';
@@ -3306,6 +3443,7 @@
       + '<button type="button" data-ea="image"><i>' + svgIco('image') + '</i><span>生成图片</span></button>'
       + '<button type="button" data-ea="copy"><i>' + svgIco('copy') + '</i><span>复制纯文本</span></button>'
       + '</div>'
+      + '<button class="row" data-ea="multiImg"><span class="ico">' + svgIco('image') + '</span>多选拼成长图<span class="r">从这条起选 ›</span></button>'
       + '<button class="row" data-ea="persona"><span class="ico">' + svgIco('persona') + '</span>换 Persona<span class="r">' + esc(p.n || '无') + ' ›</span></button>'
       + '<button class="row" data-ea="move"><span class="ico">' + svgIco('move') + '</span>移到其他日记本<span class="r">' + esc(bk ? bk.name : '') + ' ›</span></button>'
       + '<button class="row" data-ea="retime"><span class="ico">' + svgIco('clock') + '</span>修改记录时间<span class="r">' + esc(fmtDateHM(e.at)) + ' ›</span></button>'
@@ -3318,6 +3456,7 @@
           if (k === 'edit') { closeSheet(); editEntry(e); }
           else if (k === 'comment') { closeSheet(); openCommentSheet(e); }
           else if (k === 'image') { closeSheet(); openEntryImageSheet(e); }
+          else if (k === 'multiImg') { closeSheet(); enterMultiSelect(e.id); }
           else if (k === 'persona') { closeSheet(); personaForEntry(e); }
           else if (k === 'move') {
             closeSheet();
@@ -3582,20 +3721,41 @@
     });
   }
   (function () {
-    var body = $('wBody'), timer = null, lp = null, sx = 0, sy = 0, lpFired = false, lastEditAt = 0;
+    var body = $('wBody'), timer = null, lp = null, sx = 0, sy = 0, lpFired = false, lastEditAt = 0, blurSuppressDblUntil = 0;
     var downTap = { id: '', x: 0, y: 0, moved: false, type: '' };
     var lastTap = { t: 0, x: 0, y: 0, id: '' };
-    function triggerDblOnce(ent) {
-      if (!ent) { return; }
+    function triggerDblOnce(ent, rowEl) {
+      if (!ent || multiSel.on) { return; }
       var now = Date.now();
+      if (now < blurSuppressDblUntil) { return; }
+      if (body.classList.contains('wh-blur-book') && rowEl && !isEntryFullyClear(rowEl)) { return; }
       if (now - lastEditAt < 350) { return; }
       lastEditAt = now;
       runEntryDoubleTap(ent);
     }
     body.addEventListener('click', function (e) {
+      if (multiSel.on) {
+        var selRow = e.target.closest('.entry[data-eid]');
+        if (selRow) {
+          e.stopPropagation();
+          var selEid = selRow.getAttribute('data-eid');
+          if (selEid) {
+            if (multiSel.ids[selEid]) { delete multiSel.ids[selEid]; }
+            else { multiSel.ids[selEid] = true; }
+            syncMultiSelUI();
+          }
+        }
+        return;
+      }
+      var inBlur = body.classList.contains('wh-blur-book');
       var thumb = e.target.closest('.m-thumb[data-mid]');
       if (thumb) {
         e.stopPropagation();
+        if (inBlur && !thumb.classList.contains('wh-unblur')) {
+          thumb.classList.add('wh-unblur');
+          blurSuppressDblUntil = Date.now() + 450;
+          return;
+        }
         var eid = thumb.getAttribute('data-eid');
         var mid = thumb.getAttribute('data-mid');
         var idx = Number(thumb.getAttribute('data-idx')) || 0;
@@ -3628,21 +3788,45 @@
       var cmt = e.target.closest('.cmt-item[data-cid]');
       if (cmt) {
         e.stopPropagation();
+        if (inBlur && !cmt.classList.contains('wh-unblur')) {
+          cmt.classList.add('wh-unblur');
+          blurSuppressDblUntil = Date.now() + 450;
+          return;
+        }
         var entC = S.entries.filter(function (x) { return x.id === cmt.getAttribute('data-eid'); })[0];
         var cObj = entC && Array.isArray(entC.comments) ? entC.comments.filter(function (x) { return x.id === cmt.getAttribute('data-cid'); })[0] : null;
         if (entC && cObj) { commentActionSheet(entC, cObj); }
+        return;
+      }
+      if (inBlur) {
+        var blk = e.target.closest('.x .wh-blk');
+        if (blk) {
+          e.stopPropagation();
+          blk.classList.toggle('wh-unblur');
+          blurSuppressDblUntil = Date.now() + 450;
+          return;
+        }
       }
     });
     body.addEventListener('pointerdown', function (e) {
-      if (e.target.closest('.m-thumb, .cmt-item, .cmt-add')) { downTap.id = ''; return; }
+      if (multiSel.on) { downTap.id = ''; return; }
+      var inBlur = body.classList.contains('wh-blur-book');
       var row = e.target.closest('.entry');
       if (!row) { downTap.id = ''; return; }
+      if (e.target.closest('.cmt-add')) { downTap.id = ''; return; }
+      if (e.target.closest('.m-thumb, .cmt-item') && !(inBlur && !isEntryFullyClear(row))) { downTap.id = ''; return; }
       sx = e.clientX; sy = e.clientY;
       lpFired = false;
       lp = row.getAttribute('data-eid');
       downTap = { id: lp, x: e.clientX, y: e.clientY, moved: false, type: e.pointerType || '' };
       timer = setTimeout(function () {
         timer = null; lpFired = true; downTap.id = '';
+        if (body.classList.contains('wh-blur-book') && !isEntryFullyClear(row)) {
+          setEntryClear(row, true);
+          blurSuppressDblUntil = Date.now() + 500;
+          toast('已展开整条内容，再次长按可打开菜单');
+          return;
+        }
         var ent = S.entries.filter(function (x) { return x.id === lp; })[0];
         if (ent) { entryActionSheet(ent); }
       }, 520);
@@ -3656,6 +3840,7 @@
     body.addEventListener('pointerup', function (e) {
       if (timer) { clearTimeout(timer); timer = null; }
       if (lpFired) { lpFired = false; downTap.id = ''; return; }
+      if (multiSel.on) { downTap.id = ''; return; }
       if (e.pointerType !== 'mouse' && downTap.id && !downTap.moved) {
         var now = Date.now();
         var curId = downTap.id;
@@ -3663,7 +3848,8 @@
         if (lastTap.id === curId && (now - lastTap.t) < 380 && Math.abs(e.clientX - lastTap.x) < 28 && Math.abs(e.clientY - lastTap.y) < 28) {
           lastTap = { t: 0, x: 0, y: 0, id: '' };
           var ent2 = S.entries.filter(function (x) { return x.id === curId; })[0];
-          if (ent2) { setTimeout(function () { triggerDblOnce(ent2); }, 0); }
+          var row2 = e.target.closest('.entry');
+          if (ent2) { setTimeout(function () { triggerDblOnce(ent2, row2); }, 0); }
           return;
         }
         lastTap = { t: now, x: e.clientX, y: e.clientY, id: curId };
@@ -3676,14 +3862,14 @@
       downTap.id = '';
     });
     body.addEventListener('dblclick', function (e) {
-      if (e.target.closest('.m-thumb, .cmt-item, .cmt-add')) { return; }
+      if (multiSel.on || e.target.closest('.m-thumb, .cmt-item, .cmt-add')) { return; }
       var row = e.target.closest('.entry');
       if (!row || lpFired) { return; }
       e.preventDefault();
       e.stopPropagation();
       try { var sel = window.getSelection(); if (sel) { sel.removeAllRanges(); } } catch (err) { }
       var ent = S.entries.filter(function (x) { return x.id === row.getAttribute('data-eid'); })[0];
-      triggerDblOnce(ent);
+      triggerDblOnce(ent, row);
     });
   })();
 
@@ -3760,15 +3946,19 @@
     rows.slice(0, 60).forEach(function (x) {
       if (x.b.id !== lastB) { lastB = x.b.id; h += '<div class="bg">' + esc(x.b.name) + '</div>'; }
       var text = previewText(x.e.x);
-      var idx = text.toLowerCase().indexOf(q);
-      var start = idx >= 0 ? Math.max(0, idx - 16) : 0;
-      var pre = text.slice(start, start + 70);
-      var hl;
-      if (idx < 0) {
-        hl = esc(pre);
+      var hl, start = 0;
+      if (isBlurBook(x.b)) {
+        hl = '<span class="wh-blur-hint">内容已特殊隐藏</span>';
       } else {
-        var rel = idx - start;
-        hl = esc(pre.slice(0, rel)) + '<mark>' + esc(pre.slice(rel, rel + q.length)) + '</mark>' + esc(pre.slice(rel + q.length));
+        var idx = text.toLowerCase().indexOf(q);
+        start = idx >= 0 ? Math.max(0, idx - 16) : 0;
+        var pre = text.slice(start, start + 70);
+        if (idx < 0) {
+          hl = esc(pre);
+        } else {
+          var rel = idx - start;
+          hl = esc(pre.slice(0, rel)) + '<mark>' + esc(pre.slice(rel, rel + q.length)) + '</mark>' + esc(pre.slice(rel + q.length));
+        }
       }
       h += '<button class="r" data-sr="' + x.e.id + '" data-sb="' + x.b.id + '">' + (start ? '…' : '') + hl
         + '<div class="meta">' + x.e.at.slice(0, 10) + ' · ' + fmtClockHM(x.e.at) + ' · ' + esc(personaById(x.e.pid).n) + '</div></button>';
@@ -3895,7 +4085,7 @@
     } else {
       var s0 = same[0];
       h += '<div class="d">' + esc(s0.b.name) + ' · ' + s0.e.at.slice(0, 7) + '</div>';
-      h += '<div class="x">' + esc(previewText(s0.e.x)) + '</div>';
+      h += '<div class="x">' + (isBlurBook(s0.b) ? '<span class="wh-blur-hint">内容已特殊隐藏</span>' : esc(previewText(s0.e.x))) + '</div>';
       h += '<div class="s"><span class="dot" style="background:' + personaById(s0.e.pid).c + '"></span>' + esc(personaById(s0.e.pid).n) + ' · ' + fmtClockHM(s0.e.at) + '</div>';
       h += '<button class="btnline" id="rcOpen" style="margin-top:10px">打开那天</button>';
     }
@@ -3905,7 +4095,7 @@
       same.slice(1, 6).forEach(function (x) {
         h += '<div class="x" style="border-top:1px solid var(--w-subtle);padding-top:8px;margin-top:8px">'
           + '<div style="font-size:10.5px;color:var(--w-mid)">' + x.e.at.slice(0, 10) + ' · ' + esc(x.b.name) + '</div>'
-          + esc(previewText(x.e.x)) + '</div>';
+          + (isBlurBook(x.b) ? '<span class="wh-blur-hint">内容已特殊隐藏</span>' : esc(previewText(x.e.x))) + '</div>';
       });
       h += '</div>';
     }
@@ -3919,7 +4109,7 @@
     }).slice(0, 4).forEach(function (x) {
       h += '<div class="x" style="border-top:1px solid var(--w-subtle);padding-top:8px;margin-top:8px">'
         + '<div style="font-size:10.5px;color:var(--w-mid)">' + x.e.at.slice(0, 10) + ' · ' + esc(x.b.name) + '</div>'
-        + esc(previewText(x.e.x)) + '</div>';
+        + (isBlurBook(x.b) ? '<span class="wh-blur-hint">内容已特殊隐藏</span>' : esc(previewText(x.e.x))) + '</div>';
     });
     h += '</div>';
     $('rcBody').innerHTML = h;
@@ -4322,7 +4512,7 @@
 
   /* ── 事件 ── */
   $('shBack').addEventListener('click', function () { closeRoot(); });
-  $('wBack').addEventListener('click', function () { S.last.view = 'shelf'; save(); renderShelf(); show('shelf'); });
+  $('wBack').addEventListener('click', function () { exitMultiSelect(); S.last.view = 'shelf'; save(); renderShelf(); show('shelf'); });
   /* 长按 / 右键书架顶部「Whisper」标题：验证 PIN/生物识别显现私密日记本；已显现则再次隐藏 */
   (function () {
     var titleEl = $('shTitle');
@@ -4397,7 +4587,7 @@
       + '<button class="row" data-ba="rename">重命名<span class="r">›</span></button>'
       + '<button class="row" data-ba="color">书脊颜色<span class="r"><span class="chip" style="background:' + esc(curSpine) + '"></span>' + esc(String(curSpine).toUpperCase()) + ' ›</span></button>'
       + '<button class="row" data-ba="sortDir">阅读顺序<span class="r">' + (isAsc ? '正序（旧→新）' : '倒序（新→旧）') + ' ›</span></button>'
-      + '<button class="row" data-ba="secret">' + (b.hidden ? '取消私密隐藏' : '设为私密笔记本') + '<span class="r">' + (b.hidden ? '<span class="wh-lock-ic">' + svgIco('lock') + '</span>' : '›') + '</span></button>'
+      + '<button class="row" data-ba="secret">隐私模式<span class="r">' + (b.hidden ? '<span class="wh-lock-ic">' + svgIco('lock') + '</span> ' : '') + bookPrivacyLabel(b) + ' ›</span></button>'
       + '<button class="row" data-ba="export">导出这本<span class="r">›</span></button>'
       + '<button class="row" data-ba="archive">' + (b.archived ? '取消归档' : '归档') + '<span class="r">›</span></button>'
       + '<button class="row" data-ba="delete">删除这本<span class="r" style="color:var(--w-a1)">›</span></button>';
@@ -4430,16 +4620,33 @@
             stampNow(b); save(); closeSheet(); renderShelf();
             toast('阅读顺序：' + (b.sortDir === 'asc' ? '正序（旧→新）' : '倒序（新→旧）'));
           } else if (k === 'secret') {
-            if (!b.hidden && !S.lock.hash) {
-              closeSheet();
-              openSecretUnlock(function () {
-                b.hidden = true; stampNow(b); save(); renderShelf(); toast('已设为私密笔记本');
+            var curPriv = !b.hidden ? 'normal' : (b.blurMode ? 'blur' : 'hidden');
+            var ph = '<h3>隐私模式 · ' + esc(b.name) + '</h3>'
+              + '<button class="row" data-bp="normal">普通日记本<span class="r">' + (curPriv === 'normal' ? '当前' : '正常显示') + '</span></button>'
+              + '<button class="row" data-bp="hidden">私密隐藏<span class="r">' + (curPriv === 'hidden' ? '当前' : '书架隐藏，长按标题解锁') + '</span></button>'
+              + '<button class="row" data-bp="blur">特殊隐藏（文字图片模糊）<span class="r">' + (curPriv === 'blur' ? '当前' : '防窥模糊，点按清晰') + '</span></button>';
+            openSheet(ph, function () {
+              Array.prototype.forEach.call(sheet.querySelectorAll('[data-bp]'), function (pb) {
+                pb.onclick = function () {
+                  var nextMode = pb.getAttribute('data-bp') || 'normal';
+                  var nextHidden = nextMode !== 'normal';
+                  var nextBlur = nextMode === 'blur';
+                  var applyPriv = function () {
+                    b.hidden = nextHidden;
+                    b.blurMode = nextBlur;
+                    stampNow(b); save(); closeSheet(); renderShelf();
+                    if (currentScreen() === 'whisper' && S.last.bid === b.id) { renderWhisper(); }
+                    toast(nextBlur ? (session.secretUnlocked ? '已设为特殊隐藏（文字图片模糊）' : '已设为特殊隐藏，长按顶部 Whisper 标题可解锁') : (nextHidden ? (session.secretUnlocked ? '已设为私密隐藏' : '已设为私密，长按顶部 Whisper 标题可解锁') : '已设为普通日记本'));
+                  };
+                  if (nextHidden && !S.lock.hash) {
+                    closeSheet();
+                    openSecretUnlock(applyPriv);
+                    return;
+                  }
+                  applyPriv();
+                };
               });
-              return;
-            }
-            b.hidden = !b.hidden;
-            stampNow(b); save(); closeSheet(); renderShelf();
-            toast(b.hidden ? (session.secretUnlocked ? '已设为私密' : '已隐藏，长按顶部 Whisper 标题可解锁') : '已设为普通日记本');
+            });
           } else if (k === 'export') {
             S.last.bid = b.id; closeSheet(); sheetExport();
           } else if (k === 'archive') { b.archived = !b.archived; stampNow(b); save(); closeSheet(); renderShelf(); toast(b.archived ? '已归档' : '已取消归档'); }
@@ -4634,6 +4841,7 @@
     var acts = [
       { k: 'search', t: '搜索', d: '全文 · 当前本或全部' },
       { k: 'recall', t: '回顾', d: '片刻 / 随机漫步' },
+      { k: 'multiImg', t: '多选生成图片', d: '勾选多条拼成长图' },
       { k: 'sortDir', t: '阅读顺序', d: b.sortDir === 'asc' ? '正序（旧→新）' : '倒序（新→旧）' },
       { k: 'settings', t: '设置', d: '外观 / 列表 / 阅读 / 安全' },
       { k: 'switch', t: '切换日记本', d: b.name },
@@ -4670,6 +4878,7 @@
     if (k === 'shelf') { S.last.view = 'shelf'; save(); renderShelf(); show('shelf'); return; }
     if (k === 'search') { openSearch(); return; }
     if (k === 'recall') { openRecall(); return; }
+    if (k === 'multiImg') { enterMultiSelect(''); return; }
     if (k === 'sort') { var order = ['recent', 'name', 'count']; var cur = S.opts.sort || 'recent'; S.opts.sort = order[(order.indexOf(cur) + 1) % 3]; save(); renderShelf(); toast('排序：' + ({ recent: '最近', name: '名称', count: '条数' })[S.opts.sort]); return; }
   }
   function sheetBooks() {
@@ -4679,7 +4888,7 @@
     vis.forEach(function (b) { h += '<button class="row" data-bid="' + b.id + '">' + esc(b.name) + (b.hidden ? ' <span class="wh-lock-ic">' + svgIco('lock') + '</span>' : '') + '<span class="r">' + (b.id === S.last.bid ? '当前' : entriesOf(b.id).length + ' 条') + '</span></button>'; });
     openSheet(h, function () {
       Array.prototype.forEach.call(sheet.querySelectorAll('[data-bid]'), function (b) {
-        b.onclick = function () { S.last = { view: 'read', bid: b.getAttribute('data-bid') }; save(); closeSheet(); renderWhisper(); };
+        b.onclick = function () { exitMultiSelect(); S.last = { view: 'read', bid: b.getAttribute('data-bid') }; save(); closeSheet(); renderWhisper(); };
       });
     });
   }
@@ -5283,7 +5492,7 @@
     setTimeout(function () {
       var row = $('wBody').querySelector('[data-eid="' + newId + '"]');
       if (!row) { return; }
-      var target = row.scrollHeight;
+      var target = Math.max(row.scrollHeight, 60);
       row.style.height = '0px';
       row.style.overflow = 'hidden';
       row.classList.add('new');
@@ -5323,6 +5532,8 @@
   }
   function hideRootOnly() {
     clearTimeout(sheetExitT); sheetExitT = null;
+    exitMultiSelect();
+    reblurAll();
     var rt = $('whRoot');
     var wasOpen = !!(rt && !rt.hasAttribute('hidden'));
     hideAllScreens();
@@ -5338,6 +5549,8 @@
   function relock() {
     session.unlocked = false;
     session.secretUnlocked = false;
+    exitMultiSelect();
+    reblurAll();
     lockPurpose = 'main';
     pendChange = false;
     pinStage = 'verify';
@@ -5730,6 +5943,7 @@
     if (lbState.open) { closeLightbox(true); return true; }
     if (mask && mask.classList.contains('on')) { closeSheet(); return true; }
     if (tocState.open) { closeToc(); return true; }
+    if (multiSel.on) { exitMultiSelect(); return true; }
     var cur = currentScreen();
     if (cur === 'lock') {
       if (lockPurpose === 'secret' || lockPurpose === 'secret-set') {
@@ -5802,6 +6016,15 @@
       if (!ent) { return Promise.reject(new Error('not found')); }
       return buildEntryCardDataUrl(ent, bookByIdAny(ent.bid), overrideOpts, metaOut);
     },
+    multiEntryCardImage: function (eids, overrideOpts, metaOut) {
+      var ids = Array.isArray(eids) ? eids : [];
+      var list = ids.map(function (eid) { return S.entries.filter(function (x) { return x.id === eid; })[0]; }).filter(Boolean);
+      if (!list.length) { return Promise.reject(new Error('not found')); }
+      return buildMultiEntryCardDataUrl(list, bookByIdAny(list[0].bid), overrideOpts, metaOut);
+    },
+    enterMultiSelect: enterMultiSelect,
+    exitMultiSelect: exitMultiSelect,
+    reblurAll: reblurAll,
     entryPlainText: function (eid, withMeta) {
       var ent = S.entries.filter(function (x) { return x.id === eid; })[0];
       return ent ? formatEntryPlainText(ent, bookByIdAny(ent.bid), withMeta) : '';
@@ -5826,6 +6049,19 @@
     handleBack: backStep,
     exportMd: buildMd
   };
+
+  function onAppBlurReblur() {
+    if (!S || !S.opts || S.opts.blurOnHide === false) { return; }
+    reblurAll();
+  }
+  if (typeof document !== 'undefined' && document.addEventListener) {
+    document.addEventListener('visibilitychange', function () {
+      if (document.hidden) { onAppBlurReblur(); }
+    });
+  }
+  if (window.addEventListener) {
+    window.addEventListener('blur', onAppBlurReblur);
+  }
 
   applyTheme();
   applyAppHeat();
