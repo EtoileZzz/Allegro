@@ -283,7 +283,8 @@ var APP_VERSION = '0.5.6a';
          *   both（默认）= 红底白字 + 行左侧竖条；solid / bar / bold 只取其中一种
          */
         overdueStyle: 'both',
-      heatSize: 'sm'
+      heatSize: 'sm',
+        fontScale: 'normal'
       },
       /**
        * leftHand：左手模式。「左右」布局下把两栏对调
@@ -2104,6 +2105,10 @@ function todoLongList() { return todoDailyList(); }
     if (s.settings.appearance.overdueStyle === 'bar') { s.settings.appearance.overdueStyle = 'glow'; }
     /* v0.5.2a：作业热力图大小（sm = 12px 方格靠左；lg = 铺满宽度） */
     if (s.settings.appearance.heatSize !== 'lg') { s.settings.appearance.heatSize = 'sm'; }
+    /* 应用内字号档位（normal = 标准 / large = 偏大 / xl = 大） */
+    if (!{ normal: 1, large: 1, xl: 1 }[s.settings.appearance.fontScale]) {
+      s.settings.appearance.fontScale = 'normal';
+    }
     // v0.3.8：流畅模式（关闭 / 标准 / 深度），老数据补默认「关闭」
     if (!{ full: 1, lite: 1, min: 1 }[s.settings.appearance.perfMode]) {
       s.settings.appearance.perfMode = 'full';

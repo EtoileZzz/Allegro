@@ -23,10 +23,11 @@
       if (isJson) {
         var tab = document.querySelector('[data-tab="json"]');
         if (tab) { tab.click(); }
-        var ok = AR.ConfigIO
-          ? AR.ConfigIO.importFromText(t, name || '导入的配置文件')
-          : AR.Panels.handleJsonText(t, name || '导入的配置文件');
-        if (ok) { AR.UI.toast('已读取配置文件，确认预览后点「合并导入」'); }
+        if (AR.ConfigIO) {
+          AR.ConfigIO.importFromText(t, name || '导入的配置文件');
+        } else if (AR.Panels && AR.Panels.handleJsonText) {
+          AR.Panels.handleJsonText(t, name || '导入的配置文件');
+        }
       } else {
         var tab2 = document.querySelector('[data-tab="md"]');
         if (tab2) { tab2.click(); }
@@ -45,12 +46,26 @@
     AR.UI.toast('已保存：' + name);
   };
 
+  var VIEW_LABELS = {
+    today: '今天',
+    week: '周表',
+    custom: '我的',
+    mine: '我的',
+    'import': '导入',
+    settings: '设置'
+  };
+
   /** 桌面卡片点进来：直接切到对应的一屏 */
   AR.onOpenView = function (view) {
     if (!view) { return; }
-    AR.UI.show(view);
-    AR.UI.toast(view === 'week' ? '已打开周表' : '已打开今天');
+    var v = String(view);
+    if (v === 'mine') { v = 'custom'; }
+    if (v !== 'today' && v !== 'week' && v !== 'custom' && v !== 'import' && v !== 'settings') { return; }
+    AR.UI.show(v);
+    AR.UI.toast('已打开' + (VIEW_LABELS[v] || '今天'));
   };
+
+  var lastBackExitAt = 0;
 
   /* Android 返回键 / Windows Esc / 侧滑返回 */
   AR.onBack = function () {
@@ -58,24 +73,35 @@
      * 选色器（.cp-root）是独立全屏浮层（可从课程编辑器或 Whisper 内打开），
      * 必须最先拦截返回键，否则会误关底层的 Whisper 或主弹窗。
      */
-    if (AR.UI.closeColorPicker && AR.UI.closeColorPicker()) { return; }
+    if (AR.UI.closeColorPicker && AR.UI.closeColorPicker()) { lastBackExitAt = 0; return; }
     /**
      * 日记（Whisper）开着时先交给它逐级退：弹层 → 目录 → 上一屏 → 书架 → 关掉日记。
      * 以前这里直接按应用逻辑走，日记的 fixed 覆盖层不会被关掉，
      * 用户看到的就是「侧滑返回 = 直接退出应用」。
      */
-    if (AR.Whisper && AR.Whisper.handleBack && AR.Whisper.handleBack()) { return; }
-    if (AR.UI.modalOpen()) { AR.UI.closeModal(); return; }
+    if (AR.Whisper && AR.Whisper.handleBack && AR.Whisper.handleBack()) { lastBackExitAt = 0; return; }
+    if (AR.UI.modalOpen()) { lastBackExitAt = 0; AR.UI.closeModal(); return; }
     var ob = document.getElementById('onboarding');
-    if (ob && !ob.hidden) { return; }          // 引导中不退出
+    if (ob && !ob.hidden) { lastBackExitAt = 0; return; }          // 引导中不退出
     /**
      * v0.4.0：设置的二级页要按「一层一层退」——
      * 停在某个分类页时，返回（含侧滑）先回设置首页，而不是一路弹回今日页。
      */
     if (AR.Panels && AR.Panels.settingsBackStep && AR.UI.currentView() === 'settings') {
-      if (AR.Panels.settingsBackStep()) { return; }
+      if (AR.Panels.settingsBackStep()) { lastBackExitAt = 0; return; }
     }
-    if (AR.UI.currentView() !== 'today') { AR.UI.show('today'); return; }
+    if (AR.UI.currentView() !== 'today') {
+      lastBackExitAt = 0;
+      AR.UI.show('today');
+      return;
+    }
+    var now = Date.now();
+    if (!lastBackExitAt || (now - lastBackExitAt) > 2000) {
+      lastBackExitAt = now;
+      if (AR.UI && AR.UI.toast) { AR.UI.toast('再按一次退出'); }
+      return;
+    }
+    lastBackExitAt = 0;
     AR.Bridge.exitApp();
   };
 
@@ -94,6 +120,7 @@
     if (AR.Bridge.deviceName()) { S.device.name = AR.Bridge.deviceName(); }
     S.device.platform = AR.Bridge.platform();
     AR.Store.save();
+    if (AR.Panels && AR.Panels.syncWidgetAppearance) { AR.Panels.syncWidgetAppearance(); }
 
     if (!S.settings.onboardingCompletedAt) {
       setTimeout(function () { AR.Panels.startOnboarding(false); }, 260);

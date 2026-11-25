@@ -299,7 +299,20 @@ var AR = window.AR || (window.AR = {});
       mdInput.value = '';
       parseMd();
     });
-    $('btnPickMd').addEventListener('click', function () { AR.Bridge.importText(); });
+    $('btnPickMd').addEventListener('click', function () {
+      var p = AR.Bridge.importText();
+      if (p && typeof p.then === 'function') {
+        p.then(function (res) {
+          if (typeof res === 'string' && res && res !== 'cancelled' && res !== 'ok') {
+            if (/^(文件|读取|无法|导入失败|错误|error)/i.test(res)) {
+              AR.UI.toast(res);
+            }
+          }
+        }, function (err) {
+          AR.UI.toast('读取文件失败：' + ((err && err.message) || '请重试'));
+        });
+      }
+    });
     $('btnApplyMd').addEventListener('click', applyMd);
 
     // 手动添加：课程 / 特殊事件
@@ -776,32 +789,146 @@ var AR = window.AR || (window.AR = {});
   var pendingHighlight = '';
   var searchTimer = null;      // 设置搜索的 200ms 防抖（见 settingsSearchBox）
   var bioSubBound = false;
+  var settingsBackBound = false;
+
+  var SETTINGS_ROOT_SUB = '外观、布局、课表、提醒、导入、系统集成、数据、关于';
+  var WHISPER_SUB_TITLES = {
+    appearance: '外观与配色',
+    reading: '阅读与写作',
+    card: '生成图片默认项',
+    security: '锁屏与安全',
+    sync: '同步与数据'
+  };
+  var WHISPER_SEARCH_META = [
+    {
+      sub: 'appearance',
+      title: '外观与配色',
+      keywords: 'whisper 外观 配色 主题 模式 跟随应用 纸 夜 颜色 主文字 浅色背景 次级灰 强调色',
+      items: [
+        { label: '模式（跟随应用 / 纸 / 夜）', match: '模式', keys: '模式 纸 夜 主题 跟随应用 暗色 深色 浅色' },
+        { label: '自定义 7 项色彩与背景', match: '主文字', keys: '颜色 配色 主文字 浅色背景 次级灰 微妙背景 主强调 次强调 第三强调 选色' }
+      ]
+    },
+    {
+      sub: 'reading',
+      title: '阅读与写作',
+      keywords: 'whisper 阅读 写作 书架 双列 极简 排版 纸感 卡片流 字体 衬线 手机字体 日期分组 菜单 动效 双击 markdown 格式条 复制',
+      items: [
+        { label: '列表样式（书架 / 双列 / 极简）', match: '列表样式', keys: '列表 书架 双列 极简' },
+        { label: '排版（纸感 / 卡片流）', match: '排版', keys: '排版 纸感 卡片流' },
+        { label: '正文字体（手机字体 / 衬线宋）', match: '正文字体', keys: '字体 正文字体 衬线 宋体 手机字体' },
+        { label: '按日期分组 / 菜单与写作样式 / 进入动效', match: '按日期分组', keys: '日期分组 菜单 动作格 写作 底部 全屏 进入动效' },
+        { label: '双击条目快捷操作', match: '双击条目快捷操作', keys: '双击 编辑 评论 复制 菜单' },
+        { label: '启用 Markdown 格式与写作格式条', match: '启用 Markdown 格式', keys: 'markdown md 加粗 标题 引用 写作格式条 工具栏' },
+        { label: '复制纯文本附带时间与元信息', match: '复制纯文本附带时间与元信息', keys: '复制 纯文本 元信息 时间 追记' }
+      ]
+    },
+    {
+      sub: 'card',
+      title: '生成图片默认项',
+      keywords: 'whisper 生成图片 分享卡 长图 卡片比例 自适应 3:4 1:1 外框 阴影 markdown 日期 时间 追记 配图 persona 署名 页脚',
+      items: [
+        { label: '默认卡片比例（自适应 / 3:4 / 1:1）', match: '默认卡片比例', keys: '卡片比例 比例 3:4 1:1 自适应 生成图片 长图 分享卡' },
+        { label: '卡片外框 / Markdown / 日期 / 时间 / 配图 / 署名', match: '卡片圆角外框与阴影', keys: '圆角 外框 阴影 渲染 markdown 日期 星期 具体时间 追记 评论 配图 persona 署名 底部标识' }
+      ]
+    },
+    {
+      sub: 'security',
+      title: '锁屏与安全',
+      keywords: 'whisper 锁屏 安全 pin 密码 生物识别 指纹 面容 touch id windows hello 模糊 隐藏 隐私',
+      items: [
+        { label: 'Whisper 锁屏与 6 位 PIN', match: '锁屏', keys: '锁屏 pin 密码 隐私 解锁 修改 pin 设置 pin' },
+        { label: '生物识别快速解锁', match: '生物识别', keys: '生物识别 指纹 面容 face id touch id windows hello 快速解锁' },
+        { label: '切屏时自动恢复模糊', match: '切屏时自动恢复模糊', keys: '模糊 特殊隐藏 切屏 后台 自动恢复 隐私' }
+      ]
+    },
+    {
+      sub: 'sync',
+      title: '同步与数据',
+      keywords: 'whisper 同步 数据 日记云同步 图片同步 配图 压缩 回收站 导出日记 导入日记 清空',
+      items: [
+        { label: '日记云同步', match: '日记云同步', keys: '日记云同步 云同步 whisper 同步' },
+        { label: '同步日记图片（云端压缩）', match: '同步日记图片', keys: '图片同步 配图 原图 压缩 附件' },
+        { label: 'Whisper 回收站 / 导出 / 导入 / 清空', match: '回收站', keys: '回收站 导出日记 导入日记 立即同步 清空 whisper 数据' }
+      ]
+    }
+  ];
+
+  var SET_ICON_PATHS = {
+    prefs: '<circle cx="13.5" cy="6.5" r=".7" fill="currentColor" stroke="none"/><circle cx="17.5" cy="10.5" r=".7" fill="currentColor" stroke="none"/><circle cx="8.5" cy="7.5" r=".7" fill="currentColor" stroke="none"/><circle cx="6.5" cy="12.5" r=".7" fill="currentColor" stroke="none"/><path d="M12 2a10 10 0 0 0 0 20c.93 0 1.5-.67 1.5-1.5 0-.39-.15-.74-.39-1.01-.23-.26-.38-.61-.38-.99 0-.83.67-1.5 1.5-1.5H16a6 6 0 0 0 6-6c0-4.96-4.49-9-10-9z"/>',
+    widgets: '<rect x="5" y="2" width="14" height="20" rx="2.5"/><rect x="8" y="6" width="8" height="5" rx="1"/><line x1="10" y1="18" x2="14" y2="18"/>',
+    course: '<rect x="3" y="4" width="18" height="17" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/>',
+    work: '<path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/>',
+    mine: '<rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/>',
+    syncdata: '<path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9z"/>',
+    whisper: '<path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/><line x1="9" y1="7" x2="15" y2="7"/><line x1="9" y1="11" x2="13" y2="11"/>',
+    about: '<circle cx="12" cy="12" r="9"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/>',
+    dev: '<polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/>',
+    reading: '<path d="M2 4h6a4 4 0 0 1 4 4v13a3 3 0 0 0-3-3H2z"/><path d="M22 4h-6a4 4 0 0 0-4 4v13a3 3 0 0 1 3-3h7z"/>',
+    card: '<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/>',
+    security: '<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
+    spark: '<path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z"/>',
+    compass: '<circle cx="12" cy="12" r="9"/><polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"/>'
+  };
+
+  function setIconSvg(name) {
+    var inner = SET_ICON_PATHS[name] || SET_ICON_PATHS.about;
+    return '<svg class="ar-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + inner + '</svg>';
+  }
+
+  function setIconBadge(name, extraCls) {
+    return '<span class="' + (extraCls ? (extraCls + ' ') : '') + 'ar-ico-badge">' + setIconSvg(name) + '</span>';
+  }
+
+  /** 将当前主题色 / 深浅主题偏好 / 「我的」开关同步给 Android 桌面小组件 */
+  function syncWidgetAppearance() {
+    try {
+      if (!AR.Bridge || !AR.Bridge.hasAndroid || !AR.Bridge.call) { return; }
+      var st = AR.Store.get();
+      var ap = (st && st.settings && st.settings.appearance) || {};
+      var ct = (AR.UI && AR.UI.customTabCfg) ? AR.UI.customTabCfg() : null;
+      var customOn = !!(ct && ct.enabled && (st.courses || []).length > 0);
+      AR.Bridge.call('setWidgetAppearance', [ap.accent || '#5B8DEF', ap.theme || 'system', customOn]);
+    } catch (e) { }
+  }
+
+  /** 直达「数据与同步 → 云同步」面板并高亮定位 */
+  function openCloudSyncConfig() {
+    openSettingsCat('syncdata');
+    setTimeout(function () {
+      var cloudEl = document.getElementById('set-cloud');
+      if (cloudEl) {
+        try { cloudEl.scrollIntoView({ block: 'start' }); } catch (e) { }
+        cloudEl.classList.add('set-hit-flash');
+      }
+    }, 40);
+  }
 
   /** 分类列表：固定的 7 个 + 开发者模式开启时追加 1 个独立分类（无高频项） */
   function settingsCats() {
     var list = [
-      { key: 'prefs', icon: '🎨', label: '外观与布局', desc: '主题、主题色、流畅模式、布局',
+      { key: 'prefs', icon: 'prefs', label: '外观与布局', desc: '主题、主题色、字号、流畅模式、布局',
         quick: quickPrefs, panels: [panelAppearance, panelLayout] },
-      { key: 'widgets', icon: '📱', label: '桌面卡片', desc: '把课表放到手机桌面',
+      { key: 'widgets', icon: 'widgets', label: '桌面卡片', desc: '把课表放到手机桌面',
         panels: [panelWidgets] },
-      { key: 'course', icon: '📚', label: '课程与课表', desc: '学期、关键时间点、作息、提醒',
+      { key: 'course', icon: 'course', label: '课程与课表', desc: '学期、关键时间点、作息、提醒',
         panels: [panelSchedule, panelKeyDates, panelNotify] },
-      { key: 'work', icon: '📝', label: '作业与日程', desc: '作业开关、任务、速记、日程类型',
+      { key: 'work', icon: 'work', label: '作业与日程', desc: '作业开关、任务、速记、日程类型',
         quick: quickWork, panels: [panelWork, panelTasks] },
-      { key: 'mine', icon: '🧩', label: '我的页面', desc: '模块自由组合',
+      { key: 'mine', icon: 'mine', label: '我的页面', desc: '模块自由组合',
         quick: quickMine, panels: [panelMine] },
-      { key: 'syncdata', icon: '💾', label: '数据与同步', desc: '导入、系统集成、备份与清空',
-        quick: quickData, panels: [panelSync, panelCloudSync, panelIntegration, panelData] },
-      { key: 'whisper', icon: '📓', label: 'Whisper', desc: '笔记本 / 日记（长按底栏进入）',
+      { key: 'syncdata', icon: 'syncdata', label: '数据与同步', desc: '导入、云同步、系统集成、备份与回收站',
+        quick: quickData, panels: [panelSync, panelCloudSync, panelIntegration, panelData, panelTrash] },
+      { key: 'whisper', icon: 'whisper', label: 'Whisper', desc: '笔记本 / 日记（长按底栏进入）',
         panels: [panelWhisper] },
-      { key: 'about', icon: 'ℹ️', label: '关于与帮助', desc: '版本、引导、反馈',
+      { key: 'about', icon: 'about', label: '关于与帮助', desc: '版本、引导、反馈',
         quick: quickAbout, panels: [panelAbout] }
     ];
     // 开发者模式：长按底部「设置」开关。开启后作为**独立分类**出现在最后，
     // 故意不给 quick（首页不放任何高频项），只是多一个入口。
     try { if (localStorage.getItem('abbeyroad.whisper.seen') !== '1') { list = list.filter(function (c) { return c.key !== 'whisper'; }); } } catch (e0) { }
   if (S.settings.appearance.devMode === true) {
-      list.push({ key: 'dev', icon: '🧪', label: '开发者模式', desc: '过渡动画、弹窗玻璃、调试工具',
+      list.push({ key: 'dev', icon: 'dev', label: '开发者模式', desc: '过渡动画、弹窗玻璃、调试工具',
         panels: [panelDev] });
     }
     return list;
@@ -838,7 +965,7 @@ var AR = window.AR || (window.AR = {});
     row.appendChild(qItem('主题', segmented([
       { label: '跟随系统', value: 'system' }, { label: '浅色', value: 'light' }, { label: '深色', value: 'dark' }
     ], ap.theme, function (v) {
-      ap.theme = v; AR.Store.save(true); AR.UI.applyTheme();
+      ap.theme = v; AR.Store.save(true); AR.UI.applyTheme(); syncWidgetAppearance();
     })));
     row.appendChild(qItem('流畅模式', segmented([
       { label: '关闭', value: 'full' }, { label: '标准', value: 'lite' }, { label: '深度', value: 'min' }
@@ -851,15 +978,22 @@ var AR = window.AR || (window.AR = {});
     var pal = AR.Util.PALETTE;
     for (var i = 0; i < pal.length; i++) {
       (function (p) {
-        var s = el('<button type="button" class="swatch' + (ap.accent === p.hex ? ' active' : '')
-          + '" title="' + esc(p.name) + '" style="background:' + p.hex + '"></button>');
+        var isCur = (ap.accent === p.hex);
+        var s = el('<button type="button" class="swatch' + (isCur ? ' active' : '')
+          + '" title="' + esc(p.name) + '" aria-label="主题色：' + esc(p.name)
+          + '" aria-pressed="' + (isCur ? 'true' : 'false') + '" style="background:' + p.hex + '"></button>');
         s.addEventListener('click', function () {
           ap.accent = p.hex;
           AR.Store.save(true);
           AR.UI.applyTheme();
+          syncWidgetAppearance();
           AR.Bridge.haptic('light', s);
           var all = sw.querySelectorAll('.swatch');
-          for (var k = 0; k < all.length; k++) { all[k].classList.toggle('active', all[k] === s); }
+          for (var k = 0; k < all.length; k++) {
+            var on = (all[k] === s);
+            all[k].classList.toggle('active', on);
+            all[k].setAttribute('aria-pressed', on ? 'true' : 'false');
+          }
         });
         sw.appendChild(s);
       })(pal[i]);
@@ -895,6 +1029,7 @@ var AR = window.AR || (window.AR = {});
       ct.enabled = v;
       AR.Store.save(true);
       if (AR.UI.syncCustomTabNav) { AR.UI.syncCustomTabNav(); }
+      syncWidgetAppearance();
       if (!v && AR.UI.currentView && AR.UI.currentView() === 'custom') { AR.UI.show('import'); }
       AR.UI.toast(v ? '已开启：导入课表后「导入」会换成「我的」' : '已关闭：「导入」恢复');
     })));
@@ -928,8 +1063,7 @@ var AR = window.AR || (window.AR = {});
       }));
     } else {
       syncBtns.appendChild(qBtn('开启云同步', function () {
-        settingsCat = 'syncdata';
-        renderSettings();
+        openCloudSyncConfig();
       }));
     }
     row.appendChild(qItem('云同步', syncBtns));
@@ -944,7 +1078,8 @@ var AR = window.AR || (window.AR = {});
     row.appendChild(el('<div class="q-item"><span class="q-label muted">' + esc(syncWhen) + '</span></div>'));
     var size = 0;
     try { size = (JSON.stringify(S).length / 1024).toFixed(1); } catch (e) { }
-    row.appendChild(el('<div class="q-item"><span class="q-label muted">数据约 ' + size + ' KB · 只存本机</span></div>'));
+    row.appendChild(el('<div class="q-item"><span class="q-label muted">数据约 ' + size + ' KB · '
+      + (syncReady ? '本机 + 端到端加密云同步' : '只存本机') + '</span></div>'));
     return row;
   }
 
@@ -1044,11 +1179,14 @@ var AR = window.AR || (window.AR = {});
     }).catch(function () {
       clearTimeout(timer);
       if (manual) {
-        AR.UI.confirmDanger({
+        AR.UI.openModal({
           title: '检查更新失败',
-          text: '网络不通（或访问不到 GitHub）。可以先到发布页看看有没有新版。',
-          okLabel: '打开下载页',
-          onOk: function () { AR.Bridge.openUrl(REPO_URL + '/releases/latest'); }
+          sub: '网络不通或暂无法访问 GitHub',
+          body: '<p class="muted">网络不通（或访问不到 GitHub）。可以先到发布页看看有没有新版。</p>',
+          actions: [
+            { label: '取消', onClick: function (c) { c(); } },
+            { label: '打开下载页', kind: 'primary', onClick: function (c) { c(); AR.Bridge.openUrl(REPO_URL + '/releases/latest'); } }
+          ]
         });
       }
     });
@@ -1102,21 +1240,81 @@ var AR = window.AR || (window.AR = {});
     if (!q) { return; }
     var cats = settingsCats();
     var hits = [];
-    for (var i = 0; i < cats.length; i++) {
+    var seen = {};
+    var MAX_HITS = 28;
+    function pushHit(h) {
+      if (hits.length >= MAX_HITS) { return; }
+      var k = h.cat.key + '|' + (h.whSub || '') + '|' + h.item;
+      if (seen[k]) { return; }
+      seen[k] = 1;
+      hits.push(h);
+    }
+    for (var i = 0; i < cats.length && hits.length < MAX_HITS; i++) {
       var cat = cats[i];
       if ((cat.label + ' ' + cat.desc).toLowerCase().indexOf(q) >= 0) {
-        hits.push({ cat: cat, item: cat.label + '（整类）', mode: 'cat' });
+        pushHit({ cat: cat, item: cat.label + '（整类）', mode: 'cat' });
       }
-      for (var p = 0; p < cat.panels.length && hits.length < 24; p++) {
+      if (cat.key === 'whisper') {
+        for (var wi = 0; wi < WHISPER_SEARCH_META.length && hits.length < MAX_HITS; wi++) {
+          var wm = WHISPER_SEARCH_META[wi];
+          var subHitCount = 0;
+          for (var wj = 0; wj < wm.items.length && hits.length < MAX_HITS; wj++) {
+            var wit = wm.items[wj];
+            if ((wit.label + ' ' + wit.keys).toLowerCase().indexOf(q) >= 0) {
+              pushHit({
+                cat: cat, whSub: wm.sub, subLabel: wm.title,
+                item: wit.label, matchText: wit.match, mode: 'item'
+              });
+              subHitCount++;
+            }
+          }
+          var whNode = null;
+          try { whNode = panelWhisper(wm.sub); } catch (ew) { whNode = null; }
+          if (whNode && whNode.querySelectorAll && subHitCount < 3) {
+            var whRows = whNode.querySelectorAll('.setting-row, .field, .field-label, .btn');
+            for (var wr = 0; wr < whRows.length && hits.length < MAX_HITS; wr++) {
+              var wtxt = (whRows[wr].textContent || '').replace(/\s+/g, ' ').trim();
+              if (!wtxt || wtxt === '验证解锁 Whisper' || wtxt.toLowerCase().indexOf(q) < 0) { continue; }
+              pushHit({
+                cat: cat, whSub: wm.sub, subLabel: wm.title,
+                item: wtxt.slice(0, 24), matchText: wtxt.slice(0, 16), mode: 'item'
+              });
+            }
+          }
+          if (!subHitCount && (wm.title + ' ' + wm.keywords).toLowerCase().indexOf(q) >= 0) {
+            pushHit({
+              cat: cat, whSub: wm.sub, subLabel: wm.title,
+              item: wm.title + '（子页）', mode: 'sub'
+            });
+          }
+        }
+        continue;
+      }
+      for (var p = 0; p < cat.panels.length && hits.length < MAX_HITS; p++) {
         var node = null;
         try { node = cat.panels[p](); } catch (e) { node = null; }
         if (!node || !node.querySelectorAll) { continue; }
-        var rows = node.querySelectorAll('.setting-row, .field, .slider-row, .widget-card, .lt-set-row, .row.gap');
-        for (var r = 0; r < rows.length; r++) {
+        var secKey = node.getAttribute ? (node.getAttribute('data-key') || '') : '';
+        var pTitle = node.querySelector('.panel-title');
+        var pTitleTxt = pTitle ? (pTitle.textContent || '').trim() : '';
+        if (pTitleTxt && pTitleTxt.toLowerCase().indexOf(q) >= 0) {
+          pushHit({
+            cat: cat, item: pTitleTxt,
+            anchorId: secKey ? ('#set-' + secKey) : '',
+            matchText: pTitleTxt, mode: 'item'
+          });
+        }
+        if (secKey === 'trash' && '回收站 软删除 恢复 自动清理 清空回收站'.indexOf(q) >= 0) {
+          pushHit({
+            cat: cat, item: '回收站（软删除与恢复）',
+            anchorId: '#set-trash', matchText: '回收站', mode: 'item'
+          });
+        }
+        var rows = node.querySelectorAll('.setting-row, .field, .field-label, .slider-row, .widget-card, .lt-set-row, .row.gap');
+        for (var r = 0; r < rows.length && hits.length < MAX_HITS; r++) {
           var txt = (rows[r].textContent || '').replace(/\s+/g, ' ').trim();
           if (!txt || txt.toLowerCase().indexOf(q) < 0) { continue; }
-          hits.push({ cat: cat, item: txt.slice(0, 22), mode: 'item' });
-          if (hits.length >= 24) { break; }
+          pushHit({ cat: cat, item: txt.slice(0, 24), matchText: txt.slice(0, 16), mode: 'item' });
         }
       }
     }
@@ -1126,14 +1324,16 @@ var AR = window.AR || (window.AR = {});
     }
     for (var h = 0; h < hits.length; h++) {
       (function (hit) {
+        var catText = hit.cat.label + (hit.subLabel ? (' / ' + hit.subLabel) : '');
         var b = el('<button class="set-hit" type="button">'
-          + '<span class="hit-cat">' + esc(hit.cat.icon + ' ' + hit.cat.label) + '</span>'
+          + '<span class="hit-cat">' + esc(catText) + '</span>'
           + '<span class="hit-item">' + esc(hit.item) + '</span>'
           + '<span class="hit-go">›</span></button>');
         b.addEventListener('click', function () {
-          pendingHighlight = hit.mode === 'item' ? hit.item : '';
+          pendingHighlight = hit.anchorId ? hit.anchorId : (hit.mode === 'item' ? (hit.matchText || hit.item) : '');
           settingsSearchQ = '';
           settingsCat = hit.cat.key;
+          whisperSettingsSub = (hit.cat.key === 'whisper' && hit.whSub) ? hit.whSub : null;
           AR.Bridge.haptic('light', b);
           /**
            * 先把旧页面的滚动位置清零，再渲染 —— 顺序不能反。
@@ -1152,6 +1352,52 @@ var AR = window.AR || (window.AR = {});
   }
 
   /* ── 首页 / 二级页 ─────────────────────────────────────── */
+
+  function bindSettingsHeadBack() {
+    var btn = $('settingsBackBtn');
+    if (!btn || settingsBackBound) { return; }
+    settingsBackBound = true;
+    btn.addEventListener('click', function () {
+      AR.Bridge.haptic('light', btn);
+      settingsBackStep();
+    });
+  }
+
+  function syncSettingsHeader() {
+    bindSettingsHeadBack();
+    var head = $('settingsHead');
+    var backBtn = $('settingsBackBtn');
+    var titleEl = $('settingsTitle');
+    var subEl = $('settingsSub');
+    if (!head && !backBtn && !titleEl && !subEl) { return; }
+    var cat = null;
+    if (settingsCat) {
+      var cats = settingsCats();
+      for (var i = 0; i < cats.length; i++) {
+        if (cats[i].key === settingsCat) { cat = cats[i]; break; }
+      }
+      if (!cat) { settingsCat = null; whisperSettingsSub = null; }
+    }
+    if (!cat) {
+      if (backBtn) { backBtn.hidden = true; }
+      if (head) { head.classList.remove('is-sub'); }
+      if (titleEl) { titleEl.textContent = '设置'; }
+      if (subEl) { subEl.textContent = SETTINGS_ROOT_SUB; }
+      return;
+    }
+    if (cat.key === 'whisper' && whisperSettingsSub && WHISPER_SUB_TITLES[whisperSettingsSub]) {
+      var subTitle = WHISPER_SUB_TITLES[whisperSettingsSub];
+      if (backBtn) { backBtn.hidden = false; }
+      if (head) { head.classList.add('is-sub'); }
+      if (titleEl) { titleEl.textContent = subTitle; }
+      if (subEl) { subEl.textContent = '设置 / Whisper / ' + subTitle; }
+      return;
+    }
+    if (backBtn) { backBtn.hidden = false; }
+    if (head) { head.classList.add('is-sub'); }
+    if (titleEl) { titleEl.textContent = cat.label; }
+    if (subEl) { subEl.textContent = '设置 / ' + cat.label; }
+  }
 
   /** 首页 ⇄ 二级页：走统一的整块入场（viewIn / listIn），和切页同一套动画 */
   function playSettingsEnter() {
@@ -1222,7 +1468,7 @@ var AR = window.AR || (window.AR = {});
       (function (cat) {
         var card = el('<div class="set-cat" id="set-' + cat.key + '" data-key="' + cat.key + '"></div>');
         var head = el('<button class="set-cat-head" type="button">'
-          + '<span class="set-cat-ico">' + cat.icon + '</span>'
+          + setIconBadge(cat.icon, 'set-cat-ico')
           + '<span class="set-cat-main"><b>' + esc(cat.label) + '</b><i>' + esc(cat.desc) + '</i></span>'
           + '<span class="set-cat-go">进入 ›</span></button>');
         head.addEventListener('click', function () {
@@ -1244,19 +1490,11 @@ var AR = window.AR || (window.AR = {});
     var cats = settingsCats();
     var cat = null;
     for (var i = 0; i < cats.length; i++) { if (cats[i].key === settingsCat) { cat = cats[i]; } }
-    if (!cat) { settingsCat = null; renderSettingsHome(grid); return; }
-    var bar = el('<div class="set-back">'
-      + '<button class="chip-btn" type="button" id="setBackBtn">← 设置</button>'
-      + '<span class="set-crumb">' + cat.icon + ' ' + esc(cat.label) + '</span></div>');
-    bar.querySelector('#setBackBtn').addEventListener('click', function () {
-      AR.Bridge.haptic('light', bar);
-      settingsGoHome();
-    });
-    grid.appendChild(bar);
+    if (!cat) { settingsCat = null; whisperSettingsSub = null; syncSettingsHeader(); renderSettingsHome(grid); return; }
     /**
      * v0.4.1：「数据与同步」不再用顶部滑块切页内标签 —— 各面板从上到下平铺。
      * v0.4.6：这里以前是**硬编码**四个面板，导致新加的「云同步」怎么注册都不显示；
-     * 现在改成显式清单，加面板只改这一行（比 cat.panels 多一个「回收站」）。
+     * 现在改成显式清单，加面板只改这一行（与 cat.panels 保持同步，含「回收站」）。
      */
     if (cat.key === 'syncdata') {
       var host0 = el('<div class="set-detail" id="set-' + cat.key + '"></div>');
@@ -1278,14 +1516,23 @@ var AR = window.AR || (window.AR = {});
     }
     // 搜索点进来的高亮
     if (pendingHighlight) {
-      var lab = pendingHighlight.slice(0, 16);
-      var cand = grid.querySelectorAll('.setting-row, .field, .slider-row');
-      for (var c = 0; c < cand.length; c++) {
-        if ((cand[c].textContent || '').indexOf(lab) >= 0) {
-          cand[c].classList.add('set-hit-flash');
-          try { cand[c].scrollIntoView({ block: 'center' }); } catch (e) { }
-          break;
+      var hitTarget = null;
+      if (pendingHighlight.charAt(0) === '#') {
+        try { hitTarget = grid.querySelector(pendingHighlight); } catch (eh) { hitTarget = null; }
+      }
+      if (!hitTarget) {
+        var lab = pendingHighlight.slice(0, 16);
+        var cand = grid.querySelectorAll('.setting-row, .field, .field-label, .slider-row, .btn, .set-section');
+        for (var c = 0; c < cand.length; c++) {
+          if ((cand[c].textContent || '').indexOf(lab) >= 0) {
+            hitTarget = cand[c];
+            break;
+          }
         }
+      }
+      if (hitTarget) {
+        hitTarget.classList.add('set-hit-flash');
+        try { hitTarget.scrollIntoView({ block: 'center' }); } catch (e) { }
       }
       pendingHighlight = '';
     }
@@ -1297,6 +1544,7 @@ var AR = window.AR || (window.AR = {});
     if (!grid) { return; }
     // 重渲染前把还挂着的搜索防抖收掉，别让它去画已经脱离文档的命中清单
     if (searchTimer) { clearTimeout(searchTimer); searchTimer = null; }
+    syncSettingsHeader();
     var body = $('settingsBody');
     /**
      * 搜索点进来时 pendingHighlight 非空：renderSettingsDetail 会把命中项
@@ -1397,7 +1645,8 @@ var AR = window.AR || (window.AR = {});
   }
 
   /* Whisper：入口在长按底栏「导入 / 我的」；设置用应用原生组件，按分组分层展示 */
-  function panelWhisper() {
+  function panelWhisper(forceSub) {
+    var activeSub = (forceSub !== undefined) ? forceSub : whisperSettingsSub;
     if (!bioSubBound && AR.Bridge && AR.Bridge.onBiometricReady) {
       bioSubBound = true;
       AR.Bridge.onBiometricReady(function () {
@@ -1477,12 +1726,13 @@ var AR = window.AR || (window.AR = {});
     var bioName = whBioName();
     var cardCfg = ensureCardCfg();
     var whSyncCfg = (AR.Sync && AR.Sync.config) ? AR.Sync.config() : null;
+    var whCloudReady = !!(AR.Sync && AR.Sync.isConfigured && AR.Sync.isConfigured());
 
-    if (!whisperSettingsSub) {
+    if (!activeSub) {
       var modeLabel = ({ app: '跟随应用', paper: '纸', night: '夜' })[WS.theme.mode || 'app'] || '跟随应用';
       var dotColors = [WS.theme.base.dark, WS.theme.base.light, WS.theme.accent.a1, WS.theme.accent.a2, WS.theme.accent.a3];
       var dotHtml = dotColors.map(function (c) {
-        return '<span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:' + esc(c) + ';border:1px solid rgba(0,0,0,.15);margin-right:3px;vertical-align:middle"></span>';
+        return '<span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:' + esc(c) + ';border:1px solid var(--glass-stroke);margin-right:3px;vertical-align:middle"></span>';
       }).join('');
       var shelfLbl = ({ hero: '书架', grid2: '双列', min: '极简' })[WS.opts.shelf || 'hero'] || '书架';
       var layoutLbl = WS.opts.layout === 'C' ? '卡片流' : '纸感';
@@ -1495,17 +1745,17 @@ var AR = window.AR || (window.AR = {});
       var secDesc = (WS.lock && WS.lock.enabled ? '锁屏已开启' : '锁屏已关闭')
         + ' · ' + (WS.lock && WS.lock.hash ? '已设 PIN' : '未设 PIN')
         + ' · ' + (canBio ? (bioName + (WS.lock && WS.lock.bio ? '开' : '关')) : '无硬件生物识别');
-      var syncDesc = whSyncCfg
+      var syncDesc = whCloudReady && whSyncCfg
         ? ((whSyncCfg.syncWhisperEnabled !== false ? '日记云同步开' : '日记云同步关')
           + ' · ' + (whSyncCfg.syncWhisperMedia !== false ? '图片同步开' : '图片同步关'))
-        : '本地加密存储 · 导入 / 导出 / 回收站';
+        : '未配置云同步 · 导入 / 导出 / 回收站';
 
       var subCards = [
-        { key: 'appearance', icon: '🎨', label: '外观与配色', desc: '模式：' + modeLabel + ' · 自定义 7 项色彩与背景', extra: dotHtml },
-        { key: 'reading', icon: '📖', label: '阅读与写作', desc: shelfLbl + ' · ' + layoutLbl + ' · ' + fontLbl + ' · ' + mdLbl },
-        { key: 'card', icon: '🖼️', label: '生成图片默认项', desc: '默认比例 ' + ratioLbl + ' · 已开启 ' + cardOnCnt + '/' + cardFlags.length + ' 项元素' },
-        { key: 'security', icon: '🔐', label: '锁屏与安全', desc: secDesc },
-        { key: 'sync', icon: '☁️', label: '同步与数据', desc: syncDesc }
+        { key: 'appearance', icon: 'prefs', label: '外观与配色', desc: '模式：' + modeLabel + ' · 自定义 7 项色彩与背景', extra: dotHtml },
+        { key: 'reading', icon: 'reading', label: '阅读与写作', desc: shelfLbl + ' · ' + layoutLbl + ' · ' + fontLbl + ' · ' + mdLbl },
+        { key: 'card', icon: 'card', label: '生成图片默认项', desc: '默认比例 ' + ratioLbl + ' · 已开启 ' + cardOnCnt + '/' + cardFlags.length + ' 项元素' },
+        { key: 'security', icon: 'security', label: '锁屏与安全', desc: secDesc },
+        { key: 'sync', icon: 'syncdata', label: '同步与数据', desc: syncDesc }
       ];
 
       var gridWrap = el('<div style="display:flex;flex-direction:column;gap:10px;margin-top:2px"></div>');
@@ -1513,7 +1763,7 @@ var AR = window.AR || (window.AR = {});
         (function (sc) {
           var card = el('<div class="set-cat" data-wh-sub="' + esc(sc.key) + '"></div>');
           var head = el('<button class="set-cat-head" type="button">'
-            + '<span class="set-cat-ico">' + sc.icon + '</span>'
+            + setIconBadge(sc.icon, 'set-cat-ico')
             + '<span class="set-cat-main"><b>' + esc(sc.label) + '</b><i>' + esc(sc.desc) + '</i>'
             + (sc.extra ? '<span style="display:block;margin-top:4px">' + sc.extra + '</span>' : '')
             + '</span>'
@@ -1535,23 +1785,7 @@ var AR = window.AR || (window.AR = {});
       return panel('Whisper', box, 'whisper');
     }
 
-    var subTitles = {
-      appearance: '外观与配色',
-      reading: '阅读与写作',
-      card: '生成图片默认项',
-      security: '锁屏与安全',
-      sync: '同步与数据'
-    };
-    var backRow = el('<div style="display:flex;align-items:center;gap:8px;margin-bottom:12px">'
-      + '<button class="chip-btn" type="button" id="whSubBack">‹ Whisper 设置</button>'
-      + '<span style="font-size:13px;font-weight:700;color:var(--text-primary)">' + esc(subTitles[whisperSettingsSub] || '') + '</span></div>');
-    backRow.querySelector('#whSubBack').addEventListener('click', function () {
-      AR.Bridge.haptic('light', backRow);
-      settingsBackStep();
-    });
-    box.appendChild(backRow);
-
-    if (whisperSettingsSub === 'appearance') {
+    if (activeSub === 'appearance') {
       box.appendChild(el('<div class="field-label">模式</div>'));
       box.appendChild(segmented([
         { label: '跟随应用', value: 'app' }, { label: '纸', value: 'paper' }, { label: '夜', value: 'night' }
@@ -1565,7 +1799,7 @@ var AR = window.AR || (window.AR = {});
         (function (tk) {
           var cur = WS.theme[tk[1]][tk[2]];
           var row = el('<div class="setting-row"><div class="setting-text"><div class="t">' + esc(tk[0]) + '</div><div class="d">' + String(cur).toUpperCase() + '</div></div></div>');
-          var dot = el('<span style="display:inline-block;width:18px;height:18px;border-radius:50%;background:' + cur + ';border:1px solid rgba(0,0,0,.15)"></span>');
+          var dot = el('<span style="display:inline-block;width:18px;height:18px;border-radius:50%;background:' + cur + ';border:1px solid var(--glass-stroke)"></span>');
           var btn = el('<button class="chip-btn" type="button">选色</button>');
           btn.addEventListener('click', function () {
             AR.Bridge.haptic('light', btn);
@@ -1587,7 +1821,7 @@ var AR = window.AR || (window.AR = {});
       return panel('Whisper · 外观与配色', box, 'whisper');
     }
 
-    if (whisperSettingsSub === 'reading') {
+    if (activeSub === 'reading') {
       box.appendChild(el('<div class="field-label">列表与阅读</div>'));
       addSeg('列表样式', [{ label: '书架', value: 'hero' }, { label: '双列', value: 'grid2' }, { label: '极简', value: 'min' }], WS.opts.shelf, function (v) { WS.opts.shelf = v; commit(); });
       addSeg('排版', [{ label: '纸感', value: 'A' }, { label: '卡片流', value: 'C' }], WS.opts.layout, function (v) { WS.opts.layout = v; commit(); });
@@ -1609,7 +1843,7 @@ var AR = window.AR || (window.AR = {});
       return panel('Whisper · 阅读与写作', box, 'whisper');
     }
 
-    if (whisperSettingsSub === 'card') {
+    if (activeSub === 'card') {
       box.appendChild(el('<div class="field-label">生成图片默认项</div>'));
       addSeg('默认卡片比例', [{ label: '自适应', value: 'auto' }, { label: '3:4', value: '3:4' }, { label: '1:1', value: '1:1' }], cardCfg.ratio, function (v) {
         ensureCardCfg().ratio = v;
@@ -1636,7 +1870,7 @@ var AR = window.AR || (window.AR = {});
       return panel('Whisper · 生成图片默认项', box, 'whisper');
     }
 
-    if (whisperSettingsSub === 'security') {
+    if (activeSub === 'security') {
       box.appendChild(el('<div class="field-label">安全</div>'));
       addToggle('锁屏', '进入 Whisper 需要 PIN' + (canBio ? (' 或 ' + bioName) : ''), function () { return !!(WS.lock && WS.lock.enabled); }, function (v, inp) {
         if (v && !WS.lock.hash && !(canBio && WS.lock.bio)) {
@@ -1675,6 +1909,16 @@ var AR = window.AR || (window.AR = {});
     }
 
     box.appendChild(el('<div class="field-label">数据与同步</div>'));
+    if (!whCloudReady) {
+      var cfgTip = el('<div class="list-item" style="margin:4px 0 8px;align-items:center;justify-content:space-between;gap:10px">'
+        + '<span class="msg muted" style="font-size:12.5px">尚未配置端到端加密云同步</span>'
+        + '<button class="chip-btn" type="button" id="whGoCloudCfg">去配置 ›</button></div>');
+      cfgTip.querySelector('#whGoCloudCfg').addEventListener('click', function () {
+        AR.Bridge.haptic('light', cfgTip);
+        openCloudSyncConfig();
+      });
+      box.appendChild(cfgTip);
+    }
     if (whSyncCfg && AR.Sync && AR.Sync.setConfig) {
       addToggle('日记云同步', '仅日记改动时同步日记（与课表/配置独立）', function () { return whSyncCfg.syncWhisperEnabled !== false; }, function (v) {
         AR.Sync.setConfig({ syncWhisperEnabled: v });
@@ -1700,7 +1944,15 @@ var AR = window.AR || (window.AR = {});
     bSync.addEventListener('click', function () {
       AR.Bridge.haptic('light', bSync);
       if (!AR.Sync || !AR.Sync.isConfigured || !AR.Sync.isConfigured()) {
-        AR.UI.toast('请先在「数据与同步」里配置云同步');
+        AR.UI.openModal({
+          title: '尚未配置云同步',
+          sub: 'Whisper 与课表共用同一套端到端加密云同步配置',
+          body: '<p class="muted">先填好服务地址、同步令牌与加密口令，就可以一键同步 Whisper 日记与配图。</p>',
+          actions: [
+            { label: '稍后', onClick: function (c) { c(); } },
+            { label: '去配置云同步', kind: 'primary', onClick: function (c) { c(); openCloudSyncConfig(); } }
+          ]
+        });
         return;
       }
       if (!W.syncNow) { return; }
@@ -1832,19 +2084,25 @@ var AR = window.AR || (window.AR = {});
       var sysDark = !!(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
       if (AR.UI.themeSwitch) { AR.UI.themeSwitch(v === 'dark' || (v === 'system' && sysDark), 'click'); }
       else { AR.UI.applyTheme(); }
+      syncWidgetAppearance();
     }));
     box.appendChild(el('<div class="field-label" style="margin-top:14px">主题色</div>'));
     var sw = el('<div class="swatches"></div>');
     for (var i = 0; i < U.PALETTE.length; i++) {
       (function (p) {
-        var node = el('<div class="swatch' + (ap.accent === p.hex ? ' active' : '')
-          + '" title="' + p.name + '" style="background:' + p.hex + '"></div>');
+        var isCur = (ap.accent === p.hex);
+        var node = el('<button type="button" class="swatch' + (isCur ? ' active' : '')
+          + '" title="' + esc(p.name) + '" aria-label="主题色：' + esc(p.name)
+          + '" aria-pressed="' + (isCur ? 'true' : 'false') + '" style="background:' + p.hex + '"></button>');
         node.addEventListener('click', function () {
-          ap.accent = p.hex; AR.Store.save(true); AR.UI.applyTheme();
+          ap.accent = p.hex; AR.Store.save(true); AR.UI.applyTheme(); syncWidgetAppearance();
           AR.Bridge.haptic('light', node);
           // 只挪选中态，不重建整页（重建会闪一下，也会打断正在播的主题过渡）
-          for (var k2 = 0; k2 < sw.children.length; k2++) { sw.children[k2].classList.remove('active'); }
-          node.classList.add('active');
+          for (var k2 = 0; k2 < sw.children.length; k2++) {
+            var on = (sw.children[k2] === node);
+            sw.children[k2].classList.toggle('active', on);
+            sw.children[k2].setAttribute('aria-pressed', on ? 'true' : 'false');
+          }
         });
         sw.appendChild(node);
       })(U.PALETTE[i]);
@@ -1855,13 +2113,30 @@ var AR = window.AR || (window.AR = {});
       + '<span class="co-dot" style="background:' + (ap.accent || '#5B8DEF') + '"></span>打开色盘</button>');
     acCp.addEventListener('click', function () {
       AR.UI.openColorPicker(ap.accent || '#5B8DEF', function (hex) {
-        ap.accent = hex; AR.Store.save(true); AR.UI.applyTheme();
+        ap.accent = hex; AR.Store.save(true); AR.UI.applyTheme(); syncWidgetAppearance();
         var d = acCp.querySelector('.co-dot'); if (d) { d.style.background = hex; }
-        for (var k3 = 0; k3 < sw.children.length; k3++) { sw.children[k3].classList.remove('active'); }
+        for (var k3 = 0; k3 < sw.children.length; k3++) {
+          sw.children[k3].classList.remove('active');
+          sw.children[k3].setAttribute('aria-pressed', 'false');
+        }
         AR.UI.toast('主题色已设为 ' + hex);
       });
     });
     box.appendChild(acCp);
+    box.appendChild(el('<div class="field-label" style="margin-top:14px">字号</div>'));
+    box.appendChild(segmented([
+      { label: '标准', value: 'normal' },
+      { label: '偏大', value: 'large' },
+      { label: '大', value: 'xl' }
+    ], (ap.fontScale === 'large' || ap.fontScale === 'xl') ? ap.fontScale : 'normal', function (v) {
+      ap.fontScale = v;
+      AR.Store.save(true);
+      if (AR.UI.applyFontScale) { AR.UI.applyFontScale(); }
+      AR.Bridge.haptic('medium', $('settingsGrid'));
+      AR.UI.toast(v === 'xl' ? '字号：大' : (v === 'large' ? '字号：偏大' : '字号：标准'));
+    }));
+    box.appendChild(el('<p class="muted" style="margin:6px 0 0;font-size:12px">'
+      + '放大应用内主要正文与列表字号；Android 端同时兼容系统字体缩放。</p>'));
     box.appendChild(el('<div class="field-label" style="margin-top:14px">质感模糊效果</div>'));
     box.appendChild(segmented([
       { label: '关闭', value: 'off' }, { label: '低', value: 'low' },
@@ -2732,8 +3007,10 @@ var AR = window.AR || (window.AR = {});
           var sw = el('<div class="swatches"></div>');
           for (var pi = 0; pi < U.PALETTE.length; pi++) {
             (function (p) {
-              var node = el('<div class="swatch' + (na.colors[row.key] === p.hex ? ' active' : '')
-                + '" title="' + p.name + '" style="background:' + p.hex + '"></div>');
+              var isCur = (na.colors[row.key] === p.hex);
+              var node = el('<button type="button" class="swatch' + (isCur ? ' active' : '')
+                + '" title="' + esc(p.name) + '" aria-label="' + esc(row.label + '：' + p.name)
+                + '" aria-pressed="' + (isCur ? 'true' : 'false') + '" style="background:' + p.hex + '"></button>');
               node.addEventListener('click', function () {
                 na.colors[row.key] = p.hex;
                 AR.Store.save(true);
@@ -3620,11 +3897,11 @@ function renderLongTaskList(host) {
       }
       if (list.length > 6) { lines.push('…共 ' + list.length + ' 条'); }
       try {
-        AR.UI.confirmDanger({
+        AR.UI.openModal({
           title: '下一条通知：' + when,
-          text: lines.join('\n'),
-          okLabel: '知道了',
-          onOk: function () { }
+          sub: '按当前提醒设置实时预览',
+          body: '<pre class="muted" style="white-space:pre-wrap;font:inherit;margin:0">' + esc(lines.join('\n')) + '</pre>',
+          actions: [{ label: '知道了', kind: 'primary', onClick: function (c) { c(); } }]
         });
       } catch (e) { AR.UI.toast(list[0].title); }
     });
@@ -4066,7 +4343,7 @@ function renderLongTaskList(host) {
           });
           return;
         }
-        if (code === 'UNAUTHORIZED') { AR.UI.toast('令牌不对或已失效，请回去检查'); }
+        if (code === 'UNAUTHORIZED') { AR.UI.toast('令牌不对或已失效，请点下方「修改连接配置」更新'); }
         else if (code === 'TOO_LARGE') { AR.UI.toast('数据太大，服务器拒收'); }
         else if (code === 'NETWORK') { AR.UI.toast('网络不通，稍后再试（本地数据不受影响）'); }
         else { AR.UI.toast((e && e.message) ? e.message : '同步失败'); }
@@ -4198,8 +4475,20 @@ function renderLongTaskList(host) {
       box.appendChild(el('<div class="field"><label class="field-label">同步令牌</label>'
         + '<input class="input" id="syToken" spellcheck="false" autocomplete="off" value="'
         + esc(cfg.token || '') + '" placeholder="部署时生成的那串 64 位"></div>'));
-      box.appendChild(el('<div class="field"><label class="field-label">加密口令</label>'
-        + '<input class="input" id="syPass" type="password" autocomplete="off" placeholder="自己定，不限长度"></div>'));
+      var passField = el('<div class="field"><label class="field-label">加密口令</label>'
+        + '<div style="display:flex;gap:8px;align-items:center">'
+        + '<input class="input" id="syPass" type="password" autocomplete="off" style="flex:1;min-width:0" placeholder="自己定，不限长度">'
+        + '<button class="chip-btn" type="button" id="syPassToggle" aria-label="显示或隐藏加密口令">显示</button>'
+        + '</div></div>');
+      passField.querySelector('#syPassToggle').addEventListener('click', function (ev) {
+        var inp = passField.querySelector('#syPass');
+        var btn = ev.currentTarget;
+        if (!inp) { return; }
+        var show = (inp.type === 'password');
+        inp.type = show ? 'text' : 'password';
+        btn.textContent = show ? '隐藏' : '显示';
+      });
+      box.appendChild(passField);
       box.appendChild(rowSwitch('记住口令', '关掉后每次同步都要重新输入（更安全，但更麻烦）',
         cfg.rememberPass !== false, function (v) { AR.Sync.setConfig({ rememberPass: v }); }));
 
@@ -4342,11 +4631,70 @@ function renderLongTaskList(host) {
       });
     });
 
-    /* 断开 */
-    var offRow = el('<div class="row gap"></div>');
+    /* 修改连接配置 / 断开 */
+    var editHost = el('<div></div>');
+    box.appendChild(editHost);
+    var offRow = el('<div class="row gap wrap"></div>');
+    var bEditCfg = el('<button class="btn" type="button">修改连接配置</button>');
     var bOff = el('<button class="btn" type="button">断开云同步</button>');
+    offRow.appendChild(bEditCfg);
     offRow.appendChild(bOff);
     box.appendChild(offRow);
+    bEditCfg.addEventListener('click', function () {
+      AR.Bridge.haptic('light', bEditCfg);
+      if (editHost.childNodes.length) {
+        editHost.innerHTML = '';
+        bEditCfg.textContent = '修改连接配置';
+        return;
+      }
+      bEditCfg.textContent = '收起配置编辑';
+      var curCfg = (AR.Sync && AR.Sync.config) ? AR.Sync.config() : cfg;
+      var form = el('<div style="margin:10px 0 12px;padding:12px;border-radius:12px;border:1px solid var(--glass-stroke);background:var(--bg-subtle)">'
+        + '<div class="field"><label class="field-label">服务地址</label>'
+        + '<input class="input" id="syEditUrl" spellcheck="false" autocomplete="off" value="' + esc(curCfg.baseUrl || '') + '" placeholder="https://…pages.dev"></div>'
+        + '<div class="field"><label class="field-label">同步令牌</label>'
+        + '<input class="input" id="syEditToken" spellcheck="false" autocomplete="off" value="' + esc(curCfg.token || '') + '" placeholder="部署时生成的那串 64 位"></div>'
+        + '<div class="field"><label class="field-label">加密口令（留空保持不变）</label>'
+        + '<div style="display:flex;gap:8px;align-items:center">'
+        + '<input class="input" id="syEditPass" type="password" autocomplete="off" style="flex:1;min-width:0" placeholder="不改口令请留空">'
+        + '<button class="chip-btn" type="button" id="syEditPassToggle" aria-label="显示或隐藏加密口令">显示</button>'
+        + '</div></div>'
+        + '<div class="row gap"><button class="btn primary" type="button" id="syEditSave">保存并验证</button>'
+        + '<button class="btn" type="button" id="syEditCancel">取消</button></div></div>');
+      form.querySelector('#syEditPassToggle').addEventListener('click', function (ev) {
+        var inp = form.querySelector('#syEditPass');
+        var btn = ev.currentTarget;
+        if (!inp) { return; }
+        var show = (inp.type === 'password');
+        inp.type = show ? 'text' : 'password';
+        btn.textContent = show ? '隐藏' : '显示';
+      });
+      form.querySelector('#syEditCancel').addEventListener('click', function () {
+        editHost.innerHTML = '';
+        bEditCfg.textContent = '修改连接配置';
+      });
+      var saveBtn = form.querySelector('#syEditSave');
+      saveBtn.addEventListener('click', function () {
+        var url = (form.querySelector('#syEditUrl').value || '').trim();
+        var tok = (form.querySelector('#syEditToken').value || '').trim();
+        var pass = form.querySelector('#syEditPass').value || '';
+        if (!url || !tok) { AR.UI.toast('服务地址和同步令牌不能为空'); return; }
+        saveBtn.disabled = true;
+        saveBtn.textContent = '验证中…';
+        AR.Sync.ping(url).then(function () {
+          var patch = { baseUrl: url, token: tok };
+          if (pass) { patch.passphrase = pass; }
+          AR.Sync.setConfig(patch);
+          AR.UI.toast('云同步连接配置已更新');
+          renderSettings();
+        }).catch(function (e) {
+          saveBtn.disabled = false;
+          saveBtn.textContent = '保存并验证';
+          AR.UI.toast((e && e.message) ? ('验证失败：' + e.message) : '服务地址无法连通，未修改原配置');
+        });
+      });
+      editHost.appendChild(form);
+    });
     bOff.addEventListener('click', function () {
       AR.UI.confirmDanger({
         title: '断开云同步？',
@@ -4504,8 +4852,10 @@ function renderLongTaskList(host) {
     var liveBlocks = (AR.Store.liveOnly ? AR.Store.liveOnly(S.blocks) : S.blocks).length;
     var liveOv = (AR.Store.liveOnly ? AR.Store.liveOnly(S.overrides) : S.overrides).length;
     var trashN = (AR.Store.trashList ? AR.Store.trashList() : []).length;
+    var cloudOn = !!(AR.Sync && AR.Sync.isConfigured && AR.Sync.isConfigured());
     box.appendChild(el('<p class="muted">课程 ' + liveCourses + ' 门 · 时段 ' + liveBlocks
-      + ' 条 · 变动 ' + liveOv + ' 条 · 数据量约 ' + size + ' KB（只存在本机）'
+      + ' 条 · 变动 ' + liveOv + ' 条 · 数据量约 ' + size + ' KB（'
+      + (cloudOn ? '本机 + 端到端加密云同步' : '只存在本机') + '）'
       + (trashN ? ' · 回收站里还有 ' + trashN + ' 项' : '') + '</p>'));
     var row = el('<div class="row gap">'
       + '<button class="btn" type="button" id="stDemo">载入演示课表</button>'
@@ -4593,6 +4943,8 @@ function renderLongTaskList(host) {
       AR.Bridge.haptic('warn', btn);
       AR.Store.reset(true);
       AR.UI.applyTheme(); AR.UI.applyGlass(); AR.UI.applyMotion();
+      if (AR.UI.applyFontScale) { AR.UI.applyFontScale(); }
+      syncWidgetAppearance();
       AR.UI.closeModal();
       renderSettings();
       refreshAll();
@@ -4704,22 +5056,42 @@ function renderLongTaskList(host) {
   /* ══════════════════════════ 首次引导 ══════════════════════════ */
 
   var obStep = 0;
-  var OB_STEPS = 7;
+  var OB_STEPS = 3;
+  var obPrevFocus = null;
 
   function startOnboarding(force) {
     ensure();
     if (!force && S.settings.onboardingCompletedAt) { return; }
     obStep = 0;
-    $('onboarding').hidden = false;
+    try { obPrevFocus = document.activeElement; } catch (e) { obPrevFocus = null; }
+    var host = $('onboarding');
+    var card = $('obCard');
+    if (card) {
+      card.setAttribute('role', 'dialog');
+      card.setAttribute('aria-modal', 'true');
+      card.setAttribute('aria-label', '首次使用引导');
+      card.setAttribute('tabindex', '-1');
+    }
+    if (host) { host.hidden = false; }
     renderOnboarding();
     // 和弹窗用同一套进场动画（同一个关键帧 / 曲线 / 时长）
-    if (AR.UI.popIn) { AR.UI.popIn($('obCard'), 'in'); }
+    if (AR.UI.popIn && card) { AR.UI.popIn(card, 'in'); }
+    if (card) {
+      setTimeout(function () {
+        var nextBtn = card.querySelector('#obNext');
+        try { (nextBtn || card).focus(); } catch (e) { }
+      }, 40);
+    }
   }
 
   function renderOnboarding() {
     var card = $('obCard');
     card.innerHTML = '';
     var html = obStepHtml(obStep);
+
+    var topBar = '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px">'
+      + '<span class="muted" style="font-size:12px;font-variant-numeric:tabular-nums">步骤 ' + (obStep + 1) + ' / ' + OB_STEPS + '</span>'
+      + '<button class="chip-btn" type="button" id="obSkip">跳过</button></div>';
 
     var dots = '<div class="ob-dots">';
     for (var i = 0; i < OB_STEPS; i++) { dots += '<i class="' + (i === obStep ? 'on' : '') + '"></i>'; }
@@ -4732,92 +5104,55 @@ function renderLongTaskList(host) {
       + '<button class="btn primary" type="button" id="obNext">' + (obStep === OB_STEPS - 1 ? '开始使用' : '下一步') + '</button>'
       + '</div></div>';
 
-    card.innerHTML = '<div class="ob-scroll">' + html + '</div>' + foot;
+    card.innerHTML = topBar + '<div class="ob-scroll">' + html + '</div>' + foot;
     bindOnboarding();
   }
 
-  /** 每一步的正文：说清楚"是什么、怎么用"，一句话一件事 */
+  /** 每一步的正文：3 步精简闭环（欢迎与恢复 → 学期与布局 → 导课表/演示） */
   function obStepHtml(step) {
     if (step === 0) {
       return '<h2 class="ob-step-title">欢迎使用 Allegro</h2>'
-        + '<p class="ob-step-sub">本地优先的课表与日程管理。数据只保存在你自己的设备上：'
-        + '没有账号、也没有云同步，换设备时导出一份配置文件带过去就行。</p>'
+        + '<p class="ob-step-sub">本地优先的课表、日程与任务管理。数据默认保存在你的设备上，'
+        + '也支持可选的端到端加密云同步（服务器仅存密文）或配置文件备份迁移。</p>'
         + '<div class="ob-features">'
-        + '<div class="ob-feature"><div class="icon">📅</div><div class="t">今日一屏</div><div class="d">本周概览、今日日程、任务、最近的课，点任意一块放大看详情</div></div>'
-        + '<div class="ob-feature"><div class="icon">🤖</div><div class="t">AI 帮你排课</div><div class="d">复制固定提示词交给 AI，把结果粘回来就成课表</div></div>'
-        + '<div class="ob-feature"><div class="icon">✅</div><div class="t">任务与打卡</div><div class="d">目标 + 计划，左右划一下就是一次；带进度与数据分析</div></div>'
-        + '<div class="ob-feature"><div class="icon">🧭</div><div class="t">一键导航</div><div class="d">自动去掉教室号、补上大学名，直接跳地图</div></div>'
+        + '<div class="ob-feature"><div class="icon">' + setIconBadge('course') + '</div><div class="t">今日与周表</div><div class="d">本周概览、今日日程、最近的课与完整周表，点任意卡片查看详情</div></div>'
+        + '<div class="ob-feature"><div class="icon">' + setIconBadge('spark') + '</div><div class="t">AI 快速排课</div><div class="d">复制固定提示词交给 AI 识别课表截图，粘回来一键生成</div></div>'
+        + '<div class="ob-feature"><div class="icon">' + setIconBadge('work') + '</div><div class="t">任务与打卡</div><div class="d">往左划或往右划即可记次打卡，支持日程总览与数据统计</div></div>'
+        + '<div class="ob-feature"><div class="icon">' + setIconBadge('syncdata') + '</div><div class="t">多端加密同步</div><div class="d">可选端到端加密云同步，或导入/导出配置文件无痛换设备</div></div>'
+        + '</div>'
+        + '<div class="mini-nav" style="margin-top:12px">'
+        + '<button class="btn" type="button" id="obCloudSync">已有云同步，立即连接</button>'
+        + '<button class="btn" type="button" id="obImportBackup">导入备份配置</button>'
         + '</div>';
     }
     if (step === 1) {
-      return '<h2 class="ob-step-title">四个入口</h2>'
-        + '<p class="ob-step-sub">手机上在底部、电脑上在左侧。第三个按钮会随设置变名字。</p>'
-        + '<div class="ob-features">'
-        + '<div class="ob-feature"><div class="icon">🕘</div><div class="t">今日</div><div class="d">点任意一块放大；再点位置 / 时间 / 老师 / 备注看详情</div></div>'
-        + '<div class="ob-feature"><div class="icon">🗓</div><div class="t">周表</div><div class="d">一整周课表，可切周次与月视图，自动检测时间冲突</div></div>'
-        + '<div class="ob-feature"><div class="icon">📥</div><div class="t">导入 / 我的</div><div class="d">导入课表文本与配置文件；开启「自定义模块页」后变成「我的」</div></div>'
-        + '<div class="ob-feature"><div class="icon">⚙️</div><div class="t">设置</div><div class="d">外观、布局、课程与课表、作业与日程、我的页面、数据同步</div></div>'
-        + '</div>'
-        + '<p class="muted" style="margin-top:12px">「我的」是一页可自由组合的模块墙：'
-        + '任务、作业、日程、学期进度、待办速记、周表、日历…在 设置 → 我的页面 里勾选与排序。</p>';
-    }
-    if (step === 2) {
-      return '<h2 class="ob-step-title">先填三项基本信息</h2>'
-        + '<p class="ob-step-sub">这三项决定「今天是第几周」和导航能不能用；之后随时可以在设置里修改。</p>'
+      return '<h2 class="ob-step-title">学期信息与首页布局</h2>'
+        + '<p class="ob-step-sub">填好开学周一与学校（决定第几周与一键导航），再选一个顺手的首页布局；之后随时可在设置里微调。</p>'
         + '<div class="field"><label class="field-label">大学名称</label>'
         + '<input class="input" id="obUni" value="' + esc(S.settings.integration.university) + '" placeholder="例如：XX大学"></div>'
         + '<div class="field"><label class="field-label">所在城市</label>'
         + '<input class="input" id="obCity" value="' + esc(S.settings.integration.city) + '" placeholder="例如：北京市"></div>'
         + '<div class="field"><label class="field-label">开学第一周周一</label>'
         + '<input class="input" id="obStart" type="date" value="' + esc(AR.Store.currentSemester().startDate) + '"></div>'
-        + '<p class="muted" style="margin-top:10px">期中、期末、交作业这类日子，'
-        + '之后在 设置 → 课程与课表 → 关键时间点 里加，学期进度卡片会显示还有几天。</p>';
-    }
-    if (step === 3) {
-      return '<h2 class="ob-step-title">选一个顺手的布局</h2>'
-        + '<p class="ob-step-sub">点一下先试试效果；宽高也能在「设置 → 外观与布局」里用滑块微调。</p>'
+        + '<div class="field-label" style="margin-top:12px">首页布局</div>'
         + '<div class="preset-cards" id="obPresets">'
-        + presetCard('dual-horizontal', '左右', '左上是本周概览、左下是今日日程，右边是最近的课（推荐）')
+        + presetCard('dual-horizontal', '左右', '左侧本周概览与今日日程，右侧最近的课（推荐）')
         + presetCard('stacked-vertical', '上中下', '从上到下依次是本周概览、今日日程、最近的课')
         + '</div>'
-        + '<div class="layout-preview" style="height:110px;margin-top:14px" id="obPreview">'
+        + '<div class="layout-preview" style="height:96px;margin-top:10px" id="obPreview">'
         + '<div class="pv pv-week"><span>本周</span></div><div class="pv pv-today"><span>今日</span></div>'
         + '<div class="pv pv-next"><span>最近</span></div></div>';
     }
-    if (step === 4) {
-      return '<h2 class="ob-step-title">把课表装进来</h2>'
-        + '<p class="ob-step-sub">最省事的流程：复制提示词 → 连同课表截图发给手机上的 AI → '
-        + '把 AI 的完整回复粘贴到「导入 → 课表文本」→ 点右下角「应用到课表」。</p>'
-        + '<div class="mini-nav">'
-        + '<button class="btn primary" type="button" id="obCopyPrompt">复制提示词</button>'
-        + '<button class="btn" type="button" id="obGoImport">去导入页</button>'
-        + '<button class="btn" type="button" id="obDemo">先看演示课表</button>'
-        + '</div>'
-        + '<p class="muted" style="margin-top:12px">不想用 AI 也行：在导入页切到「手动添加」逐门录入，'
-        + '或者让同学发你一份配置文件直接导入。</p>';
-    }
-    if (step === 5) {
-      return '<h2 class="ob-step-title">任务与打卡</h2>'
-        + '<p class="ob-step-sub">一条任务 = 目标（选填）+ 计划（选填）。今日日程与「我的」里都能直接划。</p>'
-        + '<div class="ob-features">'
-        + '<div class="ob-feature"><div class="icon">👉</div><div class="t">怎么划</div><div class="d">往左划或往右划都可以记一次，划到位条目飞出去</div></div>'
-        + '<div class="ob-feature"><div class="icon">🔢</div><div class="t">划几次</div><div class="d">默认一次算 1 次；「滑动一次算几次」可以自己改</div></div>'
-        + '<div class="ob-feature"><div class="icon">✍️</div><div class="t">记小数</div><div class="d">单位是小时这类，用「手动添加」填 1.5、1.6</div></div>'
-        + '<div class="ob-feature"><div class="icon">📈</div><div class="t">计划与进度</div><div class="d">设了计划显示今天 / 本周进度，做满折进「已完成」；没设就只累计</div></div>'
-        + '<div class="ob-feature"><div class="icon">📊</div><div class="t">数据分析</div><div class="d">卡底「数据分析」：总览 / 趋势 / 各任务 / 洞察 四页</div></div>'
-        + '<div class="ob-feature"><div class="icon">👆</div><div class="t">长按</div><div class="d">长按任意条目进快速编辑</div></div>'
-        + '</div>';
-    }
-    return '<h2 class="ob-step-title">可以开始用了</h2>'
-      + '<p class="ob-step-sub">几个常用入口，忘了也不怕，设置里都能找到。</p>'
-      + '<div class="ob-features">'
-        + '<div class="ob-feature"><div class="icon">🧩</div><div class="t">我的模块</div><div class="d">任务 / 作业 / 日程 / 学期进度 / 待办速记…按需勾选（设置 → 我的页面）</div></div>'
-        + '<div class="ob-feature"><div class="icon">📅</div><div class="t">日程总览</div><div class="d">日程卡底的「日程总览」里有月视图与时间轴</div></div>'
-        + '<div class="ob-feature"><div class="icon">🎓</div><div class="t">关键时间点</div><div class="d">期中 / 期末 / DDL 在 设置 → 课程与课表 里加</div></div>'
-        + '<div class="ob-feature"><div class="icon">🎨</div><div class="t">颜色</div><div class="d">任务、日程类型、主题色都能打开色盘自由选</div></div>'
-        + '<div class="ob-feature"><div class="icon">🔄</div><div class="t">换设备</div><div class="d">设置 → 数据与同步 导出配置，在另一台导入</div></div>'
-        + '<div class="ob-feature"><div class="icon">❔</div><div class="t">随时回看</div><div class="d">设置 → 关于与帮助 → 重新观看引导</div></div>'
-      + '</div>';
+    return '<h2 class="ob-step-title">把课表装进来</h2>'
+      + '<p class="ob-step-sub">最省事的流程：复制提示词 → 连同课表截图发给 AI → '
+      + '把回复粘贴到「导入 → 课表文本」应用即可；也可以手动录入或先看演示课表。</p>'
+      + '<div class="mini-nav">'
+      + '<button class="btn primary" type="button" id="obCopyPrompt">复制提示词</button>'
+      + '<button class="btn" type="button" id="obGoImport">去导入课表</button>'
+      + '<button class="btn" type="button" id="obDemo">先看演示课表</button>'
+      + '</div>'
+      + '<p class="muted" style="margin-top:12px">进入后可在「设置 → 我的页面」自由组合任务、作业、日程与关键时间点等模块；'
+      + '随时可在「设置 → 关于与帮助」重新观看引导。</p>';
   }
 
   function presetCard(value, name, desc) {
@@ -4825,41 +5160,39 @@ function renderLongTaskList(host) {
     var norm = (cur === 'stacked-vertical') ? 'stacked-vertical' : 'dual-horizontal';
     var active = (norm === value);
     var thumb = (value === 'stacked-vertical')
-      ? '<div class="preset-thumb col">'
-        + '<div class="tb" style="flex:1"></div><div class="tb" style="flex:1.8"></div><div class="tb" style="flex:1"></div></div>'
-      : '<div class="preset-thumb">'
-        + '<div class="tb-col"><div class="tb" style="flex:1"></div><div class="tb" style="flex:1.6"></div></div>'
-        + '<div class="tb" style="flex:1.2"></div></div>';
-    return '<div class="preset-card' + (active ? ' active' : '') + '" data-preset="' + value + '">'
+      ? '<span class="preset-thumb col" style="display:flex">'
+        + '<span class="tb" style="display:block;flex:1"></span><span class="tb" style="display:block;flex:1.8"></span><span class="tb" style="display:block;flex:1"></span></span>'
+      : '<span class="preset-thumb" style="display:flex">'
+        + '<span class="tb-col" style="display:flex"><span class="tb" style="display:block;flex:1"></span><span class="tb" style="display:block;flex:1.6"></span></span>'
+        + '<span class="tb" style="display:block;flex:1.2"></span></span>';
+    return '<button type="button" class="preset-card' + (active ? ' active' : '') + '" data-preset="' + value
+      + '" aria-pressed="' + (active ? 'true' : 'false')
+      + '" style="text-align:left;width:100%;font:inherit;color:inherit">'
       + thumb
-      + '<div class="name">' + esc(name) + '</div><div class="desc">' + esc(desc) + '</div></div>';
+      + '<span class="name" style="display:block">' + esc(name) + '</span>'
+      + '<span class="desc" style="display:block">' + esc(desc) + '</span></button>';
   }
 
   function bindOnboarding() {
     var card = $('obCard');
+    var skip = card.querySelector('#obSkip');
+    if (skip) {
+      skip.addEventListener('click', function () {
+        AR.Bridge.haptic('light', skip);
+        finishOnboarding(true);
+      });
+    }
     var prev = card.querySelector('#obPrev');
-    if (prev) { prev.addEventListener('click', function () { obStep--; renderOnboarding(); }); }
+    if (prev) {
+      prev.addEventListener('click', function () {
+        saveOnboardingStep();
+        obStep--;
+        renderOnboarding();
+      });
+    }
     var next = card.querySelector('#obNext');
     if (next) {
-      var pressTimer = null;
-      var didSkip = false;
-      var cancelPress = function () { if (pressTimer) { clearTimeout(pressTimer); pressTimer = null; } };
-      // 长按「下一步」直接跳过整套引导（隐藏手势：界面上没有跳过按钮，也不做任何提示）
-      next.addEventListener('pointerdown', function () {
-        didSkip = false;
-        cancelPress();
-        pressTimer = setTimeout(function () {
-          pressTimer = null;
-          didSkip = true;
-          AR.Bridge.haptic('heavy', next);
-          finishOnboarding(true);
-        }, 620);
-      });
-      next.addEventListener('pointerup', cancelPress);
-      next.addEventListener('pointerleave', cancelPress);
-      next.addEventListener('pointercancel', cancelPress);
       next.addEventListener('click', function () {
-        if (didSkip) { didSkip = false; return; }   // 长按跳过之后紧跟的那次 click 不再前进一步
         saveOnboardingStep();
         AR.Bridge.haptic('light', next);
         if (obStep >= OB_STEPS - 1) { finishOnboarding(false); return; }
@@ -4867,7 +5200,27 @@ function renderLongTaskList(host) {
         renderOnboarding();
       });
     }
-    // 第 4 步：布局卡片
+    // Step 0：老用户快速恢复入口
+    var cs = card.querySelector('#obCloudSync');
+    if (cs) {
+      cs.addEventListener('click', function () {
+        finishOnboarding(true);
+        AR.UI.show('settings');
+        openCloudSyncConfig();
+      });
+    }
+    var ib = card.querySelector('#obImportBackup');
+    if (ib) {
+      ib.addEventListener('click', function () {
+        finishOnboarding(true);
+        AR.UI.show('import');
+        setTimeout(function () {
+          var tab = document.querySelector('[data-tab="json"]');
+          if (tab) { tab.click(); }
+        }, 80);
+      });
+    }
+    // Step 1：布局卡片
     var cards = card.querySelectorAll('.preset-card');
     for (var i = 0; i < cards.length; i++) {
       cards[i].addEventListener('click', function (ev) {
@@ -4875,13 +5228,16 @@ function renderLongTaskList(host) {
         S.settings.layout.preset = v;
         AR.Store.save(true);
         AR.UI.setPreset(v, true);
-        for (var j = 0; j < cards.length; j++) { cards[j].classList.remove('active'); }
-        ev.currentTarget.classList.add('active');
+        for (var j = 0; j < cards.length; j++) {
+          var on = (cards[j] === ev.currentTarget);
+          cards[j].classList.toggle('active', on);
+          cards[j].setAttribute('aria-pressed', on ? 'true' : 'false');
+        }
         AR.Bridge.haptic('medium', ev.currentTarget);
         drawObPreview();
       });
     }
-    // 第 5 步：动作
+    // Step 2：导入动作
     var cp = card.querySelector('#obCopyPrompt');
     if (cp) { cp.addEventListener('click', function () { AR.Bridge.copy(AR.Prompt.text); }); }
     var gi = card.querySelector('#obGoImport');
@@ -4901,7 +5257,7 @@ function renderLongTaskList(host) {
         AR.UI.toast('已载入演示课表');
       });
     }
-    if (obStep === 3) { requestAnimationFrame(function () { drawObPreview(); }); }
+    if (obStep === 1) { requestAnimationFrame(function () { drawObPreview(); }); }
   }
 
   function drawObPreview() {
@@ -4926,7 +5282,7 @@ function renderLongTaskList(host) {
   }
 
   function saveOnboardingStep() {
-    if (obStep === 2) {
+    if (obStep === 1) {
       var s = AR.Store.get();
       if ($('obUni')) { s.settings.integration.university = $('obUni').value; }
       if ($('obCity')) { s.settings.integration.city = $('obCity').value; }
@@ -4948,6 +5304,10 @@ function renderLongTaskList(host) {
     AR.UI.applyTheme();
     AR.UI.applyLayout(true);
     AR.UI.renderToday();
+    if (obPrevFocus && typeof obPrevFocus.focus === 'function') {
+      try { obPrevFocus.focus(); } catch (e) { }
+    }
+    obPrevFocus = null;
     if (!skipped) { AR.UI.toast('欢迎使用 Allegro'); }
   }
 
@@ -4973,8 +5333,10 @@ function renderLongTaskList(host) {
     renderSettings: renderSettings,
     openSettingsCat: openSettingsCat,
     resetSettingsHome: resetSettingsHome,
+    backStep: settingsBackStep,
     settingsBackStep: settingsBackStep,
     settingsGoHome: settingsGoHome,
+    syncWidgetAppearance: syncWidgetAppearance,
     /** 长按底部导航「设置」→ 开 / 关开发者模式（ui.js 启动时绑一次） */
     bindSettingsLongPress: bindSettingsLongPress,
     checkUpdate: checkUpdate,

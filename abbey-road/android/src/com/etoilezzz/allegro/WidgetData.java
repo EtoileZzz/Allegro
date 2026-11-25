@@ -60,6 +60,10 @@ final class WidgetData {
     long nextStartMs = 0L;
     long nextEndMs = 0L;
     String dayKey = "";
+    /** 用户主题色 / 主题模式 / 「我的」开关（由 setWidgetAppearance 或 payload 写入） */
+    String accent = "";
+    String theme = "system";
+    boolean customTab = false;
     final List<String> dates = new ArrayList<String>();
     final List<Row> today = new ArrayList<Row>();
     final List<Cell> week = new ArrayList<Cell>();
@@ -72,6 +76,9 @@ final class WidgetData {
         WidgetData d = new WidgetData();
         try {
             SharedPreferences sp = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+            d.accent = sp.getString("accent", "");
+            d.theme = sp.getString("theme", "system");
+            d.customTab = sp.getBoolean("customTab", false);
             String raw = sp.getString(KEY, null);
             if (raw == null || raw.length() == 0) { return d; }
             d.parse(new JSONObject(raw));
@@ -95,6 +102,11 @@ final class WidgetData {
         nextPlace = o.optString("nextPlace", "");
         weekTotalText = o.optString("weekTotalText", "");
         todayIdx = o.optInt("todayIdx", 0);
+        String pAccent = o.optString("accent", "");
+        if (pAccent != null && pAccent.length() > 0 && !"null".equals(pAccent)) { accent = pAccent; }
+        String pTheme = o.optString("theme", "");
+        if (pTheme != null && pTheme.length() > 0 && !"null".equals(pTheme)) { theme = pTheme; }
+        if (o.has("customTab")) { customTab = o.optBoolean("customTab", customTab); }
         // 可选：网页以后会传；取不到就是 0 / 空，卡片退回静态文案（向后兼容）
         nextStartMs = o.optLong("nextStartMs", 0L);
         nextEndMs = o.optLong("nextEndMs", 0L);
