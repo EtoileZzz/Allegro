@@ -430,10 +430,18 @@ var AR = window.AR || (window.AR = {});
   }
 
   /**
-   * 系统「减弱动画」专用：只收紧**时间**（时长 + 错峰），
-   * 不换特效、不删 3D、不碰 blur —— 视觉层级完全交给 perfMode。
-   * 和 degradeDir 里的 min 分支分开写，是为了避免"系统偏好顺手把毛玻璃关了"。
+   * 系统「减弱动画」专用：收紧时长与错峰，同时剥离 3D 翻折/旋转，
+   * 把 tileFlip / hingeFlip / foldX 等大角度 3D 翻转退化为干净的淡入淡出，
+   * 避免把 96° 旋转压缩进 160ms 反而更眩晕。
    */
+  var FX_REDUCE = {
+    hingeFlip: 'fade', hingeFlipOut: 'fade',
+    foldX: 'fade', foldXOut: 'fade',
+    flipY: 'fade', flipYOut: 'fade',
+    axialZ: 'fade', axialZOut: 'fade',
+    depth: 'fade', depthOut: 'fade',
+    spotlight: 'fade', mosaic: 'fade'
+  };
   function capTiming(d) {
     if (!d) { return d; }
     var out = copyOwn(d);
@@ -442,6 +450,13 @@ var AR = window.AR || (window.AR = {});
     out.stagger = 0;
     out.fxStagger = 0;
     out.childStagger = 0;
+    if (out.flip) { out.flip = false; }
+    if (out.fx && FX_REDUCE[out.fx]) { out.fx = FX_REDUCE[out.fx]; }
+    delete out.rx;
+    delete out.ry;
+    delete out.rot;
+    if (out.from) { out.from = cleanPose(out.from, 'min'); }
+    if (out.to) { out.to = cleanPose(out.to, 'min'); }
     return out;
   }
 
@@ -585,22 +600,22 @@ var AR = window.AR || (window.AR = {});
   function pose(p) {
     p = p || {};
     var lvl = perfLevel();
+    var rm = reduceMotion();
     var tf = [];
     /**
-     * 系统「减弱动画」：位移减半（时长已由 capTiming 收紧）。
-     * 3D / 旋转 / blur 属于"视觉层级"，只由 perfMode 的 min 档降级，
-     * 系统偏好不碰 —— 否则会和 P34 修的问题一样，把视觉与"少动"混在一起。
+     * 系统「减弱动画」：位移减半，并剥离 rx / ry / rot 与模糊，
+     * 让 3D tileFlip / hingeFlip / foldX 干净退化为纯透明度过渡（不播 160ms 极速 96° 旋转）。
      */
-    var damp = reduceMotion() ? 0.5 : 1;
+    var damp = rm ? 0.5 : 1;
     var x = (p.x || 0) * damp, y = (p.y || 0) * damp;
     if (x || y) { tf.push('translate3d(' + x + 'px,' + y + 'px,0)'); }
-    if (p.rx && lvl !== 'min') { tf.push('perspective(900px) rotateX(' + p.rx + 'deg)'); }
-    if (p.ry && lvl !== 'min') { tf.push('perspective(760px) rotateY(' + p.ry + 'deg)'); }
-    if (p.rot && lvl !== 'min') { tf.push('rotate(' + p.rot + 'deg)'); }
-    if (p.s != null && p.s !== 1) { tf.push('scale(' + p.s + ')'); }
+    if (p.rx && lvl !== 'min' && !rm) { tf.push('perspective(900px) rotateX(' + p.rx + 'deg)'); }
+    if (p.ry && lvl !== 'min' && !rm) { tf.push('perspective(760px) rotateY(' + p.ry + 'deg)'); }
+    if (p.rot && lvl !== 'min' && !rm) { tf.push('rotate(' + p.rot + 'deg)'); }
+    if (p.s != null && p.s !== 1 && !rm) { tf.push('scale(' + p.s + ')'); }
     if (!tf.length) { tf.push('none'); }
     var out = { opacity: p.o == null ? 1 : p.o, transform: tf.join(' ') };
-    out.filter = (p.blur && lvl === 'full') ? ('blur(' + p.blur + 'px)') : 'none';
+    out.filter = (p.blur && lvl === 'full' && !rm) ? ('blur(' + p.blur + 'px)') : 'none';
     return out;
   }
 
