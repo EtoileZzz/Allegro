@@ -729,11 +729,11 @@ ok('C14b Windows 四处版本号与 APP_VERSION 一致',
     && core5.indexOf('function taskStats()') >= 0);
 
   /* ── v0.5.2：背景三档（色块 / 纯色 / 主题色渐变）── */
-  ok('C188 外观有三档背景，默认「色块」',
+  ok('C188 外观有三档背景，默认「渐变」',
     panels5.indexOf("{ label: '色块', value: 'blobs' }") >= 0
     && panels5.indexOf("{ label: '纯色', value: 'plain' }") >= 0
     && panels5.indexOf("{ label: '渐变', value: 'gradient' }") >= 0
-    && core5.indexOf("bgStyle: 'blobs'") >= 0);
+    && core5.indexOf("bgStyle: 'gradient'") >= 0);
   ok('C189 纯色 / 渐变会把三个光斑藏掉，渐变走主题色变量',
     css5.indexOf('body[data-bg="plain"] .blob, body[data-bg="gradient"] .blob { display: none; }') >= 0
     && css5.indexOf('body[data-bg="gradient"]') >= 0

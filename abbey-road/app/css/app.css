@@ -2929,6 +2929,7 @@ body[data-perf="min"] .blob { display: none; }
 /* ══════════ 倒计时模块 ══════════ */
 .cm-cd-day { font-size: 11px; font-weight: 650; color: var(--text-secondary); white-space: nowrap; }
 .cm-cd-day.near { color: #e5484d; }
+.cm-cd-day.past { color: var(--warn, #d97706); font-weight: 700; }
 
 /* ══════════ 待办速记模块 ══════════ */
 .cm-todo-add { display: flex; gap: 6px; padding: 4px 2px 8px; }
@@ -2971,7 +2972,16 @@ body[data-perf="min"] .blob { display: none; }
   padding: 8px 2px 4px; font-size: 12px; font-weight: 650;
   color: var(--text-secondary); text-align: left;
 }
+.cm-group-head-past { color: var(--warn, #d97706); }
 .cm-group-arrow { width: 12px; flex: none; color: var(--text-tertiary); }
+.cm-group-head-past .cm-group-arrow { color: var(--warn, #d97706); }
+.cm-past-pill {
+  display: inline-flex; align-items: center;
+  padding: 1px 7px; border-radius: 999px;
+  font-size: 10.5px; font-weight: 650; line-height: 1.4;
+  background: rgba(217, 119, 6, 0.14); color: var(--warn, #d97706);
+  font-variant-numeric: tabular-nums;
+}
 .cm-group { display: block; }
 .cm-star { flex: none; font-size: 13px; color: #D9A22B; }
 .cm-eye {
@@ -2985,7 +2995,7 @@ body[data-perf="min"] .blob { display: none; }
 }
 .cm-star-day.near { color: #e5484d; }
 .cm-star-day.today { color: #D9A22B; }
-.cm-star-day.past { color: var(--text-tertiary); font-weight: 500; }
+.cm-star-day.past { color: var(--warn, #d97706); font-weight: 700; }
 
 /* ══════════ 周表上的日程块（v0.4.0） ══════════ */
 .wt-evblock {
@@ -4164,3 +4174,52 @@ body[data-perf] .agv-pane.agv-in { animation: none !important; }
   z-index: 1;
 }
 
+
+/* ══════════ 「我的 · 聚焦」模块 ══════════ */
+.fc-head-warn { color: var(--warn, #d97706); font-weight: 650; }
+.fc-next {
+  width: 100%; display: flex; flex-direction: column; align-items: stretch;
+  padding: 9px 11px; margin: 4px 0 6px; border-radius: 11px;
+  border: 1px solid var(--glass-stroke); background: var(--bg-subtle);
+  color: var(--text-primary); font: inherit; text-align: left; cursor: pointer;
+  transition: transform 140ms var(--ease-standard), background 160ms var(--ease-standard);
+}
+.fc-next:active { transform: scale(.985); }
+.fc-sec { margin-top: 8px; padding-top: 6px; border-top: 1px dashed var(--divider); }
+.fc-sec:first-child { margin-top: 2px; padding-top: 0; border-top: 0; }
+.fc-sec-head {
+  display: flex; align-items: center; gap: 2px;
+  padding: 2px 2px 5px; font-size: 11.5px; color: var(--text-tertiary);
+}
+.fc-sec-title { font-weight: 650; color: var(--text-secondary); }
+.fc-sec-cnt { font-variant-numeric: tabular-nums; }
+.fc-sec-od { color: var(--danger); font-weight: 600; font-variant-numeric: tabular-nums; }
+.fc-sec-od[data-kind="past"] { color: var(--warn, #d97706); }
+.fc-star { color: #D9A22B; margin-right: 4px; }
+.fc-hw-course {
+  flex: 0 1 auto; max-width: 84px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-size: 10px; line-height: 1.3; padding: 1px 6px; border-radius: 999px;
+  background: var(--glass-surface); border: 1px solid var(--glass-stroke);
+  color: var(--text-tertiary); align-self: center;
+}
+.fc-card .hw-list { gap: 5px; }
+.fc-card .tk-row { margin: 4px 0; }
+.fc-more {
+  width: 100%; appearance: none; font: inherit; font-size: 11.5px; font-weight: 600;
+  color: var(--accent); background: transparent; border: 0;
+  padding: 6px 4px 2px; cursor: pointer; text-align: center;
+}
+.fc-other-head {
+  width: 100%; appearance: none; display: flex; align-items: center; gap: 6px;
+  border: 0; background: transparent; color: var(--text-secondary);
+  font: inherit; font-size: 12px; font-weight: 600; padding: 7px 2px 3px;
+  cursor: pointer; text-align: left;
+}
+.fc-other-list { display: block; }
+.fc-other-list[hidden] { display: none; }
+.fc-empty {
+  padding: 16px 8px 10px; text-align: center;
+  font-size: 12.5px; color: var(--text-secondary);
+}
+.fc-foot { gap: 6px; }
+.fc-foot .tk-fbtn { padding: 8px 6px; font-size: 12px; white-space: nowrap; }
