@@ -282,10 +282,16 @@ const TOAST_INFO = `(function(){
     ok('首次进入停在锁屏界面 s-lock', v.open && v.screens.indexOf('s-lock') >= 0, JSON.stringify(v));
 
     await page.ev(ENTER_PIN + "('123456')");
+    await sleep(220);
+    const pinConfirmMsg = await page.ev("(document.getElementById('lockHint') || document.getElementById('s-lock') || {}).innerText || ''");
+    ok('首次设 PIN 第一遍后停在锁屏要求二次确认',
+      (await page.ev(VIS)).screens.indexOf('s-lock') >= 0 && pinConfirmMsg.indexOf('再输入一次') >= 0,
+      pinConfirmMsg.slice(0, 80));
+    await page.ev(ENTER_PIN + "('123456')");
     await sleep(250);
     v = await page.ev(VIS);
     const toastPin = await page.ev(TOAST_INFO);
-    ok('设置 6 位 PIN 后解锁进入书架', v.open && v.screens.indexOf('s-shelf') >= 0, JSON.stringify(v));
+    ok('二次确认 6 位 PIN 后解锁进入书架', v.open && v.screens.indexOf('s-shelf') >= 0, JSON.stringify(v));
     ok('Whisper 内部 toast 可见（不再被 display:none/低z-index 挡住）',
       !!(toastPin && toastPin.display !== 'none' && toastPin.w > 0), JSON.stringify(toastPin));
     await page.shot('01-设PIN解锁书架.png');
@@ -811,7 +817,11 @@ const TOAST_INFO = `(function(){
     })()`);
     await sleep(150);
     await page.ev(ENTER_PIN + "('123456')");
-    await sleep(250);
+    await sleep(220);
+    if ((await page.ev(VIS)).screens.indexOf('s-lock') >= 0) {
+      await page.ev(ENTER_PIN + "('123456')");
+      await sleep(250);
+    }
     const shownAfter = await page.ev("(document.getElementById('shelfList') || {}).innerText || ''");
     ok('私密笔记本平时隐藏，长按标题 Whisper 验证 PIN 后显现',
       hiddenBefore.indexOf('秘密阁楼') < 0 && shownAfter.indexOf('秘密阁楼') >= 0,

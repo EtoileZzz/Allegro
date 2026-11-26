@@ -381,7 +381,11 @@ var AR = window.AR || (window.AR = {});
       z.classList.toggle('expanded', isOpen);
       z.classList.toggle('dimmed', !!ex && !isOpen && !!compactMap[key]);
       z.classList.toggle('compact', !!compactMap[key]);
-      z.style.setProperty('--fs-scale', isOpen ? '1.06' : '1');
+      if (isOpen) {
+        z.style.setProperty('--fs-scale', String(+(fontScaleNum() * 1.06).toFixed(3)));
+      } else {
+        z.style.removeProperty('--fs-scale');
+      }
       var btn = z.querySelector('.zone-toggle');
       if (btn) { btn.textContent = isOpen ? '✕' : '⤢'; }
     }
@@ -10743,12 +10747,13 @@ var AR = window.AR || (window.AR = {});
          * 系统自己换深浅色：只有「跟随系统」模式才跟，并且走**顶部整条下扫**的过渡
          * （手动点「浅色 / 深色」是点击处扩散，分流见 themeSwitch）。
          */
+        nativeSystemDark = null;
         var mode = S.settings.appearance.theme;
         if (mode === 'dark' || mode === 'light') { return; }   // 用户锁定了主题
         themeSwitch(!!(ev && ev.matches), 'system');
       });
     }
-    AR.onSystemTheme = applyTheme;
+    AR.onSystemTheme = onSystemTheme;
 
     applyTheme();
     applyMotion();
@@ -10812,11 +10817,26 @@ var AR = window.AR || (window.AR = {});
     return (st && st.settings && st.settings.appearance) || {};
   }
 
+  var nativeSystemDark = null;
+
   function effectiveDark() {
     var mode = appearanceCfg().theme;
     if (mode === 'dark') { return true; }
     if (mode === 'light') { return false; }
+    if (nativeSystemDark !== null) { return nativeSystemDark; }
     return !!(typeof window !== 'undefined' && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+  }
+
+  function onSystemTheme(isDark) {
+    if (typeof isDark === 'boolean') {
+      nativeSystemDark = isDark;
+      var mode = appearanceCfg().theme;
+      if (mode !== 'dark' && mode !== 'light') {
+        themeSwitch(isDark, 'system');
+        return;
+      }
+    }
+    applyTheme();
   }
 
   /**
@@ -11790,11 +11810,25 @@ var AR = window.AR || (window.AR = {});
   }
 
   /** 字号缩放（设置 → 外观）：normal = 1 / large = 1.1 / xl = 1.2 */
+  function fontScaleNum() {
+    var v = appearanceCfg().fontScale;
+    return v === 'xl' ? 1.2 : (v === 'large' ? 1.1 : 1);
+  }
+
   function applyFontScale() {
     if (typeof document === 'undefined' || !document.documentElement) { return; }
-    var v = appearanceCfg().fontScale;
-    var scale = v === 'xl' ? '1.2' : (v === 'large' ? '1.1' : '1');
-    document.documentElement.style.setProperty('--fs-scale', scale);
+    var base = fontScaleNum();
+    document.documentElement.style.setProperty('--fs-scale', String(base));
+    var zones = ['zoneWeek', 'zoneToday', 'zoneNext'];
+    for (var i = 0; i < zones.length; i++) {
+      var z = $(zones[i]);
+      if (!z) { continue; }
+      if (z.classList.contains('expanded')) {
+        z.style.setProperty('--fs-scale', String(+(base * 1.06).toFixed(3)));
+      } else {
+        z.style.removeProperty('--fs-scale');
+      }
+    }
   }
 
   /**
@@ -12354,6 +12388,7 @@ var AR = window.AR || (window.AR = {});
     openTeacherModal: openTeacherModal,
     openNoteModal: openNoteModal,
     applyTheme: applyTheme,
+    effectiveDark: effectiveDark,
     applyModalTuning: applyModalTuning,
     themeSwitch: themeSwitch,
     applyGlass: applyGlass,

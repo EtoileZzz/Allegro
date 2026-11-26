@@ -223,8 +223,8 @@ ok('C14b Windows 四处版本号与 APP_VERSION 一致',
     /\.tk-exp-btn \{[^}]*border-radius: 999px/.test(css3) &&
     /\.tk-exp-btn\.open \{[^}]*var\(--accent\)/.test(css3) &&
     /\.tk-exp-btn\.open i \{[^}]*rotate\(90deg\)/.test(css3));
-  ok('C49 展开按钮带「展开/收起」文字',
-    ui2.indexOf("(open ? '收起' : '展开')") >= 0);
+  ok('C49 任务详情按钮改为「详情 ›」且清理过期 TK_MINE_OPEN 状态',
+    ui2.indexOf('<em>详情</em><i>›</i>') >= 0 && ui2.indexOf('TK_MINE_OPEN') < 0);
   ok('C50 展开按钮可点（与点标题行同效）',
     ui2.indexOf("line.querySelector('.tk-exp-btn')") >= 0);
 
@@ -436,16 +436,18 @@ ok('C14b Windows 四处版本号与 APP_VERSION 一致',
     ui8.indexOf("'<span class=\"tk-hint\">+' + tkSwipeTimes(t) + '</span>") >= 0);
   ok('C103 步进器有样式', css9.indexOf('.tk-swipe-row') >= 0 && css9.indexOf('.tk-step') >= 0);
 
-  /* 引导重做 */
-  ok('C104 引导改成 7 步', /var OB_STEPS = 7;/.test(panels8));
+  /* 引导重做（精简为 3 步闭环，全程可跳过，首步含老用户恢复入口与准确 E2EE 云同步说明） */
+  ok('C104 引导精简为 3 步并全程提供「跳过」按钮',
+    /var OB_STEPS = 3;/.test(panels8) && panels8.indexOf('id="obSkip"') >= 0);
   ok('C105 引导第 2 步讲「导入 / 我的」而不是旧的四入口',
     panels8.indexOf('导入 / 我的') >= 0);
-  ok('C106 引导新增「任务与打卡」一步（含左右划与滑动次数）',
-    panels8.indexOf('任务与打卡') >= 0 && panels8.indexOf('往左划或往右划都可以') >= 0 &&
-    panels8.indexOf('滑动一次算几次') >= 0);
-  ok('C107 引导末尾提到我的模块 / 日程总览 / 关键时间点 / 色盘',
-    panels8.indexOf('我的模块') >= 0 && panels8.indexOf('日程总览') >= 0 &&
-    panels8.indexOf('关键时间点') >= 0 && panels8.indexOf('色盘') >= 0);
+  ok('C106 引导包含「任务与打卡」左右划提示与端到端加密云同步说明',
+    panels8.indexOf('任务与打卡') >= 0 && panels8.indexOf('往左划或往右划') >= 0 &&
+    panels8.indexOf('端到端加密云同步') >= 0);
+  ok('C107 引导提到我的页面 / 日程总览 / 关键时间点并提供老用户恢复入口',
+    panels8.indexOf('我的页面') >= 0 && panels8.indexOf('日程总览') >= 0 &&
+    panels8.indexOf('关键时间点') >= 0 && panels8.indexOf('id="obCloudSync"') >= 0 &&
+    panels8.indexOf('id="obImportBackup"') >= 0);
   ok('C108 引导不再提「导入 → 手动添加」登记考试（已并入日程类型）',
     panels8.indexOf('在「导入 → 手动添加」登记') < 0);
 }
@@ -467,10 +469,12 @@ ok('C14b Windows 四处版本号与 APP_VERSION 一致',
       var iRet = panels9.indexOf("return panel('作业与日程'");
       return iQt > 0 && iRet > iQt && (iRet - iQt) < 900;
     })());
-  ok('C112 引导 7 步且新增「任务与打卡」', /var OB_STEPS = 7;/.test(panels9) && panels9.indexOf('任务与打卡') >= 0);
-  ok('C113 引导讲了左右划都可以、滑动次数、手动添加小数',
-    panels9.indexOf('往左划或往右划都可以') >= 0 && panels9.indexOf('滑动一次算几次') >= 0 &&
-    panels9.indexOf('手动添加') >= 0);
+  ok('C112 引导 3 步可跳过且保留「任务与打卡」说明',
+    /var OB_STEPS = 3;/.test(panels9) && panels9.indexOf('任务与打卡') >= 0 && panels9.indexOf('id="obSkip"') >= 0);
+  ok('C113 引导讲了左右划记次、AI 提示词/导入/演示入口并含弹窗可达性',
+    panels9.indexOf('往左划或往右划') >= 0 && panels9.indexOf('id="obCopyPrompt"') >= 0 &&
+    panels9.indexOf('id="obGoImport"') >= 0 && panels9.indexOf('id="obDemo"') >= 0 &&
+    panels9.indexOf("setAttribute('aria-modal', 'true')") >= 0);
 }
 
 /* ── C114+：v0.5 这一轮的契约（课前提醒真实现 / 宽屏设置 / 一批修复）──
