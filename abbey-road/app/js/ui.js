@@ -1093,7 +1093,8 @@ var AR = window.AR || (window.AR = {});
     freetime: '<path d="M6 3h12M6 21h12M7 3v4l5 5-5 5v4M17 3v4l-5 5 5 5v4"/>',
     todo: '<rect x="4" y="4" width="16" height="16" rx="3"/><path d="M8.5 12.3l2.3 2.4 4.8-5.2"/>',
     eyeOn: '<path d="M2 12s3.8-6 10-6 10 6 10 6-3.8 6-10 6-10-6-10-6z"/><circle cx="12" cy="12" r="3"/>',
-    eyeOff: '<path d="M17.94 17.94A10.9 10.9 0 0 1 12 19c-6.2 0-10-7-10-7a18.5 18.5 0 0 1 5.06-5.94"/><path d="M9.9 4.24A10.6 10.6 0 0 1 12 4c6.2 0 10 8 10 8a18.5 18.5 0 0 1-2.16 3.19"/><path d="M3 3l18 18"/>'
+    eyeOff: '<path d="M17.94 17.94A10.9 10.9 0 0 1 12 19c-6.2 0-10-7-10-7a18.5 18.5 0 0 1 5.06-5.94"/><path d="M9.9 4.24A10.6 10.6 0 0 1 12 4c6.2 0 10 8 10 8a18.5 18.5 0 0 1-2.16 3.19"/><path d="M3 3l18 18"/>',
+    pin: '<path d="M9 4h6"/><path d="M10 4v5l-2.5 3.5V14h9v-1.5L14 9V4"/><path d="M12 14v7"/>'
   };
 
   function arSvg(name) {
@@ -1284,33 +1285,55 @@ var AR = window.AR || (window.AR = {});
     /* 分组 1：日程 */
     var evExtra = evPastN ? ('<span class="fc-sec-od" data-kind="past"> · ' + evPastN + ' 项已过</span>') : '';
     var evSec = buildFocusSec('events', '日程', evAll, evExtra, function (ev) {
-      var row = agendaRow(ev, today0);
-      if (ev.star) {
-        row.classList.add('cm-line-star');
-        var nm = row.querySelector('.cm-name');
-        if (nm) { nm.insertBefore(el('<span class="cm-star-badge">★</span>'), nm.firstChild); }
-        var cd = row.querySelector('.cm-cd-day');
-        if (cd) { cd.classList.add('cm-star-pill'); }
-      }
-      var eye = row.querySelector('.cm-eye');
-      if (eye && eye.parentNode) { eye.parentNode.removeChild(eye); }
-      return row;
+      return agendaRow(ev, today0, { star: !!ev.star, noSwipe: !!ev.star, noPin: true });
     });
     if (evSec) { bodyEl.appendChild(evSec); }
 
-    /* 分组 2：作业 */
+    /* 分组 2：作业（固定按课程分组，紧迫组排前，最多先露 5 条） */
     var hwExtra = hwOverN ? ('<span class="fc-sec-od"> · ' + hwOverN + ' 项逾期</span>') : '';
-    var hwSec = buildFocusSec('homework', '作业', hwOpen, hwExtra, function (task) {
-      var row = hwRow(task);
-      var c = (task.courseId && AR.Store.courseById) ? AR.Store.courseById(task.courseId) : null;
-      if (c && c.name) {
-        var txtEl = row.querySelector('.hw-text');
-        var courseBadge = el('<span class="fc-hw-course">' + U.escapeHtml(c.name) + '</span>');
-        if (txtEl && txtEl.parentNode) { txtEl.parentNode.insertBefore(courseBadge, txtEl.nextSibling); }
+    if (hwOpen.length) {
+      var hwGrouped = hwGroups(hwOpen);
+      hwGrouped.sort(function (a, b) {
+        var ia = a.items[0], ib = b.items[0];
+        var ba = hwBucket(ia), bb = hwBucket(ib);
+        if (ba !== bb) { return ba - bb; }
+        if (ia.due !== ib.due && (ia.due || ib.due)) {
+          return String(ia.due || '9999-99-99').localeCompare(String(ib.due || '9999-99-99'));
+        }
+        if (!a.key !== !b.key) { return a.key ? -1 : 1; }
+        return String(ia.date || '').localeCompare(String(ib.date || ''));
+      });
+      var hwSec = el('<div class="fc-sec" data-fc-sec="homework"></div>');
+      hwSec.appendChild(el('<div class="fc-sec-head">'
+        + '<span class="fc-sec-title">作业</span>'
+        + '<span class="fc-sec-cnt"> · ' + hwOpen.length + '</span>'
+        + hwExtra + '</div>'));
+      var hwListEl = el('<div class="fc-sec-list hw-list"></div>');
+      var hwExpanded = !!focusMore.homework;
+      var hwLimit = (hwExpanded || hwOpen.length <= 5) ? hwOpen.length : 5;
+      var hwShown = 0;
+      for (var gi = 0; gi < hwGrouped.length && hwShown < hwLimit; gi++) {
+        var grp = hwGrouped[gi];
+        hwListEl.appendChild(hwGroupHead(grp));
+        for (var gj = 0; gj < grp.items.length && hwShown < hwLimit; gj++) {
+          hwListEl.appendChild(hwRow(grp.items[gj]));
+          hwShown++;
+        }
       }
-      return row;
-    });
-    if (hwSec) { bodyEl.appendChild(hwSec); }
+      hwSec.appendChild(hwListEl);
+      if (hwOpen.length > 5) {
+        var hwMoreBtn = el('<button class="fc-more" type="button">'
+          + (hwExpanded ? '收起' : ('展开其余 ' + (hwOpen.length - 5) + ' 项'))
+          + '</button>');
+        hwMoreBtn.addEventListener('click', function () {
+          focusMore.homework = !hwExpanded;
+          AR.Bridge.haptic('light', hwMoreBtn);
+          refreshHomework();
+        });
+        hwSec.appendChild(hwMoreBtn);
+      }
+      bodyEl.appendChild(hwSec);
+    }
 
     /* 分组 3：任务 + 底部「其他」折叠区 */
     var tkSec = buildFocusSec('tasks', '任务', plannedItems, '', function (it) {
@@ -1632,65 +1655,89 @@ var AR = window.AR || (window.AR = {});
     node.addEventListener('pointerleave', cancel);
   }
 
-  /** 日程行（日程模块用）：色标 + 标题 + 时间地点 + 倒数 + 星标状态 + 周表开关 */
-  function agendaRow(ev, today0) {
+  var lastPinAnim = { id: '', on: false, at: 0 };
+
+  /** 日程行（日程 / 聚焦模块共用）：色标 + 标题(星标)地点 + 时间/倒数 + 周表图钉开关 */
+  function agendaRow(ev, today0, opts) {
+    opts = opts || {};
+    var isStar = !!opts.star;
+    var noSwipe = !!(opts.noSwipe || isStar);
+    var noPin = !!opts.noPin;
     var t = AR.Store.eventType(ev.type);
     var d = U.parseDateKey(ev.date);
     var days = d ? Math.round((U.startOfDay(d).getTime() - today0) / 86400000) : null;
-    var dayTxt = days == null ? '' : (days > 0 ? '还有 ' + days + ' 天' : (days === 0 ? '今天' : '已过 ' + (-days) + ' 天'));
-    var dayCls = (days != null && days >= 0 && days <= 3) ? ' near' : (days != null && days < 0 ? ' past' : '');
-    var when = (d ? ((d.getMonth() + 1) + '/' + d.getDate()) : '') + (ev.start ? ' ' + ev.start : '');
-    var row = el('<div class="cm-line">'
+    var dayTxt = days == null ? '' : (days > 0 ? '还有 ' + days + ' 天' : (days === 0 ? (isStar ? '就是今天' : '今天') : '已过 ' + (-days) + ' 天'));
+    var dayCls = isStar
+      ? (days === 0 ? ' today' : ((days != null && days > 0 && days <= 3) ? ' near' : (days != null && days < 0 ? ' past' : '')))
+      : ((days != null && days >= 0 && days <= 3) ? ' near' : (days != null && days < 0 ? ' past' : ''));
+    var when = (d ? ((d.getMonth() + 1) + '/' + d.getDate()) : (ev.date || '')) + (ev.start ? ' ' + ev.start : '');
+    var pinCls = '';
+    if (!noPin && lastPinAnim.id && lastPinAnim.id === ev.id && (Date.now() - lastPinAnim.at) < 450) {
+      pinCls = lastPinAnim.on ? ' pin-anim-in' : ' pin-anim-out';
+      lastPinAnim.id = '';
+    }
+    var row = el('<div class="cm-line' + (isStar ? ' cm-line-star' : '') + '">'
       + '<span class="cm-tag" style="background:' + U.escapeHtml(t.hex) + '">' + U.escapeHtml(t.mark || '事') + '</span>'
       + '<span class="cm-name">' + U.escapeHtml(ev.title || '未命名')
+      + (isStar ? '<span class="cm-star-end" aria-hidden="true">★</span>' : '')
       + (ev.place ? '<span class="cm-sub">' + U.escapeHtml(ev.place) + '</span>' : '') + '</span>'
       + '<span class="cm-num">' + U.escapeHtml(when)
       + '<span class="cm-cd-day' + dayCls + '">'
       + U.escapeHtml(dayTxt) + '</span></span>'
-      + '<span class="cm-swipe-hint">归档</span>'
-      + '<button class="chip-btn cm-eye' + (ev.showOnTimetable ? ' on' : '')
-      + '" type="button" title="' + (ev.showOnTimetable ? '已在周表显示（点击隐藏）' : '点击显示在周表')
-      + '" aria-label="' + (ev.showOnTimetable ? '从周表隐藏' : '显示在周表')
-      + '" aria-pressed="' + (ev.showOnTimetable ? 'true' : 'false') + '">'
-      + arSvg(ev.showOnTimetable ? 'eyeOn' : 'eyeOff') + '</button></div>');
+      + (noSwipe ? '' : '<span class="cm-swipe-hint">归档</span>')
+      + (noPin ? ''
+        : ('<button class="chip-btn cm-eye' + (ev.showOnTimetable ? ' on' : '') + pinCls
+          + '" type="button" title="' + (ev.showOnTimetable ? '已在周表显示（点击隐藏）' : '点击显示在周表')
+          + '" aria-label="' + (ev.showOnTimetable ? '从周表隐藏' : '显示在周表')
+          + '" aria-pressed="' + (ev.showOnTimetable ? 'true' : 'false') + '">'
+          + arSvg('pin') + '</button>'))
+      + '</div>');
     row.addEventListener('click', function () {
       if (row.__swiped || row.__lpFired) { row.__swiped = false; row.__lpFired = false; return; }     // 刚划过或长按：不当作点击
       AR.Bridge.haptic('light', row);
       openEventForm(ev);
     });
-    row.querySelector('.cm-eye').addEventListener('click', function (e2) {
-      e2.stopPropagation();
-      patchEvent(ev, { showOnTimetable: !ev.showOnTimetable });
-      AR.Bridge.haptic('light', row);
-      afterEventChange();
-      toast(ev.showOnTimetable ? '已从周表隐藏' : '已显示在周表');
-    });
-    /**
-     * 普通日程：左右滑动 = 归档，长按 = 快捷菜单（共用 bindSwipeRow 同一套指针，不互相抢占）。
-     * 阻尼比作业那边明显大（跟手 0.78、橡皮筋 0.18、阈值 92px），
-     * 而且划到位先滑回原位、再弹确认 —— 不会一划就归档。
-     */
-    bindSwipeRow(row, {
-      max: 150, follow: 0.78, rubber: 0.18, threshold: 92,
-      holdMs: 450,
-      onHold: function () { openAgendaActions(ev); },
-      onCommit: function () {
-        confirmDanger({
-          title: '归档这条日程？', sub: ev.title || '',
-          text: '归档后会从日程和周表里隐藏，随时能在「已归档」里找回。',
-          okLabel: '确认归档',
-          onOk: function () {
-            patchEvent(ev, { archived: true });
-            AR.Bridge.haptic('medium', $('modalCard'));
-            afterEventChange();
-            toastUndo('已归档：' + (ev.title || ''), '撤销', function () {
-              patchEvent(ev, { archived: false });
+    if (!noPin) {
+      row.querySelector('.cm-eye').addEventListener('click', function (e2) {
+        e2.stopPropagation();
+        var nextOn = !ev.showOnTimetable;
+        lastPinAnim = { id: ev.id, on: nextOn, at: Date.now() };
+        patchEvent(ev, { showOnTimetable: nextOn });
+        AR.Bridge.haptic('light', row);
+        afterEventChange();
+        toast(nextOn ? '已显示在周表' : '已从周表隐藏');
+      });
+    }
+    if (noSwipe) {
+      bindAgendaLongPress(row, ev);
+    } else {
+      /**
+       * 普通日程：左右滑动 = 归档，长按 = 快捷菜单（共用 bindSwipeRow 同一套指针，不互相抢占）。
+       * 阻尼比作业那边明显大（跟手 0.78、橡皮筋 0.18、阈值 92px），
+       * 而且划到位先滑回原位、再弹确认 —— 不会一划就归档。
+       */
+      bindSwipeRow(row, {
+        max: 150, follow: 0.78, rubber: 0.18, threshold: 92,
+        holdMs: 450,
+        onHold: function () { openAgendaActions(ev); },
+        onCommit: function () {
+          confirmDanger({
+            title: '归档这条日程？', sub: ev.title || '',
+            text: '归档后会从日程和周表里隐藏，随时能在「已归档」里找回。',
+            okLabel: '确认归档',
+            onOk: function () {
+              patchEvent(ev, { archived: true });
+              AR.Bridge.haptic('medium', $('modalCard'));
               afterEventChange();
-            }, 5000);
-          }
-        });
-      }
-    });
+              toastUndo('已归档：' + (ev.title || ''), '撤销', function () {
+                patchEvent(ev, { archived: false });
+                afterEventChange();
+              }, 5000);
+            }
+          });
+        }
+      });
+    }
     return row;
   }
 
@@ -2119,26 +2166,9 @@ var AR = window.AR || (window.AR = {});
     return row;
   }
 
-  /** 星标行：类型色标 + 暖金底纹左线 + 星标徽章 + 倒数胶囊；不绑滑动手势 */
+  /** 星标行：主题色柔光高亮 + 四列与普通日程对齐；不绑滑动手势 */
   function starRow(ev, today0) {
-    var t = AR.Store.eventType(ev.type);
-    var d = U.parseDateKey(ev.date);
-    var days = d ? Math.round((U.startOfDay(d).getTime() - today0) / 86400000) : null;
-    var dayTxt = days == null ? '' : (days > 0 ? '还有 ' + days + ' 天' : (days === 0 ? '就是今天' : '已过 ' + (-days) + ' 天'));
-    var dt = (d ? ((d.getMonth() + 1) + '/' + d.getDate()) : ev.date) + (ev.start ? ' ' + ev.start : '');
-    var cls = days === 0 ? ' today' : ((days != null && days > 0 && days <= 3) ? ' near' : (days != null && days < 0 ? ' past' : ''));
-    var row = el('<div class="cm-line cm-line-star">'
-      + '<span class="cm-tag" style="background:' + U.escapeHtml(t.hex) + '">' + U.escapeHtml(t.mark || '事') + '</span>'
-      + '<span class="cm-name"><span class="cm-star-badge">★</span>' + U.escapeHtml(ev.title || '未命名')
-      + '<span class="cm-sub">' + U.escapeHtml(dt) + (ev.place ? ' · ' + U.escapeHtml(ev.place) : '') + '</span></span>'
-      + '<span class="cm-star-day cm-star-pill' + cls + '">' + U.escapeHtml(dayTxt) + '</span></div>');
-    row.addEventListener('click', function () {
-      if (row.__lpFired) { row.__lpFired = false; return; }
-      AR.Bridge.haptic('light', row);
-      openEventForm(ev);
-    });
-    bindAgendaLongPress(row, ev);
-    return row;
+    return agendaRow(ev, today0, { star: true, noSwipe: true });
   }
 
   function modSemester() {
@@ -13665,6 +13695,56 @@ var AR = window.AR || (window.AR = {});
       ]
     });
   }
+  /** 任务大卡长按打卡：90ms 起手缓冲后铺开浅主题色进度条，按满 520ms 触发打卡 */
+  function tkBindHoldPunch(line, onCommit) {
+    var graceTimer = null, fireTimer = null, clearTimer = null;
+    var moved = false, sx = 0, sy = 0;
+    function cancelHold() {
+      if (graceTimer) { clearTimeout(graceTimer); graceTimer = null; }
+      if (fireTimer) { clearTimeout(fireTimer); fireTimer = null; }
+      line.classList.remove('tk-holding');
+    }
+    line.addEventListener('pointerdown', function (e) {
+      if (e.button) { return; }
+      if (e.target && e.target.closest && e.target.closest('.tk-edit-btn, .tk-exp-btn')) { return; }
+      moved = false; sx = e.clientX || 0; sy = e.clientY || 0;
+      line.__lpFired = false;
+      if (clearTimer) { clearTimeout(clearTimer); clearTimer = null; }
+      cancelHold();
+      graceTimer = setTimeout(function () {
+        graceTimer = null;
+        if (moved) { return; }
+        line.classList.add('tk-holding');
+        fireTimer = setTimeout(function () {
+          fireTimer = null;
+          if (moved) { line.classList.remove('tk-holding'); return; }
+          line.__lpFired = true;
+          setTimeout(function () { line.__lpFired = false; }, 450);
+          AR.Bridge.haptic('medium', line);
+          onCommit();
+          clearTimer = setTimeout(function () {
+            clearTimer = null;
+            line.classList.remove('tk-holding');
+          }, 120);
+        }, 520);
+      }, 90);
+    });
+    line.addEventListener('pointermove', function (e) {
+      if (!graceTimer && !fireTimer) { return; }
+      if (Math.abs((e.clientX || 0) - sx) > 8 || Math.abs((e.clientY || 0) - sy) > 8) {
+        moved = true;
+        cancelHold();
+      }
+    });
+    line.addEventListener('pointerup', cancelHold);
+    line.addEventListener('pointercancel', cancelHold);
+    line.addEventListener('pointerleave', cancelHold);
+    line.addEventListener('contextmenu', function (e) {
+      if (!(e.target && e.target.closest && e.target.closest('.tk-edit-btn, .tk-exp-btn'))) {
+        e.preventDefault();
+      }
+    });
+  }
   function tkTaskLine(t, d) {
     d = d || new Date();
     var p = AR.Store.todoProgress(t, d);
@@ -13713,19 +13793,18 @@ var AR = window.AR || (window.AR = {});
     }
     /* 大迷你格：常驻 */
     html += tkMiniGrid(t);
-    html += '<span class="tk-hint">+' + tkSwipeTimes(t) + '</span>';
     html += '</div>';   /* 收尾 .tk-line（不再内联展开，改用详情弹窗） */
 
     var line = el(html);
     var headEl = line.querySelector('.tk-t2head');
 
-    /* 左右滑动即可 +N（与今日页任务条保持同一手势心智，不增加多余行内按钮） */
-    bindSwipeRow(line, { flyOut: false, onCommit: function () { tkPunch(t); } });
+    /* 任务模块内禁用左右划，改为长按打卡（带浅主题色背景进度条） */
+    tkBindHoldPunch(line, function () { tkPunch(t); });
 
     /* 点标题行 / 点「详情 ›」按钮 → 详细信息弹窗 */
     headEl.addEventListener('click', function (ev) {
-      if (line.__swiped || line.__lpFired || headEl.__lpFired) {
-        line.__swiped = false; line.__lpFired = false; headEl.__lpFired = false;
+      if (line.__lpFired || headEl.__lpFired) {
+        line.__lpFired = false; headEl.__lpFired = false;
         return;
       }
       if (ev.target.closest && ev.target.closest('.tk-edit-btn')) { return; }
@@ -13736,8 +13815,8 @@ var AR = window.AR || (window.AR = {});
     if (expBtn) {
       expBtn.addEventListener('click', function (ev) {
         ev.stopPropagation();
-        if (line.__swiped || line.__lpFired || headEl.__lpFired) {
-          line.__swiped = false; line.__lpFired = false; headEl.__lpFired = false;
+        if (line.__lpFired || headEl.__lpFired) {
+          line.__lpFired = false; headEl.__lpFired = false;
           return;
         }
         AR.Bridge.haptic('light', expBtn);
@@ -13749,8 +13828,6 @@ var AR = window.AR || (window.AR = {});
       AR.Bridge.haptic('light', ev.currentTarget);
       openTaskEdit(t);
     });
-    /* 长按标题行也能编辑（快捷方式） */
-    tkBindLongPress(headEl, function () { openTaskEdit(t); });
     return line;
   }
 
