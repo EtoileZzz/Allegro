@@ -1078,8 +1078,8 @@ var AR = window.AR || (window.AR = {});
     row.appendChild(el('<div class="q-item"><span class="q-label muted">' + esc(syncWhen) + '</span></div>'));
     var size = 0;
     try { size = (JSON.stringify(S).length / 1024).toFixed(1); } catch (e) { }
-    row.appendChild(el('<div class="q-item"><span class="q-label muted">数据约 ' + size + ' KB · '
-      + (syncReady ? '本机 + 端到端加密云同步' : '只存本机') + '</span></div>'));
+    row.appendChild(el('<div class="q-item"><span class="q-label muted">数据约 ' + size + ' KB'
+      + (syncReady ? ' · 本机 + 端到端加密云同步' : '') + '</span></div>'));
     return row;
   }
 
@@ -1345,6 +1345,7 @@ var AR = window.AR || (window.AR = {});
           if (bdOld) { bdOld.scrollTop = 0; }
           renderSettings();
           playSettingsEnter();
+          if (hit.cat.key === 'whisper') { maybePromptWhisperUnlock(); }
         });
         host.appendChild(b);
       })(hits[h]);
@@ -1407,6 +1408,24 @@ var AR = window.AR || (window.AR = {});
     else if (AR.UI.fadeInList) { AR.UI.fadeInList(grid, '.set-cat, .set-section'); }
   }
 
+  function maybePromptWhisperUnlock() {
+    var W = AR.Whisper;
+    if (!W || !W.openLock) { return; }
+    var trigger = function () {
+      if (settingsCat !== 'whisper') { return; }
+      var ls = W.lockState ? W.lockState() : null;
+      if (ls && ls.enabled && !ls.unlocked && (ls.hasPin || ls.bio)) {
+        W.openLock(
+          function () { renderSettings(); },
+          function () { if (settingsCat === 'whisper') { settingsGoHome(); } }
+        );
+      }
+    };
+    var ws = W.state ? W.state() : null;
+    if (ws && ws.theme) { trigger(); }
+    else if (W.whenReady) { W.whenReady(trigger); }
+  }
+
   function openSettingsCat(key) {
     if (settingsCat === 'whisper' && key !== 'whisper' && AR.Whisper && AR.Whisper.relock) {
       try { AR.Whisper.relock(); } catch (e) { }
@@ -1417,6 +1436,7 @@ var AR = window.AR || (window.AR = {});
     var b = $('settingsBody');
     if (b) { b.scrollTop = 0; }
     playSettingsEnter();
+    if (key === 'whisper') { maybePromptWhisperUnlock(); }
   }
 
   /** 从二级页回设置首页（返回条 / 返回键 / 侧滑都用它） */
@@ -4882,8 +4902,8 @@ function renderLongTaskList(host) {
     var trashN = (AR.Store.trashList ? AR.Store.trashList() : []).length;
     var cloudOn = !!(AR.Sync && AR.Sync.isConfigured && AR.Sync.isConfigured());
     box.appendChild(el('<p class="muted">课程 ' + liveCourses + ' 门 · 时段 ' + liveBlocks
-      + ' 条 · 变动 ' + liveOv + ' 条 · 数据量约 ' + size + ' KB（'
-      + (cloudOn ? '本机 + 端到端加密云同步' : '只存在本机') + '）'
+      + ' 条 · 变动 ' + liveOv + ' 条 · 数据量约 ' + size + ' KB'
+      + (cloudOn ? '（本机 + 端到端加密云同步）' : '')
       + (trashN ? ' · 回收站里还有 ' + trashN + ' 项' : '') + '</p>'));
     var row = el('<div class="row gap">'
       + '<button class="btn" type="button" id="stDemo">载入演示课表</button>'

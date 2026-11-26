@@ -1273,6 +1273,7 @@
     if (typeof pendingExternalCb === 'function') {
       var extCb = pendingExternalCb;
       pendingExternalCb = null;
+      pendingExternalCancelCb = null;
       pendingInternalCb = null;
       hideRootOnly();
       try { extCb(); } catch (eExt) { }
@@ -1294,6 +1295,7 @@
       lockPurpose = 'main';
       pendingSecretCb = null;
       pendingExternalCb = null;
+      pendingExternalCancelCb = null;
       pendingInternalCb = fn;
       pinStage = S.lock.hash ? 'verify' : 'set';
       pendChange = false;
@@ -1311,6 +1313,7 @@
   var lockPurpose = 'main';
   var pendingSecretCb = null;
   var pendingExternalCb = null;
+  var pendingExternalCancelCb = null;
   var pendingInternalCb = null;
   var bioTried = false;
   function canBio() {
@@ -1367,17 +1370,19 @@
     }
     return { isSetting: isSetting, bioAvail: bioAvail };
   }
-  function openLock(onSuccess) {
+  function openLock(onSuccess, onCancel) {
     if (typeof onSuccess === 'function') {
       whenReady(function () {
         if (!S.lock.enabled || session.unlocked) {
           try { onSuccess(); } catch (e0) { }
           return;
         }
+        try { applyTheme(); } catch (eTh) { }
         lockPurpose = 'main';
         pendingSecretCb = null;
         pendingInternalCb = null;
         pendingExternalCb = onSuccess;
+        pendingExternalCancelCb = (typeof onCancel === 'function') ? onCancel : null;
         pinStage = S.lock.hash ? 'verify' : 'set';
         pinFirst = '';
         pendChange = false;
@@ -6039,6 +6044,7 @@
     if ($('pinDots')) { $('pinDots').classList.remove('shake'); }
     pendingSecretCb = null;
     pendingExternalCb = null;
+    pendingExternalCancelCb = null;
     pendingInternalCb = null;
   }
   function closeRoot() {
@@ -6436,7 +6442,12 @@
         if ($('pinDots')) { $('pinDots').classList.remove('shake'); }
         show('shelf'); return true;
       }
+      var cancelCb = pendingExternalCancelCb;
+      pendingExternalCancelCb = null;
       closeRoot();
+      if (typeof cancelCb === 'function') {
+        try { cancelCb(); } catch (eCancel) { }
+      }
       return true;
     }
     var btn = BACK_BTN[cur] ? $(BACK_BTN[cur]) : null;
@@ -6516,17 +6527,17 @@
       var ent = S.entries.filter(function (x) { return x.id === eid; })[0];
       return ent ? formatEntryPlainText(ent, bookByIdAny(ent.bid), withMeta) : '';
     },
-    lock: function (onSuccess) {
-      if (typeof onSuccess === 'function') { openLock(onSuccess); return; }
+    lock: function (onSuccess, onCancel) {
+      if (typeof onSuccess === 'function') { openLock(onSuccess, onCancel); return; }
       var rt = $('whRoot'); if (rt) { rt.removeAttribute('hidden'); document.body.classList.add('wh-open'); }
-      lockPurpose = 'main'; pendingSecretCb = null; pendingExternalCb = null; pendingInternalCb = null;
+      lockPurpose = 'main'; pendingSecretCb = null; pendingExternalCb = null; pendingExternalCancelCb = null; pendingInternalCb = null;
       pinStage = (S && S.lock && S.lock.hash) ? 'verify' : 'set'; pendChange = false;
       openLock();
     },
     changePin: function () {
       whenReady(function () {
         var rt = $('whRoot'); if (rt) { rt.removeAttribute('hidden'); document.body.classList.add('wh-open'); }
-        lockPurpose = 'main'; pendingSecretCb = null; pendingExternalCb = null; pendingInternalCb = null;
+        lockPurpose = 'main'; pendingSecretCb = null; pendingExternalCb = null; pendingExternalCancelCb = null; pendingInternalCb = null;
         pendChange = !!(S && S.lock && S.lock.hash);
         pinStage = pendChange ? 'verify' : 'set';
         openLock();
@@ -6572,7 +6583,7 @@ window.AR.Whisper = {
     } catch (e) { }
   },
   apply: function () { try { window.__whisper.applyAll(); } catch (e) { } },
-  openLock: function (onSuccess) { try { window.__whisper.lock(onSuccess); } catch (e) { } },
+  openLock: function (onSuccess, onCancel) { try { window.__whisper.lock(onSuccess, onCancel); } catch (e) { } },
   changePin: function () { try { window.__whisper.changePin(); } catch (e) { } },
   relock: function () { try { window.__whisper.relock(); } catch (e) { } },
   lockState: function () { try { return window.__whisper.lockState(); } catch (e) { return { enabled: true, hasPin: false, bio: false, unlocked: false }; } },
