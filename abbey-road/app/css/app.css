@@ -4024,6 +4024,7 @@ body[data-perf] .tk-statpage .tk-spark polyline { stroke-dasharray: none; stroke
 /* 固定高度：切「年度 / 月度」时外框不动，只有内容区滚动 */
 .modal-card.modal-fixed { height: min(86vh, 780px); max-height: min(86vh, 780px); }
 .modal-card.modal-fixed .modal-scroll { flex: 1 1 auto; min-height: 0; }
+.modal-card.modal-fixed .modal-body { scrollbar-gutter: stable; }
 
 .tk-yr-seg { margin-bottom: 12px; }
 .tk-yr-kpis { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
@@ -4192,7 +4193,7 @@ body[data-heat="lg"] .tk-hdays i { height: 24px; line-height: 24px; }
 
 /* 热力图格子进场：从 0.7 倍淡进来，按列错峰（延迟在行内写） */
 .tk-statpage .tk-hcell { animation: tkHeatIn 260ms var(--ease-emphasized) both; }
-@keyframes tkHeatIn { from { opacity: 0; transform: scale(.7); } to { transform: none; } }
+@keyframes tkHeatIn { from { transform: scale(.9); } to { transform: none; } }
 @media (prefers-reduced-motion: reduce) {
   .tk-statpage .tk-hcell { animation: none !important; }
 }

@@ -1836,9 +1836,8 @@ var AR = window.AR || (window.AR = {});
       body.appendChild(el(legend + '</div>'));
     }
 
-    /* 滑块：月视图 / 时间轴 + 月/年报入口（不增加卡片按钮，在总览弹窗内提供发现入口） */
-    var segBar = el('<div style="display:flex;align-items:center;gap:8px;margin:12px 0 10px"></div>');
-    var seg = el('<div class="segmented" data-segkey="agv-tab" style="flex:1 1 auto;min-width:0;margin:0"></div>');
+    /* 滑块：月视图 / 时间轴 */
+    var seg = el('<div class="segmented" data-segkey="agv-tab" style="margin:12px 0 10px"></div>');
     [{ k: 'map', t: '月视图' }, { k: 'list', t: '时间轴' }].forEach(function (o) {
       var b = el('<button class="seg' + (AGV_TAB === o.k ? ' active' : '') + '" type="button">' + o.t + '</button>');
       b.addEventListener('click', function () {
@@ -1848,18 +1847,13 @@ var AR = window.AR || (window.AR = {});
         var sib = seg.querySelectorAll('.seg');
         for (var v = 0; v < sib.length; v++) { sib[v].classList.toggle('active', sib[v] === b); }
         syncSegPill(seg, true);
+        var mb = body.parentNode;
+        if (mb && mb.scrollTop) { mb.scrollTop = 0; }
         paint();
       });
       seg.appendChild(b);
     });
-    var yrBtn = el('<button class="chip-btn tk-yr-entry" type="button" style="flex:0 0 auto;white-space:nowrap">月/年报 ›</button>');
-    yrBtn.addEventListener('click', function () {
-      AR.Bridge.haptic('light', yrBtn);
-      openYearReport('agenda');
-    });
-    segBar.appendChild(seg);
-    segBar.appendChild(yrBtn);
-    body.appendChild(segBar);
+    body.appendChild(seg);
     var pane = el('<div class="agv-pane"></div>');
     body.appendChild(pane);
 
@@ -1914,8 +1908,8 @@ var AR = window.AR || (window.AR = {});
           });
         }
       }
-      if (AR.Motion && AR.Motion.pose) { try { AR.Motion.pose(pane, 'contentIn'); } catch (e) { } }
-      pane.className = 'agv-pane agv-in';
+      pane.className = 'agv-pane';
+      playContentIn(pane);
     }
     paint();
 
@@ -9351,22 +9345,26 @@ var AR = window.AR || (window.AR = {});
    */
   function playContentIn(node, name) {
     if (!node || !node.animate || !AR.Motion || !AR.Motion.get) { return; }
+    if (!node.isConnected) { return; }
     var m = AR.Motion.get(name || 'contentIn');
     if (!m || !m.dur) { return; }
     var speed = Number((S.settings.appearance && S.settings.appearance.animationSpeed) || 1) || 1;
-    var y = m.y || 0, x = m.x || 0;
-    var sc = (m.s == null ? 1 : m.s);
+    var y = Math.max(-6, Math.min(6, m.y || 0));
+    var x = Math.max(-10, Math.min(10, m.x || 0));
+    var scRaw = (m.s == null ? 1 : m.s);
+    var sc = scRaw === 1 ? 1 : Math.max(.99, Math.min(1.01, scRaw));
     var hold = (m.hold == null ? .5 : m.hold);
     var frames = (sc === 1 && !y && !x)
-      ? [{ opacity: .35, offset: 0 }, { opacity: 1, offset: hold }, { opacity: 1, offset: 1 }]
-      : [{ opacity: .35, transform: 'translate3d(' + x + 'px,' + y + 'px,0) scale(' + sc + ')', offset: 0 },
+      ? [{ opacity: .72, offset: 0 }, { opacity: 1, offset: hold }, { opacity: 1, offset: 1 }]
+      : [{ opacity: .72, transform: 'translate3d(' + x + 'px,' + y + 'px,0) scale(' + sc + ')', offset: 0 },
          { opacity: 1, transform: 'translate3d(0px,0px,0) scale(1)', offset: hold },
          { opacity: 1, transform: 'none', offset: 1 }];
     if (node.__cAnim) { try { node.__cAnim.cancel(); } catch (e) { } node.__cAnim = null; }
     try {
       node.__cAnim = node.animate(frames, {
-        duration: Math.round(m.dur / speed),
-        delay: 20,
+        duration: Math.round(Math.min(m.dur, 240) / speed),
+        delay: 0,
+        fill: 'backwards',
         easing: AR.Motion.ease(m.ease)
       });
     } catch (e) { }
@@ -9375,14 +9373,15 @@ var AR = window.AR || (window.AR = {});
   /** 行进场：按顺序错峰浮入（筛选切换后整块换列表时用；流畅模式/减弱动画下不播） */
   function tkFadeRows(scope) {
     if (!scope || !scope.querySelectorAll) { return; }
+    if (!scope.isConnected) { return; }
     var lvl = AR.Motion && AR.Motion.perfLevel ? AR.Motion.perfLevel() : 'full';
     if (lvl === 'min') { return; }
-    var nodes = scope.querySelectorAll('.hw-row, .tk-crow, .tk-ghead, .tk-kpi, .tk-hdetail');
+    var nodes = scope.querySelectorAll('.hw-row, .tk-crow');
     for (var i = 0; i < nodes.length; i++) {
       var el2 = nodes[i];
       if (!el2.animate) { continue; }
-      el2.animate([{ opacity: 0, transform: 'translateY(4px)' }, { opacity: 1, transform: 'none' }],
-        { duration: 190, delay: Math.min(i * 14, 260), easing: 'cubic-bezier(.2,.8,.2,1)', fill: 'both' });
+      el2.animate([{ opacity: .76, transform: 'translateY(3px)' }, { opacity: 1, transform: 'none' }],
+        { duration: 150, delay: Math.min(i * 10, 110), easing: 'cubic-bezier(.2,.8,.2,1)', fill: 'backwards' });
     }
     void lvl;
   }
@@ -9425,10 +9424,11 @@ var AR = window.AR || (window.AR = {});
 
   /** 重新画一页（数据、筛选、折叠、热力图选中都走这里），进场动画和任务数据分析一致 */
   function hwStatPaint(pageBox, api) {
+    var skipPage = !!arguments[2];
     var D = AR.Store.taskStats ? AR.Store.taskStats() : null;
     if (!D) { pageBox.innerHTML = '<p class="tk-muted">统计暂时算不出来。</p>'; return; }
     pageBox.innerHTML = hwStatPageHTML(D);
-    playContentIn(pageBox);
+    if (!skipPage) { playContentIn(pageBox); }
     hwStatBind(pageBox, api);
     tkFadeRows(pageBox);
   }
@@ -9519,7 +9519,7 @@ var AR = window.AR || (window.AR = {});
           var k = c.getAttribute('data-hk');
           HW_STAT.heat = (HW_STAT.heat === k) ? '' : k;
           AR.Bridge.haptic('light', c);
-          api.repaint();
+          api.repaint(true);
         });
       })(nodes[i]);
     }
@@ -9530,7 +9530,7 @@ var AR = window.AR || (window.AR = {});
         b.addEventListener('click', function () {
           HW_STAT.state = b.getAttribute('data-hs');
           AR.Bridge.haptic('light', b);
-          api.repaint();
+          api.repaint(true);
         });
       })(nodes[i]);
     }
@@ -9541,7 +9541,7 @@ var AR = window.AR || (window.AR = {});
         b.addEventListener('click', function () {
           HW_STAT.course = b.getAttribute('data-hc2');
           AR.Bridge.haptic('light', b);
-          api.repaint();
+          api.repaint(true);
         });
       })(nodes[i]);
     }
@@ -9667,15 +9667,9 @@ var AR = window.AR || (window.AR = {});
     if (!HW_STAT.page) { HW_STAT.page = 'overview'; }
     var st0 = AR.Store.taskStats ? AR.Store.taskStats() : { total: 0 };
     var body = el('<div class="tk-stats"></div>');
-    var segWrap = el('<div class="tk-tabs-seg" style="display:flex;align-items:center;gap:8px"></div>');
-    var seg = el('<div class="segmented" id="hwStatSeg" style="flex:1 1 auto;min-width:0"></div>');
-    var hwYrBtn = el('<button class="chip-btn tk-yr-entry" type="button" style="flex:0 0 auto;white-space:nowrap">月/年报 ›</button>');
-    hwYrBtn.addEventListener('click', function () {
-      AR.Bridge.haptic('light', hwYrBtn);
-      openYearReport('hw');
-    });
+    var segWrap = el('<div class="tk-tabs-seg"></div>');
+    var seg = el('<div class="segmented" id="hwStatSeg"></div>');
     segWrap.appendChild(seg);
-    segWrap.appendChild(hwYrBtn);
     body.appendChild(segWrap);
     var pageBox = el('<div class="tk-statpage" id="hwStatPage"></div>');
     body.appendChild(pageBox);
@@ -9692,7 +9686,7 @@ var AR = window.AR || (window.AR = {});
         return '';
       }
     };
-    function repaint() { hwStatPaint(pageBox, api); }
+    function repaint(skipPage) { hwStatPaint(pageBox, api, skipPage); }
     function setPage(k) {
       /* 换页就把展开状态归零：否则再进按课程点同一门课会先被判成「收起」 */
       HW_STAT.courseOpen = null;
@@ -9701,24 +9695,11 @@ var AR = window.AR || (window.AR = {});
         all[q].classList.toggle('active', all[q].getAttribute('data-page') === k);
       }
       syncSegPill(seg, true);
-      /** 切页：旧内容先淡出 90ms 再换，避免整块硬跳（v0.5.2a） */
-      var prev = pageBox;
-      var speed = Number((S.settings.appearance && S.settings.appearance.animationSpeed) || 1) || 1;
-      /* 上一次淡出还没播完就先撤掉：fill:both 会把容器钉在 opacity:0 */
       if (pageBox.__fadeAnim) { try { pageBox.__fadeAnim.cancel(); } catch (e) { } pageBox.__fadeAnim = null; }
-      if (prev.animate && !(AR.Motion && AR.Motion.perfLevel && AR.Motion.perfLevel() === 'min')) {
-        var a = prev.animate([{ opacity: 1 }, { opacity: 0 }], { duration: Math.round(90 / speed), easing: 'linear', fill: 'both' });
-        pageBox.__fadeAnim = a;
-        a.onfinish = function () {
-          try { a.cancel(); } catch (e) { }   /* 撤掉 fill，opacity 回到 1 */
-          pageBox.__fadeAnim = null;
-          HW_STAT.page = k;
-          repaint();
-        };
-      } else {
-        HW_STAT.page = k;
-        repaint();
-      }
+      var mb = body.parentNode;
+      if (mb && mb.scrollTop) { mb.scrollTop = 0; }
+      HW_STAT.page = k;
+      repaint();
     }
 
     for (var i = 0; i < HW_STAT_PAGES.length; i++) {
@@ -12284,17 +12265,8 @@ var AR = window.AR || (window.AR = {});
     YR.month = now.getMonth();
     YR.sel = '';
     var body = el('<div class="tk-yr"></div>');
-    var segWrap = el('<div class="tk-yr-seg" style="display:flex;align-items:center;gap:8px"><div class="segmented" id="yrSeg" style="flex:1 1 auto;min-width:0;margin:0"></div></div>');
+    var segWrap = el('<div class="tk-yr-seg"><div class="segmented" id="yrSeg"></div></div>');
     var seg = segWrap.firstChild;
-    var backLabel = YR.domain === 'agenda' ? '‹ 总览' : '‹ 统计';
-    var backBtn = el('<button class="chip-btn tk-yr-entry" type="button" style="flex:0 0 auto;white-space:nowrap">' + backLabel + '</button>');
-    backBtn.addEventListener('click', function () {
-      AR.Bridge.haptic('light', backBtn);
-      if (YR.domain === 'hw') { openHomeworkStats(); }
-      else if (YR.domain === 'todo') { openTaskStats(); }
-      else { openAgendaOverview(); }
-    });
-    segWrap.appendChild(backBtn);
     body.appendChild(segWrap);
     var pageBox = el('<div class="tk-statpage" id="yrPage"></div>');
     body.appendChild(pageBox);
@@ -12310,6 +12282,8 @@ var AR = window.AR || (window.AR = {});
           for (var q = 0; q < all.length; q++) { all[q].classList.toggle('active', all[q] === b); }
           syncSegPill(seg, true);
           AR.Bridge.haptic('light', b);
+          var mb = body.parentNode;
+          if (mb && mb.scrollTop) { mb.scrollTop = 0; }
           paint();
         });
         seg.appendChild(b);
@@ -13191,14 +13165,7 @@ var AR = window.AR || (window.AR = {});
   function openTaskStats() {
     var D = tkStatData();
     var body = el('<div class="tk-stats"></div>');
-    var segWrap = el('<div class="tk-tabs-seg" style="display:flex;align-items:center;gap:8px"><div class="segmented" id="tkStatSeg" style="flex:1 1 auto;min-width:0"></div></div>');
-    var tkYrBtn = el('<button class="chip-btn tk-yr-entry" type="button" style="flex:0 0 auto;white-space:nowrap">月/年报 ›</button>');
-    tkYrBtn.addEventListener('click', function () {
-      AR.Bridge.haptic('light', tkYrBtn);
-      openYearReport('todo');
-    });
-    segWrap.appendChild(tkYrBtn);
-    body.appendChild(segWrap);
+    body.appendChild(el('<div class="tk-tabs-seg"><div class="segmented" id="tkStatSeg"></div></div>'));
     var pageBox = el('<div class="tk-statpage" id="tkStatPage"></div>');
     body.appendChild(pageBox);
 
@@ -13215,6 +13182,8 @@ var AR = window.AR || (window.AR = {});
         var all = seg.querySelectorAll('.seg');
         for (var q = 0; q < all.length; q++) { all[q].classList.toggle('active', all[q] === b); }
         syncSegPill(seg, true);
+        var mb = body.parentNode;
+        if (mb && mb.scrollTop) { mb.scrollTop = 0; }
         paintPage();
       });
       seg.appendChild(b);
