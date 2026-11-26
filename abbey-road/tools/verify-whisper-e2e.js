@@ -1333,7 +1333,7 @@ const TOAST_INFO = `(function(){
       var hasPastHeadCls = !!(pastHead && pastHead.classList.contains('cm-group-head-past'));
       var hasPill = !!(pastHead && pastHead.querySelector('.cm-past-pill'));
       var hasRowPastCls = !!(pastGroup && pastGroup.querySelector('.cm-cd-day.past'));
-      var hasStarPastCls = !!card.querySelector('.cm-star-day.past');
+      var hasStarPastCls = !!card.querySelector('.cm-line-star .cm-cd-day.past, .cm-star-day.past');
       return {
         titles: titles,
         orderOk: starIdx >= 0 && pastIdx === starIdx + 1 && (todayIdx < 0 || pastIdx < todayIdx),
@@ -1466,7 +1466,7 @@ const TOAST_INFO = `(function(){
       var hwSec = card.querySelector('[data-fc-sec="homework"]');
       var hwRowsBefore = hwSec ? hwSec.querySelectorAll('.hw-row').length : 0;
       var firstHwText = hwSec && hwSec.querySelector('.hw-row .hw-text') ? hwSec.querySelector('.hw-row .hw-text').textContent : '';
-      var hasCourseBadge = !!(hwSec && hwSec.querySelector('.fc-hw-course'));
+      var hasCourseBadge = !!(hwSec && hwSec.querySelector('.hw-group, .fc-hw-course'));
       var moreBtn = hwSec ? hwSec.querySelector('.fc-more') : null;
       if (moreBtn) { moreBtn.click(); await new Promise(function(r){ setTimeout(r, 120); }); }
 
@@ -1778,8 +1778,8 @@ const TOAST_INFO = `(function(){
       await new Promise(function(r){ setTimeout(r, 200); });
       var evCard = document.querySelector('[data-hwnode="mod-events"]');
       var hasStarHead = !!(evCard && evCard.querySelector('.cm-group-head-star'));
-      var hasStarRow = !!(evCard && evCard.querySelector('.cm-line.cm-line-star .cm-star-badge'));
-      var hasStarPill = !!(evCard && evCard.querySelector('.cm-line.cm-line-star .cm-star-pill'));
+      var hasStarRow = !!(evCard && evCard.querySelector('.cm-line.cm-line-star .cm-star-end, .cm-line.cm-line-star .cm-star-badge'));
+      var hasStarPill = !!(evCard && evCard.querySelector('.cm-line.cm-line-star .cm-cd-day, .cm-line.cm-line-star .cm-star-pill'));
       return {
         todayStarStrip: !!todayStarStrip,
         hasStarHead: hasStarHead,

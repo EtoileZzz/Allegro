@@ -1892,12 +1892,11 @@ body[data-perf] .week-table .wt-day.today {
 .rail-table .wt-time .p { min-width: 13px; height: 12px; font-size: 8px; }
 .rail-table .wt-time .t { font-size: 9px; }
 .wt-time { overflow: hidden; }
-/* 紧凑行高（<48px）：折叠为「节次号 + 开始时间」，杜绝垂直溢出与裁切 */
-.week-table.wt-tight .wt-time { gap: 1px; padding: 1px; }
-.week-table.wt-tight .wt-time .range-line,
-.week-table.wt-tight .wt-time .t:last-child { display: none; }
-.week-table.wt-tight .wt-time .p { min-width: 14px; height: 13px; font-size: 8.5px; }
-.week-table.wt-tight .wt-time .t { font-size: 9px; line-height: 1.05; }
+/* 紧凑行高（<48px）：收紧节次号与时间字号，保证开始与结束时间都完整显示 */
+.week-table.wt-tight .wt-time { gap: 1px; padding: 1px 2px; }
+.week-table.wt-tight .wt-time .range-line { display: none; }
+.week-table.wt-tight .wt-time .p { min-width: 13px; height: 11px; font-size: 8px; padding: 0 2px; border-radius: 4px; }
+.week-table.wt-tight .wt-time .t { font-size: 8.5px; line-height: 1.02; }
 @media (max-width: 640px) {
   .week-table:not(.mini-table) {
     grid-template-columns: 36px repeat(7, minmax(48px, 1fr));
