@@ -5223,7 +5223,8 @@
     });
   }
   function openStandaloneAction(fn) {
-    var fromOutside = !currentScreen();
+    var curSc = currentScreen();
+    var fromOutside = !curSc || curSc === 'lock';
     requireUnlock(function () {
       if (fromOutside) {
         var rt = $('whRoot');
@@ -6483,7 +6484,8 @@
     persist: save,
     setState: function (o) { if (!o) { return; } S = normalize(o); save(); try { applyTheme(); } catch (e0) { } },
     trash: function () {
-      var fromOutside = !currentScreen();
+      var curSc = currentScreen();
+      var fromOutside = !curSc || curSc === 'lock';
       requireUnlock(function () { openTrash(fromOutside ? 'close' : ''); });
     },
     exportSheet: function () { openStandaloneAction(sheetExport); },
