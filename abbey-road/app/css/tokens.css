@@ -23,6 +23,10 @@
   --danger: #e5484d;
   --warn: #b45309;
   --success: #2fb37a;
+  --star: #9E7B42;
+  --star-soft: rgba(158, 123, 66, 0.10);
+  --star-badge: rgba(158, 123, 66, 0.16);
+  --star-stroke: rgba(158, 123, 66, 0.28);
   --blob-a: rgba(91, 141, 239, 0.30);
   --blob-b: rgba(122, 165, 246, 0.22);
   --blob-c: rgba(47, 179, 122, 0.16);
@@ -157,6 +161,10 @@ body[data-theme="dark"] {
   --text-tertiary: #8d96aa;
   --divider: rgba(255, 255, 255, 0.10);
   --warn: #f59e0b;
+  --star: #D4B47A;
+  --star-soft: rgba(212, 180, 122, 0.13);
+  --star-badge: rgba(212, 180, 122, 0.20);
+  --star-stroke: rgba(212, 180, 122, 0.32);
   --accent: #7aa5f6;
   --accent-soft: rgba(122, 165, 246, 0.18);
   --accent-glow: rgba(122, 165, 246, 0.22);
