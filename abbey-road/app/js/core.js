@@ -2105,8 +2105,9 @@ function todoLongList() { return todoDailyList(); }
     if (s.settings.appearance.overdueStyle === 'bar') { s.settings.appearance.overdueStyle = 'glow'; }
     /* v0.5.2a：作业热力图大小（sm = 12px 方格靠左；lg = 铺满宽度） */
     if (s.settings.appearance.heatSize !== 'lg') { s.settings.appearance.heatSize = 'sm'; }
-    /* 应用内字号档位（normal = 标准 / large = 偏大 / xl = 大） */
-    if (!{ normal: 1, large: 1, xl: 1 }[s.settings.appearance.fontScale]) {
+    /* 应用内字号档位（small = 小 / normal = 标准 / large = 大；旧版 xl 迁至 large） */
+    if (s.settings.appearance.fontScale === 'xl') { s.settings.appearance.fontScale = 'large'; }
+    if (!{ small: 1, normal: 1, large: 1 }[s.settings.appearance.fontScale]) {
       s.settings.appearance.fontScale = 'normal';
     }
     // v0.3.8：流畅模式（关闭 / 标准 / 深度），老数据补默认「关闭」

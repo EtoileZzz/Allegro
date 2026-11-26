@@ -777,7 +777,7 @@ ok('C14b Windows 四处版本号与 APP_VERSION 一致',
     && css5.indexOf('body[data-od="glow"] .hw-due.od') >= 0
     && core5.indexOf("overdueStyle: 'both'") >= 0
     && core5.indexOf("if (s.settings.appearance.overdueStyle === 'bar')") >= 0
-    && panels5.indexOf("{ label: '左侧投影', value: 'glow' }") >= 0
+    && panels5.indexOf('作业逾期强调') < 0
     && ui5.indexOf('function applyOdStyle()') >= 0);
   ok('C195 作业统计复用任务数据分析的组件、进场动画与弹窗宽度',
     ui5.indexOf('<div class="tk-statpage" id="hwStatPage"></div>') >= 0

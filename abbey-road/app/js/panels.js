@@ -1510,7 +1510,7 @@ var AR = window.AR || (window.AR = {});
       }
       grid.appendChild(host0);
     } else {
-      var host = el('<div class="set-detail" id="set-' + cat.key + '"></div>');
+      var host = el('<div class="set-detail' + (cat.panels.length === 1 ? ' is-single' : '') + '" id="set-' + cat.key + '"></div>');
       for (var p = 0; p < cat.panels.length; p++) { host.appendChild(cat.panels[p]()); }
       grid.appendChild(host);
     }
@@ -2037,7 +2037,7 @@ var AR = window.AR || (window.AR = {});
 
   function rowSwitch(label, desc, checked, onChange) {
     var node = el('<div class="setting-row"><div class="setting-text"><div class="t">' + esc(label) + '</div>'
-      + '<div class="d">' + esc(desc) + '</div></div>'
+      + (desc ? '<div class="d">' + esc(desc) + '</div>' : '') + '</div>'
       + '<label class="switch"><input type="checkbox"' + (checked ? ' checked' : '') + '>'
       + '<span class="track"></span><span class="knob"></span></label></div>');
     node.querySelector('input').addEventListener('change', function (ev) {
@@ -2126,19 +2126,18 @@ var AR = window.AR || (window.AR = {});
     });
     box.appendChild(acCp);
     box.appendChild(el('<div class="field-label" style="margin-top:14px">字号</div>'));
+    var curFs = (ap.fontScale === 'small' || ap.fontScale === 'large') ? ap.fontScale : (ap.fontScale === 'xl' ? 'large' : 'normal');
     box.appendChild(segmented([
+      { label: '小', value: 'small' },
       { label: '标准', value: 'normal' },
-      { label: '偏大', value: 'large' },
-      { label: '大', value: 'xl' }
-    ], (ap.fontScale === 'large' || ap.fontScale === 'xl') ? ap.fontScale : 'normal', function (v) {
+      { label: '大', value: 'large' }
+    ], curFs, function (v) {
       ap.fontScale = v;
       AR.Store.save(true);
       if (AR.UI.applyFontScale) { AR.UI.applyFontScale(); }
       AR.Bridge.haptic('medium', $('settingsGrid'));
-      AR.UI.toast(v === 'xl' ? '字号：大' : (v === 'large' ? '字号：偏大' : '字号：标准'));
+      AR.UI.toast(v === 'small' ? '字号：小' : (v === 'large' ? '字号：大' : '字号：标准'));
     }));
-    box.appendChild(el('<p class="muted" style="margin:6px 0 0;font-size:12px">'
-      + '放大应用内主要正文与列表字号；Android 端同时兼容系统字体缩放。</p>'));
     box.appendChild(el('<div class="field-label" style="margin-top:14px">质感模糊效果</div>'));
     box.appendChild(segmented([
       { label: '关闭', value: 'off' }, { label: '低', value: 'low' },
@@ -2163,37 +2162,6 @@ var AR = window.AR || (window.AR = {});
       AR.Bridge.haptic('medium', $('settingsGrid'));
       AR.UI.toast(v === 'blobs' ? '背景：柔光色块' : (v === 'plain' ? '背景：纯色' : '背景：主题色渐变'));
     }));
-    box.appendChild(el('<p class="muted" style="margin:6px 0 0;font-size:12px">'
-      + '色块 = 现在的柔光斑；纯色最干净（也最省电）；渐变用主题色的极淡底色，深色界面不至于太平。'
-      + '这三档都不影响毛玻璃和主题色。</p>'));
-
-    /**
-     * 流畅模式：功能完全不变，只是把开销大的光效 / 动效换便宜的等价物。
-     *   关闭 = 全部效果；标准 = 关质感模糊、光斑模糊、模糊类特效、主题墨滴；
-     *   深度 = 再去掉 3D 翻折与逐条错峰，时长收紧。
-     * 切换立刻生效（applyPerf 重挂 data-perf），存档进配置文件。
-     */
-    /**
-     * 作业逾期强调（v0.5.3）：作业行右侧那个红色截止日，逾期时怎么更醒目。
-     * both = 红底白字 + 行左侧投影（默认）；solid / glow / bold 只取其中一种。
-     * v0.5.2 的第二档是「左侧竖条」（2px 实线），看着像给整行镶了红边，
-     * v0.5.3 换成「左侧投影」：12px 宽、从红渐到透明，旧存档里的 bar 会迁成 glow。
-     */
-    box.appendChild(el('<div class="field-label" style="margin-top:14px">作业逾期强调</div>'));
-    box.appendChild(segmented([
-      { label: '红底白字', value: 'solid' },
-      { label: '左侧投影', value: 'glow' },
-      { label: '两者都要', value: 'both' },
-      { label: '加粗', value: 'bold' }
-    ], (ap.overdueStyle === 'solid' || ap.overdueStyle === 'glow' || ap.overdueStyle === 'bold') ? ap.overdueStyle : 'both', function (v) {
-      ap.overdueStyle = v;
-      AR.Store.save(true);
-      if (AR.UI.applyOdStyle) { AR.UI.applyOdStyle(); }
-      AR.Bridge.haptic('medium', $('settingsGrid'));
-      AR.UI.toast(v === 'solid' ? '逾期：红底白字' : v === 'glow' ? '逾期：行左侧投影' : v === 'bold' ? '逾期：日期加粗' : '逾期：红底白字 + 投影');
-    }));
-    box.appendChild(el('<p class="muted" style="margin:6px 0 0;font-size:12px">'
-      + '只影响作业行左边那层红光和右边那个红色截止日；没有截止日的作业不受影响。</p>'));
 
     box.appendChild(el('<div class="field-label" style="margin-top:14px">热力图大小</div>'));
     box.appendChild(segmented([
@@ -2206,8 +2174,6 @@ var AR = window.AR || (window.AR = {});
       AR.Bridge.haptic('medium', $('settingsGrid'));
       AR.UI.toast(v === 'lg' ? '热力图：大（铺满宽度）' : '热力图：小（12px 方格）');
     }));
-    box.appendChild(el('<p class="muted" style="margin:6px 0 0;font-size:12px">'
-      + '只影响作业统计 → 总览里那张 12 周热力图；小格子省地方，大格子更好点。</p>'));
 
     box.appendChild(el('<div class="field-label" style="margin-top:14px">流畅模式</div>'));
     box.appendChild(segmented([
@@ -2219,12 +2185,11 @@ var AR = window.AR || (window.AR = {});
       AR.UI.toast(v === 'full' ? '已关闭流畅模式，全部特效恢复'
         : v === 'lite' ? '流畅模式·标准：已关质感模糊效果与光效，保留全部动画'
           : '流畅模式·深度：动画与光效已精简，功能不受影响');
+      renderSettings();
     }));
-    box.appendChild(el('<p class="muted" style="margin:6px 0 0;font-size:12px">'
-      + '降低特效开销，让设备更流畅；功能完全不变，随时可切回。</p>'));
     if (ap.perfMode === 'lite' || ap.perfMode === 'min') {
       box.appendChild(el('<p class="muted" style="margin:6px 0 0;font-size:12px">'
-        + '此档下质感模糊效果与主题切换光效暂时失效（设置保留，切回「关闭」即恢复）。</p>'));
+        + '当前档位已关闭毛玻璃与切换光效（切回「关闭」即恢复）。</p>'));
     }
     box.appendChild(el('<div class="field-label" style="margin-top:14px">动画速度</div>'));
     box.appendChild(segmented([
@@ -2233,7 +2198,7 @@ var AR = window.AR || (window.AR = {});
       ap.animationSpeed = v; AR.Store.save(true); AR.UI.applyMotion();
       AR.Bridge.haptic('medium', $('settingsGrid'));
     }));
-    box.appendChild(rowSwitch('震动反馈', '重要操作（保存 / 删除 / 导航 / 聚焦）触发震动', S.settings.haptics.enabled, function (v) {
+    box.appendChild(rowSwitch('震动反馈', '', S.settings.haptics.enabled, function (v) {
       S.settings.haptics.enabled = v; AR.Store.save(true);
       if (v) { AR.Bridge.haptic('heavy', $('settingsGrid')); }
     }));
@@ -3287,10 +3252,8 @@ var AR = window.AR || (window.AR = {});
     var box = el('<div></div>');
     var ct = AR.UI.customTabCfg ? AR.UI.customTabCfg() : null;
     if (!ct) { return panel('我的页面', box, 'mine'); }
-    box.appendChild(el('<p class="muted" style="margin:6px 0 0">'
-      + '导入过课表之后，底栏的「导入」会变成「我的」—— 里面按你自己排的顺序显示这些模块。</p>'));
     box.appendChild(rowSwitch('自定义模块页',
-      '导入课表后把「导入」换成「我的」，模块自由组合',
+      '开启后底栏「导入」切换为「我的」',
       ct.enabled, function (v) {
         ct.enabled = v;
         AR.Store.save(true);
@@ -3302,40 +3265,102 @@ var AR = window.AR || (window.AR = {});
         renderSettings();
       }));
     var modBox = el('<div class="dev-modules"></div>');
-    modBox.appendChild(el('<div class="field-label" style="margin-top:8px">模块组成（按显示顺序）</div>'));
+    modBox.appendChild(el('<div class="field-label" style="margin-top:8px">已启用模块</div>'));
     var avail = AR.UI.CUSTOM_MODULES || [];
     var byKey = {};
     for (var mi = 0; mi < avail.length; mi++) { byKey[avail[mi].k] = avail[mi]; }
     var chosen = ct.modules || [];
+    function commitModOrder() {
+      var rows = modBox.querySelectorAll('.dev-row[data-mod]');
+      var next = [];
+      for (var ri2 = 0; ri2 < rows.length; ri2++) {
+        var mk = rows[ri2].getAttribute('data-mod');
+        if (mk) { next.push(mk); }
+      }
+      if (next.length && next.join(',') !== (ct.modules || []).join(',')) {
+        ct.modules = next;
+        AR.Store.save(true);
+        if (AR.UI.syncCustomTabNav) { AR.UI.syncCustomTabNav(); }
+      }
+    }
     for (var ci = 0; ci < chosen.length; ci++) {
       (function (key, idx) {
         var meta = byKey[key] || { t: key, d: '' };
-        var row = el('<div class="dev-row"><div class="dev-name">' + esc(meta.t)
+        var row = el('<div class="dev-row" data-mod="' + esc(key) + '">'
+          + '<button class="dev-drag" type="button" aria-label="上下拖动排序：' + esc(meta.t) + '" title="按住上下拖动排序">'
+          + '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true">'
+          + '<line x1="3" y1="4.5" x2="13" y2="4.5"/><line x1="3" y1="8" x2="13" y2="8"/><line x1="3" y1="11.5" x2="13" y2="11.5"/></svg></button>'
+          + '<div class="dev-name">' + esc(meta.t)
           + '<div class="muted" style="font-size:11px;font-weight:400">' + esc(meta.d) + '</div></div></div>');
-        var acts = el('<div class="row gap"></div>');
-        var up = el('<button class="chip-btn" type="button" title="上移">↑</button>');
-        up.disabled = idx === 0;
-        up.addEventListener('click', function () {
-          var m = ct.modules;
-          m.splice(idx, 1); m.splice(idx - 1, 0, key);
-          AR.Store.save(true); AR.Bridge.haptic('light', up); renderSettings();
+        var drag = row.querySelector('.dev-drag');
+        drag.addEventListener('pointerdown', function (ev) {
+          if (ev.button != null && ev.button !== 0 && ev.pointerType === 'mouse') { return; }
+          if (ev.preventDefault) { ev.preventDefault(); }
+          var active = true;
+          row.classList.add('dragging');
+          try { if (drag.setPointerCapture && ev.pointerId != null) { drag.setPointerCapture(ev.pointerId); } } catch (eCap) { }
+          AR.Bridge.haptic('light', drag);
+          function onMove(mv) {
+            if (!active) { return; }
+            var y = mv.clientY;
+            var rows = modBox.querySelectorAll('.dev-row[data-mod]');
+            for (var si = 0; si < rows.length; si++) {
+              var sib = rows[si];
+              if (sib === row) { continue; }
+              var rc = sib.getBoundingClientRect();
+              var mid = rc.top + rc.height / 2;
+              var rel = row.compareDocumentPosition(sib);
+              if ((rel & 4) && y > mid) {
+                modBox.insertBefore(sib, row);
+                AR.Bridge.haptic('light', row);
+                break;
+              }
+              if ((rel & 2) && y < mid) {
+                modBox.insertBefore(row, sib);
+                AR.Bridge.haptic('light', row);
+                break;
+              }
+            }
+          }
+          function onEnd() {
+            if (!active) { return; }
+            active = false;
+            row.classList.remove('dragging');
+            window.removeEventListener('pointermove', onMove);
+            window.removeEventListener('pointerup', onEnd);
+            window.removeEventListener('pointercancel', onEnd);
+            commitModOrder();
+          }
+          window.addEventListener('pointermove', onMove, { passive: true });
+          window.addEventListener('pointerup', onEnd);
+          window.addEventListener('pointercancel', onEnd);
         });
-        var down = el('<button class="chip-btn" type="button" title="下移">↓</button>');
-        down.disabled = idx === chosen.length - 1;
-        down.addEventListener('click', function () {
-          var m = ct.modules;
-          m.splice(idx, 1); m.splice(idx + 1, 0, key);
-          AR.Store.save(true); AR.Bridge.haptic('light', down); renderSettings();
+        drag.addEventListener('keydown', function (ev) {
+          var k2 = ev.key;
+          if (k2 !== 'ArrowUp' && k2 !== 'ArrowDown') { return; }
+          ev.preventDefault();
+          var prev = row.previousElementSibling;
+          var next = row.nextElementSibling;
+          if (k2 === 'ArrowUp' && prev && prev.classList.contains('dev-row')) {
+            modBox.insertBefore(row, prev);
+          } else if (k2 === 'ArrowDown' && next && next.classList.contains('dev-row')) {
+            modBox.insertBefore(next, row);
+          } else {
+            return;
+          }
+          commitModOrder();
+          AR.Bridge.haptic('light', drag);
+          try { drag.focus(); } catch (ef) { }
         });
         var rm = el('<button class="chip-btn" type="button">移除</button>');
         rm.addEventListener('click', function () {
-          ct.modules.splice(idx, 1);
+          var curIdx = ct.modules.indexOf(key);
+          if (curIdx >= 0) { ct.modules.splice(curIdx, 1); }
           AR.Store.save(true); AR.Bridge.haptic('light', rm);
           if (AR.UI.syncCustomTabNav) { AR.UI.syncCustomTabNav(); }
           renderSettings();
         });
-        acts.appendChild(up); acts.appendChild(down); acts.appendChild(rm);
-        row.appendChild(acts);
+        row.appendChild(rm);
         modBox.appendChild(row);
       })(chosen[ci], ci);
     }
@@ -3785,8 +3810,8 @@ function renderLongTaskList(host) {
 
     /* 添加：type=time 在 Android WebView 里会调起原生时间选择，不用自己写键盘 */
     if (times.length < maxTimes) {
-      var addRow = el('<div class="row gap" style="align-items:center;margin-top:6px"></div>');
-      var addInput = el('<input class="input" type="time" style="flex:1 1 auto;min-width:0">');
+      var addRow = el('<div class="row gap" style="align-items:center;flex-wrap:nowrap;margin-top:6px"></div>');
+      var addInput = el('<input class="input" type="time" style="width:auto;flex:1 1 auto;min-width:0">');
       var addBtn = el('<button class="btn sm" type="button">＋ 添加时间</button>');
       addRow.appendChild(addInput);
       addRow.appendChild(addBtn);

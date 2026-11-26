@@ -3127,7 +3127,7 @@ var AR = window.AR || (window.AR = {});
   function eventStrip(ev) {
     var t = AR.Store.eventType(ev.type);
     var tc = AR.Util.cssColor(t.hex);
-    var barC = ev.star ? '#D9A22B' : tc;
+    var barC = ev.star ? 'var(--star)' : tc;
     var node = el('<div class="strip ev-strip' + (ev.star ? ' ev-strip-star' : '') + '">'
       + '<span class="st-bar" style="background:' + barC + '"></span>'
       + '<div class="st-body">'
@@ -3315,9 +3315,10 @@ var AR = window.AR || (window.AR = {});
        * railBodyHeightOpen() 用 rectsFor(..., 'week', ...) 直接算展开态目标高度。
        */
       var railAvail = Math.max(0, railBodyHeightOpen(body) - 40);
+      var railW = Math.max(0, body.clientWidth);
       var railWrap = el('<div class="wt-scroll"></div>');
       railWrap.appendChild(weekTableNode(sem, Math.max(weekNo, 1),
-        { narrow: true, clickDays: true, fitH: railAvail, detailOnly: true }));
+        { narrow: true, clickDays: true, fitH: railAvail, fitW: railW, detailOnly: true }));
       /**
        * 横向滑动时课程卡片会钻到"悬停的时间列"下面（重叠），
        * 一旦重叠就把这一列切成毛玻璃（见 app.css 的 .wt-stuck）。
@@ -4443,9 +4444,16 @@ var AR = window.AR || (window.AR = {});
        */
       var mobileCols = typeof document !== 'undefined' && document.documentElement
         && document.documentElement.clientWidth <= 640;
-      var colMin = (narrow || mobileCols) ? 56 : 0;
-      table.style.gridTemplateColumns = (narrow ? '38px' : (mobileCols ? '42px' : '38px'))
-        + ' repeat(7, minmax(' + colMin + 'px, 1fr))';
+      var timeW = narrow ? 34 : (mobileCols ? 36 : 38);
+      var colMin = 0;
+      if (narrow || mobileCols) {
+        var boxW = (opts.fitW && opts.fitW > 180)
+          ? opts.fitW
+          : ((typeof document !== 'undefined' && document.documentElement ? document.documentElement.clientWidth : 375) - (narrow ? 56 : 40));
+        colMin = Math.max(42, Math.floor((boxW - timeW - 10) / 5));
+        table.style.minWidth = (timeW + dayNums.length * colMin + dayNums.length * 2) + 'px';
+      }
+      table.style.gridTemplateColumns = timeW + 'px repeat(' + dayNums.length + ', minmax(' + colMin + 'px, 1fr))';
       table.style.gridTemplateRows = 'auto ' + (evRow ? 'auto ' : '') + 'repeat(' + rows + ', ' + rowH + 'px)';
       table.style.setProperty('--wt-row', rowH + 'px');
       // 优先级：行高 < 48px 进入紧凑模式（wt-dense 保留单字星期，wt-tight 折叠节次+开始时间避免溢出）
@@ -4510,7 +4518,7 @@ var AR = window.AR || (window.AR = {});
             var t = AR.Store.eventType(ev.type);
             var tc = AR.Util.cssColor(t.hex);
             var chip = el('<button class="ev-chip' + (mini ? ' mini' : '') + (ev.star ? ' star' : '') + '" type="button"'
-              + ' style="background:' + tc + ';border-color:' + (ev.star ? '#D9A22B' : tc) + '" title="'
+              + ' style="background:' + tc + ';border-color:' + (ev.star ? 'var(--star)' : tc) + '" title="'
               + U.escapeHtml((ev.star ? '★ ' : '') + t.label + ' · ' + ev.title) + '">'
               + '<span class="mark">' + (ev.star ? '★' : t.mark) + '</span>'
               + (mini ? '' : '<span class="txt">' + U.escapeHtml(ev.title) + '</span>')
@@ -4687,7 +4695,8 @@ var AR = window.AR || (window.AR = {});
     wrap.innerHTML = '';
     // 把可用高度交给 weekTableNode，让它按"一屏放下整周"来算行高
     var avail = Math.max(0, wrap.clientHeight - 4);
-    var node = weekTableNode(sem, weekCursor, { fitH: avail });
+    var availW = Math.max(0, wrap.clientWidth - 4);
+    var node = weekTableNode(sem, weekCursor, { fitH: avail, fitW: availW });
     wrap.appendChild(node);
     if (!wrap.__wtStuckBound) {
       wrap.__wtStuckBound = true;
@@ -11809,10 +11818,12 @@ var AR = window.AR || (window.AR = {});
     document.body.setAttribute('data-bg', v);
   }
 
-  /** 字号缩放（设置 → 外观）：normal = 1 / large = 1.1 / xl = 1.2 */
+  /** 字号缩放（设置 → 外观）：small = 0.92 / normal = 1 / large = 1.1 */
   function fontScaleNum() {
     var v = appearanceCfg().fontScale;
-    return v === 'xl' ? 1.2 : (v === 'large' ? 1.1 : 1);
+    if (v === 'small') { return 0.92; }
+    if (v === 'large' || v === 'xl') { return 1.1; }
+    return 1;
   }
 
   function applyFontScale() {
