@@ -2081,8 +2081,10 @@ var AR = window.AR || (window.AR = {});
        * 以前这里是 applyTheme() + renderSettings()：整页重建会把刚起步的滑块动画
        * 一起删掉 —— 设置页的胶囊"永远是瞬移"就是这个原因。
        */
-      var sysDark = !!(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
-      if (AR.UI.themeSwitch) { AR.UI.themeSwitch(v === 'dark' || (v === 'system' && sysDark), 'click'); }
+      var targetDark = (AR.UI.effectiveDark && v === 'system')
+        ? AR.UI.effectiveDark()
+        : (v === 'dark' || (v === 'system' && !!(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches)));
+      if (AR.UI.themeSwitch) { AR.UI.themeSwitch(targetDark, 'click'); }
       else { AR.UI.applyTheme(); }
       syncWidgetAppearance();
     }));
@@ -3293,6 +3295,7 @@ var AR = window.AR || (window.AR = {});
         ct.enabled = v;
         AR.Store.save(true);
         if (AR.UI.syncCustomTabNav) { AR.UI.syncCustomTabNav(); }
+        syncWidgetAppearance();
         if (!v && AR.UI.currentView && AR.UI.currentView() === 'custom') { AR.UI.show('import'); }
         AR.Bridge.haptic('medium', $('settingsGrid'));
         AR.UI.toast(v ? '已开启：导入课表后「导入」会换成「我的」' : '已关闭：「导入」恢复');

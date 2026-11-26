@@ -1444,29 +1444,31 @@
   if ($('lockCancel')) {
     $('lockCancel').addEventListener('click', function () { backStep(); });
   }
-  document.addEventListener('keydown', function (ev) {
-    if (currentScreen() !== 'lock') { return; }
-    if (mask && mask.classList.contains('on')) { return; }
-    if (ev.ctrlKey || ev.metaKey || ev.altKey) { return; }
-    var tag = ev.target && ev.target.tagName ? String(ev.target.tagName).toUpperCase() : '';
-    if (tag === 'INPUT' || tag === 'TEXTAREA') { return; }
-    if (ev.key >= '0' && ev.key <= '9' && ev.key.length === 1) {
-      ev.preventDefault();
-      pushPinDigit(ev.key);
-      return;
-    }
-    if (ev.key === 'Backspace' || ev.key === 'Delete') {
-      ev.preventDefault();
-      if (!pinBusy && pin.length > 0) { pin = pin.slice(0, -1); renderPin(); }
-      return;
-    }
-    if (ev.key === 'Escape') {
-      ev.preventDefault();
-      if (ev.stopImmediatePropagation) { ev.stopImmediatePropagation(); }
-      ev.stopPropagation();
-      backStep();
-    }
-  }, true);
+  if (typeof document !== 'undefined' && document.addEventListener) {
+    document.addEventListener('keydown', function (ev) {
+      if (currentScreen() !== 'lock') { return; }
+      if (mask && mask.classList.contains('on')) { return; }
+      if (ev.ctrlKey || ev.metaKey || ev.altKey) { return; }
+      var tag = ev.target && ev.target.tagName ? String(ev.target.tagName).toUpperCase() : '';
+      if (tag === 'INPUT' || tag === 'TEXTAREA') { return; }
+      if (ev.key >= '0' && ev.key <= '9' && ev.key.length === 1) {
+        ev.preventDefault();
+        pushPinDigit(ev.key);
+        return;
+      }
+      if (ev.key === 'Backspace' || ev.key === 'Delete') {
+        ev.preventDefault();
+        if (!pinBusy && pin.length > 0) { pin = pin.slice(0, -1); renderPin(); }
+        return;
+      }
+      if (ev.key === 'Escape') {
+        ev.preventDefault();
+        if (ev.stopImmediatePropagation) { ev.stopImmediatePropagation(); }
+        ev.stopPropagation();
+        backStep();
+      }
+    }, true);
+  }
   function commitPin() {
     var entered = pin;
     if (entered.length < 6) { pinBusy = false; return; }
@@ -2428,18 +2430,20 @@
       if (!canStartOpen(e.target)) { return; }
       startOpen(e.clientX, e.clientY, false);
     });
-    window.addEventListener('pointermove', function (e) {
-      if (!st.tracking || st.isTouch || e.pointerType === 'touch') { return; }
-      moveDrag(e.clientX, e.clientY, e);
-    });
-    window.addEventListener('pointerup', function (e) {
-      if (!st.tracking || st.isTouch || e.pointerType === 'touch') { return; }
-      endDrag(e.clientX, e.clientY, false);
-    });
-    window.addEventListener('pointercancel', function (e) {
-      if (!st.tracking || st.isTouch || e.pointerType === 'touch') { return; }
-      endDrag(st.sx, st.sy, true);
-    });
+    if (typeof window !== 'undefined' && window.addEventListener) {
+      window.addEventListener('pointermove', function (e) {
+        if (!st.tracking || st.isTouch || e.pointerType === 'touch') { return; }
+        moveDrag(e.clientX, e.clientY, e);
+      });
+      window.addEventListener('pointerup', function (e) {
+        if (!st.tracking || st.isTouch || e.pointerType === 'touch') { return; }
+        endDrag(e.clientX, e.clientY, false);
+      });
+      window.addEventListener('pointercancel', function (e) {
+        if (!st.tracking || st.isTouch || e.pointerType === 'touch') { return; }
+        endDrag(st.sx, st.sy, true);
+      });
+    }
   })();
 
   /* ── 单条纯文本与排版卡片图片生成 ── */
