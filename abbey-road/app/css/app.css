@@ -415,6 +415,7 @@ body[data-theme="dark"] .tabbar .tab-pill {
    会在键盘聚焦的一瞬间突变成方角；outline 本来就跟随元素自身的圆角绘制。 */
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .zone:focus-visible { outline-offset: -3px; }
+.modal-card:focus, .modal-card:focus-visible, .ob-card:focus, .ob-card:focus-visible { outline: none; }
 
 .input, textarea.input, select.input {
   width: 100%; font: inherit; font-size: calc(13.5px * var(--fs-scale)); color: var(--text-primary);
@@ -897,7 +898,7 @@ body[data-perf][data-theme="dark"] .toast { background: #1c212b; }
 .week-strip {
   display: flex; gap: 6px; padding: 6px 8px; margin-bottom: 0;
   flex: 0 0 auto;                      /* 不能被下面的面板挤扁 */
-  overflow-x: auto; scrollbar-width: none;
+  overflow-x: auto; overflow-y: hidden; scrollbar-width: none;
   -webkit-overflow-scrolling: touch;
 }
 .week-strip::-webkit-scrollbar { height: 0; }
