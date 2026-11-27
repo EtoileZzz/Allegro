@@ -432,6 +432,7 @@ var APP_VERSION = '0.5.8';
       state = defaultState();
     }
     if (!state) { state = defaultState(); }
+    captureSettingsSnap(state);
     return state;
   }
 
@@ -1219,6 +1220,79 @@ var APP_VERSION = '0.5.8';
     return out;
   }
 
+  var PERSONALIZE_KEYS = [
+    'appearance', 'layout', 'schedule', 'nextAlert', 'haptics',
+    'notifications', 'widgets', 'trash', 'integration',
+    'experimental', 'course_list', 'homework'
+  ];
+  var settingsSnap = {};
+  var settingsMetaTick = 0;
+
+  function serializeSettingVal(v) {
+    return v === undefined ? '__UNDEF__' : JSON.stringify(v);
+  }
+
+  function nextSettingsTs() {
+    var now = Date.now();
+    if (now <= settingsMetaTick) { settingsMetaTick += 1; return settingsMetaTick; }
+    settingsMetaTick = now;
+    return now;
+  }
+
+  function captureSettingsSnap(s) {
+    var next = {};
+    var st = (s && s.settings) || {};
+    for (var i = 0; i < PERSONALIZE_KEYS.length; i++) {
+      var kk = PERSONALIZE_KEYS[i];
+      var val = st[kk];
+      if (val === undefined) { continue; }
+      if (val === null || typeof val !== 'object' || Array.isArray(val)) {
+        next[kk] = serializeSettingVal(val);
+        continue;
+      }
+      for (var f in val) {
+        if (!Object.prototype.hasOwnProperty.call(val, f)) { continue; }
+        if (val[f] === undefined) { continue; }
+        next[kk + '.' + f] = serializeSettingVal(val[f]);
+      }
+    }
+    settingsSnap = next;
+  }
+
+  function stampChangedSettings(s) {
+    if (!s || !s.settings) { return; }
+    if (!s.settingsMeta || typeof s.settingsMeta !== 'object' || Array.isArray(s.settingsMeta)) {
+      s.settingsMeta = {};
+    }
+    var st = s.settings;
+    var meta = s.settingsMeta;
+    var ts = 0;
+    function getTs() { if (!ts) { ts = nextSettingsTs(); } return ts; }
+    for (var i = 0; i < PERSONALIZE_KEYS.length; i++) {
+      var kk = PERSONALIZE_KEYS[i];
+      var val = st[kk];
+      if (val === undefined) { continue; }
+      if (val === null || typeof val !== 'object' || Array.isArray(val)) {
+        var ser = serializeSettingVal(val);
+        if (settingsSnap[kk] !== ser) {
+          meta[kk] = getTs();
+          settingsSnap[kk] = ser;
+        }
+        continue;
+      }
+      for (var f in val) {
+        if (!Object.prototype.hasOwnProperty.call(val, f)) { continue; }
+        if (val[f] === undefined) { continue; }
+        var mk = kk + '.' + f;
+        var fser = serializeSettingVal(val[f]);
+        if (settingsSnap[mk] !== fser) {
+          meta[mk] = getTs();
+          settingsSnap[mk] = fser;
+        }
+      }
+    }
+  }
+
   /**
    * 「仅数据」同步范围的指纹（v0.5.2）。
    * 只覆盖真正会同步的数据部分（去掉 settings / 导出时间 / 设备信息），
@@ -1228,7 +1302,18 @@ var APP_VERSION = '0.5.8';
     var o = {};
     for (var k in state) {
       if (!Object.prototype.hasOwnProperty.call(state, k)) { continue; }
-      if (k === 'settings' || k === 'exportedAt' || k === 'device' || k === 'appVersion') { continue; }
+      if (k === 'settings' || k === 'exportedAt' || k === 'device' || k === 'appVersion' || k === 'settingsMeta') { continue; }
+      o[k] = state[k];
+    }
+    return JSON.stringify(o);
+  }
+
+  function fullSig() {
+    stampChangedSettings(state);
+    var o = {};
+    for (var k in state) {
+      if (!Object.prototype.hasOwnProperty.call(state, k)) { continue; }
+      if (k === 'exportedAt' || k === 'device' || k === 'appVersion') { continue; }
       o[k] = state[k];
     }
     return JSON.stringify(o);
@@ -2321,6 +2406,7 @@ function todoLongList() { return todoDailyList(); }
     if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
     var write = function () {
       try {
+        stampChangedSettings(state);
         state.exportedAt = state.exportedAt; // 保持用户上次导出时间
         localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
     // v0.4.6：本地存盘成功后，通知云同步「有改动待推送」（没配置时是空操作）
@@ -2367,6 +2453,7 @@ function todoLongList() { return todoDailyList(); }
     if (keepDevice && dev) { fresh.device = dev; }
     if (ob) { fresh.settings.onboardingCompletedAt = ob; }
     replaceState(fresh);
+    captureSettingsSnap(state);
     save(true);
     return state;
   }
@@ -2382,6 +2469,7 @@ function todoLongList() { return todoDailyList(); }
       }
     } catch (e) { fresh = null; }
     if (fresh) { replaceState(fresh); }
+    captureSettingsSnap(state);
     return state;
   }
 
@@ -3651,6 +3739,7 @@ function todoLongList() { return todoDailyList(); }
   /* ── JSON 导入合并（规划文档 §5.5） ──────────────────────── */
 
   function exportPayload() {
+    stampChangedSettings(state);
     var copy = deepCopy(state);
     copy.exportedAt = new Date().toISOString();
     copy.appVersion = APP_VERSION;
@@ -4261,29 +4350,64 @@ function todoLongList() { return todoDailyList(); }
      *     它没写的字段保留本机值，不会被 undefined 冲掉；
      *   · 设备相关的 device / onboardingCompletedAt / update 不在清单里，永不导入。
      */
+  function shouldTakeSetting(prefer, localTs, remoteTs, lastSyncAt) {
+    if (prefer) { return true; }
+    if (remoteTs > 0 || localTs > 0) {
+      if (remoteTs > 0 && remoteTs >= localTs) { return true; }
+      if (remoteTs === 0 && lastSyncAt > 0 && localTs <= lastSyncAt) { return true; }
+      return false;
+    }
+    return true;
+  }
+
     if (incoming.settings && options.mergeSettings !== false) {
-      var PERSONALIZE_KEYS = [
-        'appearance', 'layout', 'schedule', 'nextAlert', 'haptics',
-        'notifications', 'widgets', 'trash', 'integration',
-        'experimental', 'course_list', 'homework'
-      ];
+      var sPrefer = !!options.preferIncoming;
+      var sLastSyncAt = Number(options.lastSyncAt) || 0;
+      if (!state.settingsMeta || typeof state.settingsMeta !== 'object' || Array.isArray(state.settingsMeta)) {
+        state.settingsMeta = {};
+      }
+      var incMeta = (incoming.settingsMeta && typeof incoming.settingsMeta === 'object' && !Array.isArray(incoming.settingsMeta))
+        ? incoming.settingsMeta
+        : {};
+      var lMeta = state.settingsMeta;
       for (var s = 0; s < PERSONALIZE_KEYS.length; s++) {
         var kk = PERSONALIZE_KEYS[s];
         var inc = incoming.settings[kk];
         if (inc === undefined || inc === null) { continue; }
         if (typeof inc !== 'object' || Array.isArray(inc)) {
-          state.settings[kk] = inc;          // 标量直接套用
+          var ltsS = Number(lMeta[kk]) || 0;
+          var rtsS = Number(incMeta[kk]) || 0;
+          if (shouldTakeSetting(sPrefer, ltsS, rtsS, sLastSyncAt)) {
+            state.settings[kk] = Array.isArray(inc) ? deepCopy(inc) : inc;
+            if (rtsS > 0) { lMeta[kk] = rtsS; } else if (sPrefer) { delete lMeta[kk]; }
+          }
           continue;
         }
         var target = state.settings[kk];
         if (!target || typeof target !== 'object' || Array.isArray(target)) {
-          state.settings[kk] = deepCopy(inc);
+          var nsHasNewer = false;
+          for (var nf in inc) {
+            if (!Object.prototype.hasOwnProperty.call(inc, nf) || inc[nf] === undefined) { continue; }
+            var nmk = kk + '.' + nf;
+            if (shouldTakeSetting(sPrefer, Number(lMeta[nmk]) || 0, Number(incMeta[nmk]) || 0, sLastSyncAt)) {
+              nsHasNewer = true;
+              if ((Number(incMeta[nmk]) || 0) > 0) { lMeta[nmk] = Number(incMeta[nmk]); }
+            }
+          }
+          if (nsHasNewer || sPrefer) {
+            state.settings[kk] = deepCopy(inc);
+          }
           continue;
         }
         for (var f in inc) {
           if (!Object.prototype.hasOwnProperty.call(inc, f)) { continue; }
           if (inc[f] === undefined) { continue; }
+          var mk = kk + '.' + f;
+          var lts = Number(lMeta[mk]) || 0;
+          var rts = Number(incMeta[mk]) || 0;
+          if (!shouldTakeSetting(sPrefer, lts, rts, sLastSyncAt)) { continue; }
           target[f] = deepCopy(inc[f]);      // 数组 / 子对象整体替换，不逐项纠结
+          if (rts > 0) { lMeta[mk] = rts; } else if (sPrefer) { delete lMeta[mk]; }
         }
       }
       // 「当前学期」只做纠偏：对方没有可用的学期时不要动本机
@@ -4291,6 +4415,7 @@ function todoLongList() { return todoDailyList(); }
       if (!state.settings.schedule.currentSemesterId) {
         delete state.settings.schedule.currentSemesterId;
       }
+      captureSettingsSnap(state);
     }
     if (Array.isArray(plan.dropLocalTombstones)) {
       for (i = 0; i < plan.dropLocalTombstones.length; i++) {
@@ -4924,6 +5049,7 @@ function todoLongList() { return todoDailyList(); }
     overrideOf: overrideOf, unlinkTaskFromNote: unlinkTaskFromNote,
     /* v0.5.2：仅数据同步范围的指纹 */
     dataSig: dataSig,
+    fullSig: fullSig,
     parseNoteTasks: parseNoteTasks, setTaskDone: setTaskDone, removeTask: removeTask,
     homeworkSettings: homeworkSettings, taskDoneDay: taskDoneDay,
     longTaskList: longTaskList, longTaskById: longTaskById, longTaskStats: longTaskStats,

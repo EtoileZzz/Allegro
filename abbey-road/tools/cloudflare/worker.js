@@ -17,6 +17,8 @@
  *   GET  /history?limit=20    历史版本列表（不含密文，只有版本号/大小/时间）
  *   GET  /blob/:ns            读命名空间密文（ns 白名单：whisper） → {ns, rev, updatedAt, envelope}
  *   PUT  /blob/:ns            条件写命名空间密文 → If-Match: <rev>；冲突 409
+ *   GET  /blob/:ns/history    命名空间历史版本列表
+ *   GET  /blob/:ns/rev/<n>    读命名空间某个历史版本
  *
  * 安全：
  *   · token 用长度固定 + 逐字节异或的常数时间比较
@@ -44,6 +46,35 @@ function parseIfMatch(request) {
   const n = Number(cleaned);
   if (!Number.isSafeInteger(n) || n < 0) { return { error: 'bad If-Match', status: 400 }; }
   return { rev: n };
+}
+
+function parseIfNoneMatch(request) {
+  const raw = request.headers.get('If-None-Match');
+  if (raw == null) { return null; }
+  const cleaned = String(raw).trim().replace(/^W\//i, '').replace(/^"+|"+$/g, '').trim();
+  if (!/^\d+$/.test(cleaned)) { return null; }
+  const n = Number(cleaned);
+  if (!Number.isSafeInteger(n) || n < 0) { return null; }
+  return n;
+}
+
+async function ensureMediaTable(env) {
+  await env.DB.prepare(
+    'CREATE TABLE IF NOT EXISTS whisper_media (id TEXT PRIMARY KEY, envelope TEXT NOT NULL, size INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL DEFAULT 0)'
+  ).run();
+}
+
+async function withMediaTable(env, fn) {
+  try {
+    return await fn();
+  } catch (err) {
+    const msg = String(err && err.message ? err.message : err);
+    if (/no such table/i.test(msg)) {
+      await ensureMediaTable(env);
+      return await fn();
+    }
+    throw err;
+  }
 }
 
 async function readCheckedBody(request, maxBytes) {
@@ -84,7 +115,7 @@ function corsHeaders(request) {
   const allow = origin === ALLOWED_ORIGIN ? origin : '';
   const h = {
     'Access-Control-Allow-Methods': 'GET, PUT, DELETE, OPTIONS',
-    'Access-Control-Allow-Headers': 'Authorization, If-Match, Content-Type',
+    'Access-Control-Allow-Headers': 'Authorization, If-Match, If-None-Match, Content-Type',
     'Access-Control-Max-Age': '86400',
     'Vary': 'Origin'
   };
@@ -145,8 +176,23 @@ export default {
 
     try {
       if (path === '/state' && request.method === 'GET') {
+        const inm = parseIfNoneMatch(request);
+        if (inm !== null) {
+          const meta = await env.DB.prepare('SELECT rev, updated_at FROM state WHERE id = 1').first();
+          const curRev = meta ? (Number(meta.rev) || 0) : 0;
+          if (curRev === inm) {
+            return new Response(null, {
+              status: 304,
+              headers: Object.assign({ 'Cache-Control': 'no-store', 'ETag': '"' + curRev + '"' }, cors)
+            });
+          }
+        }
         const row = await readState(env);
-        return json({ rev: row.rev, updatedAt: row.updated_at, envelope: row.envelope }, 200, cors);
+        return json(
+          { rev: row.rev, updatedAt: row.updated_at, envelope: row.envelope },
+          200,
+          Object.assign({ 'ETag': '"' + row.rev + '"' }, cors)
+        );
       }
 
       if (path === '/state' && request.method === 'PUT') {
@@ -195,51 +241,76 @@ export default {
       }
 
       if (path === '/blob/whisper/media') {
-        await env.DB.prepare(
-          'CREATE TABLE IF NOT EXISTS whisper_media (id TEXT PRIMARY KEY, envelope TEXT NOT NULL, size INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL DEFAULT 0)'
-        ).run();
-        if (request.method === 'GET') {
-          const rows = await env.DB.prepare('SELECT id, size, updated_at FROM whisper_media ORDER BY updated_at DESC').all();
-          const items = (rows && rows.results) ? rows.results : [];
-          return json({ ids: items.map((r) => r.id), items: items }, 200, cors);
-        }
-        if (request.method === 'DELETE') {
-          await env.DB.prepare('DELETE FROM whisper_media').run();
-          return json({ cleared: true }, 200, cors);
-        }
-        return json({ error: 'method not allowed' }, 405, cors);
+        return await withMediaTable(env, async () => {
+          if (request.method === 'GET') {
+            const rows = await env.DB.prepare('SELECT id, size, updated_at FROM whisper_media ORDER BY updated_at DESC').all();
+            const items = (rows && rows.results) ? rows.results : [];
+            return json({ ids: items.map((r) => r.id), items: items }, 200, cors);
+          }
+          if (request.method === 'DELETE') {
+            await env.DB.prepare('DELETE FROM whisper_media').run();
+            return json({ cleared: true }, 200, cors);
+          }
+          return json({ error: 'method not allowed' }, 405, cors);
+        });
       }
 
       const mMedia = /^\/blob\/whisper\/media\/([A-Za-z0-9_-]{4,64})$/.exec(path);
       if (mMedia) {
         const mid = mMedia[1];
-        await env.DB.prepare(
-          'CREATE TABLE IF NOT EXISTS whisper_media (id TEXT PRIMARY KEY, envelope TEXT NOT NULL, size INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL DEFAULT 0)'
-        ).run();
-        if (request.method === 'GET') {
-          const row = await env.DB.prepare('SELECT id, envelope, size, updated_at FROM whisper_media WHERE id = ?').bind(mid).first();
-          if (!row) { return json({ error: 'media not found' }, 404, cors); }
-          return json({ id: row.id, envelope: row.envelope, size: row.size, updatedAt: row.updated_at }, 200, cors);
-        }
-        if (request.method === 'PUT') {
-          const checked = await readCheckedBody(request, MEDIA_MAX_BYTES);
-          if (checked.error) { return json({ error: checked.error }, checked.status, cors); }
-          const { envelope, parsed } = checked;
-          if (!parsed || parsed.v !== 1 || parsed.ns !== 'whisper-media' || parsed.id !== mid || !parsed.ct || !parsed.iv || !parsed.salt) {
-            return json({ error: 'unsupported media envelope' }, 400, cors);
+        return await withMediaTable(env, async () => {
+          if (request.method === 'GET') {
+            const row = await env.DB.prepare('SELECT id, envelope, size, updated_at FROM whisper_media WHERE id = ?').bind(mid).first();
+            if (!row) { return json({ error: 'media not found' }, 404, cors); }
+            return json({ id: row.id, envelope: row.envelope, size: row.size, updatedAt: row.updated_at }, 200, cors);
           }
-          const now = Date.now();
-          const size = utf8Bytes(envelope);
-          await env.DB.prepare(
-            'INSERT OR REPLACE INTO whisper_media (id, envelope, size, updated_at) VALUES (?, ?, ?, ?)'
-          ).bind(mid, envelope, size, now).run();
-          return json({ id: mid, size: size, updatedAt: now }, 200, cors);
-        }
-        if (request.method === 'DELETE') {
-          await env.DB.prepare('DELETE FROM whisper_media WHERE id = ?').bind(mid).run();
-          return json({ id: mid, deleted: true }, 200, cors);
-        }
-        return json({ error: 'method not allowed' }, 405, cors);
+          if (request.method === 'PUT') {
+            const checked = await readCheckedBody(request, MEDIA_MAX_BYTES);
+            if (checked.error) { return json({ error: checked.error }, checked.status, cors); }
+            const { envelope, parsed } = checked;
+            if (!parsed || parsed.v !== 1 || parsed.ns !== 'whisper-media' || parsed.id !== mid || !parsed.ct || !parsed.iv || !parsed.salt) {
+              return json({ error: 'unsupported media envelope' }, 400, cors);
+            }
+            const now = Date.now();
+            const size = utf8Bytes(envelope);
+            await env.DB.prepare(
+              'INSERT OR REPLACE INTO whisper_media (id, envelope, size, updated_at) VALUES (?, ?, ?, ?)'
+            ).bind(mid, envelope, size, now).run();
+            return json({ id: mid, size: size, updatedAt: now }, 200, cors);
+          }
+          if (request.method === 'DELETE') {
+            await env.DB.prepare('DELETE FROM whisper_media WHERE id = ?').bind(mid).run();
+            return json({ id: mid, deleted: true }, 200, cors);
+          }
+          return json({ error: 'method not allowed' }, 405, cors);
+        });
+      }
+
+      const mBlobHist = /^\/blob\/([a-z0-9_-]{1,24})\/history$/.exec(path);
+      if (mBlobHist) {
+        const ns = mBlobHist[1];
+        if (!allowedNs(ns)) { return json({ error: 'unknown namespace' }, 404, cors); }
+        if (request.method !== 'GET') { return json({ error: 'method not allowed' }, 405, cors); }
+        const rawLimParam = url.searchParams.get('limit');
+        const rawLim = (rawLimParam == null || rawLimParam === '') ? 20 : Number(rawLimParam);
+        const limit = Math.min(50, Math.max(1, Number.isFinite(rawLim) ? Math.floor(rawLim) : 20));
+        const rows = await env.DB.prepare(
+          'SELECT rev, updated_at, LENGTH(envelope) AS size FROM blob_history WHERE ns = ? ORDER BY rev DESC LIMIT ?'
+        ).bind(ns, limit).all();
+        const list = (rows && rows.results) ? rows.results : [];
+        const cur = await env.DB.prepare('SELECT rev FROM blob_state WHERE ns = ?').bind(ns).first();
+        return json({ ns: ns, current: cur ? cur.rev : 0, items: list }, 200, cors);
+      }
+
+      const mBlobRev = /^\/blob\/([a-z0-9_-]{1,24})\/rev\/(\d+)$/.exec(path);
+      if (mBlobRev) {
+        const ns = mBlobRev[1];
+        if (!allowedNs(ns)) { return json({ error: 'unknown namespace' }, 404, cors); }
+        if (request.method !== 'GET') { return json({ error: 'method not allowed' }, 405, cors); }
+        const row = await env.DB.prepare('SELECT rev, envelope, updated_at FROM blob_history WHERE ns = ? AND rev = ?')
+          .bind(ns, Number(mBlobRev[2])).first();
+        if (!row) { return json({ error: 'rev not found' }, 404, cors); }
+        return json({ ns: ns, rev: row.rev, updatedAt: row.updated_at, envelope: row.envelope }, 200, cors);
       }
 
       const mBlob = /^\/blob\/([a-z0-9_-]{1,24})$/.exec(path);
@@ -248,8 +319,23 @@ export default {
         if (!allowedNs(ns)) { return json({ error: 'unknown namespace' }, 404, cors); }
 
         if (request.method === 'GET') {
+          const inm = parseIfNoneMatch(request);
+          if (inm !== null) {
+            const meta = await env.DB.prepare('SELECT rev, updated_at FROM blob_state WHERE ns = ?').bind(ns).first();
+            const curRev = meta ? (Number(meta.rev) || 0) : 0;
+            if (curRev === inm) {
+              return new Response(null, {
+                status: 304,
+                headers: Object.assign({ 'Cache-Control': 'no-store', 'ETag': '"' + curRev + '"' }, cors)
+              });
+            }
+          }
           const row = await readBlob(env, ns);
-          return json({ ns: ns, rev: row.rev, updatedAt: row.updated_at, envelope: row.envelope }, 200, cors);
+          return json(
+            { ns: ns, rev: row.rev, updatedAt: row.updated_at, envelope: row.envelope },
+            200,
+            Object.assign({ 'ETag': '"' + row.rev + '"' }, cors)
+          );
         }
 
         if (request.method === 'PUT') {

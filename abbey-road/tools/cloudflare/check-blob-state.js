@@ -2,8 +2,9 @@
 const fs = require('fs');
 const path = require('path');
 const sqlite = require('node:sqlite');
-const ACCT = process.env.CF_ACCOUNT || '2031b03dabe52e2dc3784cd248639518';
-const DB = process.env.CF_DB || '043e6fbb-8ea3-4cd0-8add-3c18e5cbb240';
+const ACCT = process.env.CF_ACCOUNT || '';
+const DB = process.env.CF_DB || '';
+const SCRIPT = process.env.CF_SCRIPT || 'abbeyroad-sync';
 const TOKEN = process.env.CF_TOKEN || process.env.CLOUDFLARE_API_TOKEN || '';
 
 async function d1(query, params = []) {
@@ -18,12 +19,12 @@ async function d1(query, params = []) {
 }
 
 (async () => {
-  if (!TOKEN) {
-    console.error('缺少 CF_TOKEN 环境变量');
+  if (!TOKEN || !ACCT || !DB) {
+    console.error('CF_TOKEN、CF_ACCOUNT、CF_DB 环境变量均须设置');
     process.exitCode = 1;
     return;
   }
-  const live = await fetch(`https://api.cloudflare.com/client/v4/accounts/${ACCT}/workers/scripts/abbeyroad-sync`,
+  const live = await fetch(`https://api.cloudflare.com/client/v4/accounts/${ACCT}/workers/scripts/${SCRIPT}`,
     { headers: { Authorization: 'Bearer ' + TOKEN } });
   if (!live.ok) {
     console.error('拉取线上 Worker 失败:', live.status);
