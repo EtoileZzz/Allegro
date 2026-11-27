@@ -284,7 +284,8 @@ var AR = window.AR || (window.AR = {});
    * 矩形来源只有一个（rectsFor），所以滑块微调、预设切换、聚焦放大
    * 走的是同一条路径，不会出现"某条路径忘了同步"的错位。
    */
-  function applyLayout(animate) {
+  function applyLayout(animate, opts) {
+    opts = opts || {};
     var el = Layout.el;
     if (!el) { return; }
     /**
@@ -313,15 +314,23 @@ var AR = window.AR || (window.AR = {});
     /**
      * 补间的起点要用"此刻真实画在哪"：
      * 连续快点时上一段动画可能只播到一半，如果拿 Layout.rects（上一次的
-     * 目标值）当起点，画面会瞬间跳一下再继续。这里只有需要动画时才去读一次
-     * 真实位置（4 次布局读取，一次点击的代价可以接受）。
+     * 目标值）当起点，画面会瞬间跳一下再继续。
+     * 若调用方（setExpanded）在改 DOM 前已经量好 opts.from，则直接复用，避免同一帧二次强制回流。
      */
-    var from = animate ? currentRects() : Layout.rects;
+    var from = animate ? (opts.from || currentRects()) : Layout.rects;
     Layout.rects = target;
     if (animate && from && from.week && target.week && from.next && target.next) {
-      morphRects(from, target, { collapse: !ex, expandKey: ex });
+      return morphRects(from, target, {
+        collapse: !ex,
+        expandKey: ex,
+        prevEx: opts.prevEx,
+        prevPreset: opts.prevPreset,
+        snapshots: opts.snapshots,
+        oldHtmls: opts.oldHtmls
+      });
     } else {
       setRects(target);
+      return null;
     }
   }
 
@@ -387,7 +396,20 @@ var AR = window.AR || (window.AR = {});
         z.style.removeProperty('--fs-scale');
       }
       var btn = z.querySelector('.zone-toggle');
-      if (btn) { btn.textContent = isOpen ? '✕' : '⤢'; }
+      if (btn) {
+        var wasOpen = btn.getAttribute('data-open') === '1';
+        btn.setAttribute('data-open', isOpen ? '1' : '0');
+        btn.setAttribute('title', isOpen ? '收起' : (key === 'next' ? '展开详情' : (key === 'week' ? '展开本周' : '展开今日')));
+        btn.setAttribute('aria-label', isOpen ? '收起' : (key === 'next' ? '展开详情' : (key === 'week' ? '展开本周' : '展开今日')));
+        btn.innerHTML = isOpen
+          ? '<svg class="zt-svg" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>'
+          : '<svg class="zt-svg" viewBox="0 0 16 16" aria-hidden="true"><path d="M6.2 2.8H2.8v3.4M9.8 13.2h3.4V9.8M2.8 2.8l4 4M13.2 13.2l-4-4" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+        if (wasOpen !== isOpen && !(AR.Motion && AR.Motion.reduceMotion && AR.Motion.reduceMotion())) {
+          btn.classList.remove('zt-anim');
+          void btn.offsetWidth;
+          btn.classList.add('zt-anim');
+        }
+      }
     }
   }
 
@@ -422,6 +444,7 @@ var AR = window.AR || (window.AR = {});
     var fx = (next && style && style.fx) || (zStyle && zStyle.fx);
     var skipFade = (style && !style.dur) || (zStyle && zStyle.content === 'none');
     if (skipFade && !fx) { return; }                 // 既不要淡入也没有特效 → 什么也不做
+    var prevEx = arguments[1] || null;
     for (var k in ZONE_IDS) {
       if (!Object.prototype.hasOwnProperty.call(ZONE_IDS, k)) { continue; }
       var node = $(ZONE_IDS[k]);
@@ -429,7 +452,7 @@ var AR = window.AR || (window.AR = {});
       var body = node.querySelector('.zone-body');
       if (!body || !body.animate) { continue; }
       if (body.__cAnim) { try { body.__cAnim.cancel(); } catch (e) { } body.__cAnim = null; }
-      var isNext = (k === next);
+      var isNext = next ? (k === next) : (k === prevEx);
       if (isNext && fx) { playContentFx(body, fx, zStyle, speed); }
       /**
        * 「本周概览」的内容是一张表格：整块淡入看不出结构，所以额外让
@@ -657,28 +680,203 @@ var AR = window.AR || (window.AR = {});
     applyLayout(false);          // 拖滑块要跟手，不做补间
   }
 
+  var ZONE_IDS = { week: 'zoneWeek', today: 'zoneToday', next: 'zoneNext' };
+  var SPECIAL_ZONE_STYLES = {
+    tileFlip: 1, tileMosaic: 1, origami: 1, depth: 1,
+    spotlight: 1, cascade: 1, sharedAxis: 1
+  };
+
+  function zoneBodyMode(k, ex, preset) {
+    if (!ex) { return 'normal'; }
+    if (ex === k) { return 'expanded'; }
+    var cm = compactZones(ex, preset);
+    return cm[k] ? 'compact' : 'normal';
+  }
+
+  function snapshotZoneKeys(zoneEl) {
+    var inner = zoneEl ? zoneEl.querySelector('.zone-inner') : null;
+    var body = zoneEl ? zoneEl.querySelector('.zone-body') : null;
+    if (!inner || !body) { return {}; }
+    var ir = inner.getBoundingClientRect();
+    var els = body.querySelectorAll('[data-fk]');
+    var map = {};
+    for (var i = 0; i < els.length; i++) {
+      var r = els[i].getBoundingClientRect();
+      if (r.width > 0 && r.height > 0) {
+        map[els[i].getAttribute('data-fk')] = {
+          x: r.left - ir.left,
+          y: r.top - ir.top,
+          w: r.width,
+          h: r.height
+        };
+      }
+    }
+    return map;
+  }
+
+  function clearZoneGhosts(root) {
+    var scope = root || Layout.el || document;
+    if (!scope || !scope.querySelectorAll) { return; }
+    var gs = scope.querySelectorAll('.zone-body-ghost');
+    for (var i = 0; i < gs.length; i++) {
+      if (gs[i].__gAnim) { try { gs[i].__gAnim.cancel(); } catch (e) { } }
+      if (gs[i].parentNode) { gs[i].parentNode.removeChild(gs[i]); }
+    }
+  }
+
+  function appendBodyGhost(node, oldHtml, newMode, speed) {
+    if (!oldHtml || !node) { return; }
+    var inner = node.querySelector('.zone-inner');
+    var body = node.querySelector('.zone-body');
+    if (!inner || !body || !body.animate) { return; }
+    var ghost = document.createElement('div');
+    ghost.className = 'zone-body-ghost';
+    ghost.setAttribute('aria-hidden', 'true');
+    ghost.style.left = body.offsetLeft + 'px';
+    ghost.style.top = body.offsetTop + 'px';
+    ghost.style.width = body.offsetWidth + 'px';
+    ghost.style.height = body.offsetHeight + 'px';
+    ghost.innerHTML = oldHtml;
+    inner.appendChild(ghost);
+    if (ghost.animate) {
+      var sc = (newMode === 'expanded') ? 1.02 : 0.97;
+      var anim = ghost.animate(
+        [{ opacity: 1, transform: 'scale(1)' }, { opacity: 0, transform: 'scale(' + sc + ')' }],
+        { duration: Math.max(80, Math.round(135 / (speed || 1))), easing: 'cubic-bezier(.4,0,1,1)', fill: 'forwards' }
+      );
+      ghost.__gAnim = anim;
+      anim.onfinish = function () {
+        ghost.__gAnim = null;
+        if (ghost.parentNode) { ghost.parentNode.removeChild(ghost); }
+      };
+    }
+  }
+
+  function playZoneContentTransition(next, prevEx, prevPreset, oldHtmls, oldSnapshots, dur, ease, speed) {
+    var rm = !!(AR.Motion && AR.Motion.reduceMotion && AR.Motion.reduceMotion());
+    if (rm || !(dur > 0)) { return; }
+    var ap = (S && S.settings && S.settings.appearance) || {};
+    var modeCfg = ap.zoneContentMode === 'flip' ? 'flip' : 'crossfade';
+    var nextPreset = Layout.preset;
+
+    for (var k in ZONE_IDS) {
+      if (!Object.prototype.hasOwnProperty.call(ZONE_IDS, k)) { continue; }
+      var node = $(ZONE_IDS[k]);
+      var body = node ? node.querySelector('.zone-body') : null;
+      var inner = node ? node.querySelector('.zone-inner') : null;
+      if (!node || !body || !inner) { continue; }
+      var oldMode = zoneBodyMode(k, prevEx, prevPreset);
+      var newMode = zoneBodyMode(k, next, nextPreset);
+      if (oldMode === newMode) { continue; }
+
+      if (body.__cAnim) { try { body.__cAnim.cancel(); } catch (e) { } body.__cAnim = null; }
+      var matchedCount = 0;
+
+      if (modeCfg === 'flip' && oldSnapshots && oldSnapshots[k]) {
+        var oldMap = oldSnapshots[k];
+        var ir = inner.getBoundingClientRect();
+        var newEls = body.querySelectorAll('[data-fk]');
+        for (var i = 0; i < newEls.length; i++) {
+          var elNode = newEls[i];
+          var fk = elNode.getAttribute('data-fk');
+          var prevR = oldMap[fk];
+          if (!prevR || !elNode.animate) { continue; }
+          matchedCount++;
+          var nextR = elNode.getBoundingClientRect();
+          if (!nextR.width || !nextR.height) { continue; }
+          var dx = prevR.x - (nextR.left - ir.left);
+          var dy = prevR.y - (nextR.top - ir.top);
+          var sx = prevR.w / nextR.width;
+          var sy = prevR.h / nextR.height;
+          if (Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5 && Math.abs(sx - 1) < 0.02 && Math.abs(sy - 1) < 0.02) { continue; }
+          if (elNode.__fAnim) { try { elNode.__fAnim.cancel(); } catch (e) { } }
+          elNode.style.transformOrigin = '0 0';
+          elNode.__fAnim = elNode.animate(
+            [
+              { transform: 'translate3d(' + dx.toFixed(2) + 'px,' + dy.toFixed(2) + 'px,0) scale(' + sx.toFixed(4) + ',' + sy.toFixed(4) + ')' },
+              { transform: 'none' }
+            ],
+            { duration: dur, easing: ease, fill: 'none' }
+          );
+          elNode.__fAnim.onfinish = (function (target) {
+            return function () { target.__fAnim = null; target.style.transformOrigin = ''; };
+          })(elNode);
+        }
+        if (matchedCount > 0) {
+          var extras = body.querySelectorAll('[data-zone-extra="1"]');
+          for (var j = 0; j < extras.length; j++) {
+            if (!extras[j].animate) { continue; }
+            extras[j].animate(
+              [{ opacity: 0, transform: 'translate3d(0,-6px,0) scale(0.97)' }, { opacity: 1, transform: 'none' }],
+              { duration: Math.round(240 / speed), delay: Math.round(60 / speed), easing: 'cubic-bezier(.18,1,.28,1)', fill: 'backwards' }
+            );
+          }
+          continue;
+        }
+      }
+
+      if (oldHtmls && oldHtmls[k]) {
+        appendBodyGhost(node, oldHtmls[k], newMode, speed);
+      }
+      if (body.animate) {
+        body.__cAnim = body.animate(
+          [
+            { opacity: 0, transform: newMode === 'expanded' ? 'translate3d(0,8px,0) scale(0.985)' : 'translate3d(0,4px,0) scale(0.99)' },
+            { opacity: 1, transform: 'none' }
+          ],
+          { duration: Math.round(250 / speed), delay: Math.round(40 / speed), easing: 'cubic-bezier(.18,1,.28,1)', fill: 'backwards' }
+        );
+        body.__cAnim.onfinish = (function (b) { return function () { b.__cAnim = null; }; })(body);
+      }
+    }
+  }
+
   /**
    * 展开/收起某一栏（'week' | 'today' | 'next' | null）。
    * 展开的栏会放大细化，另外两栏同时缩小简略。
    *
-   * 顺序很重要：先换内容 → 再从旧矩形补间到新矩形 → 最后让内容浮入。
-   * 这样点击那一帧里没有任何"半成品"被画出来（同一帧内的改动不会被合成）。
+   * 顺序很重要：在改动任何 DOM 前读旧矩形与旧内容快照 → 换内容 → 从旧矩形补间到新矩形（锁定内层最终尺寸）→ 播内容衔接。
+   * 避免强制同步回流并保证回弹结束 0px 落位。
    */
   function setExpanded(zone) {
     if (Layout.expanded === zone) { zone = null; }   // 再点一次同一栏 = 收起
+    var prevEx = Layout.expanded;
+    var prevPreset = resolvedPreset();
+    var fromRects = currentRects();
+    var ap = (S && S.settings && S.settings.appearance) || {};
+    var isFlip = ap.zoneContentMode === 'flip';
+    var oldHtmls = {}, oldSnapshots = {};
+    for (var zk in ZONE_IDS) {
+      if (!Object.prototype.hasOwnProperty.call(ZONE_IDS, zk)) { continue; }
+      var zNode = $(ZONE_IDS[zk]);
+      var zBody = zNode ? zNode.querySelector('.zone-body') : null;
+      if (zBody) { oldHtmls[zk] = zBody.innerHTML; }
+      if (isFlip && zNode) { oldSnapshots[zk] = snapshotZoneKeys(zNode); }
+    }
+    clearZoneGhosts();
+
     Layout.expanded = zone;
     document.body.setAttribute('data-expand', zone || 'off');
     // 视觉脉冲（scale）会和几何补间抢同一个元素，导致头 140ms 动画被顶掉、随后突然跳一下。
     // 这里只保留震动 / 提示音，视觉反馈交给放大动画本身。
     AR.Bridge.haptic(zone ? 'medium' : 'light', false);
     updateZoneClasses(zone, Layout.preset);
-    renderToday();                    // 先把内容换成新状态
-    applyLayout(true);                // 三栏矩形非线性补间
-    playZoneContent(zone);            // 内容浮入（纯 opacity / transform）
+    renderToday({ fromExpand: true });               // 先把内容换成新状态
+    var timing = applyLayout(true, {
+      from: fromRects,
+      prevEx: prevEx,
+      prevPreset: prevPreset,
+      snapshots: oldSnapshots,
+      oldHtmls: oldHtmls
+    });
+    var zObj = (AR.Motion && AR.Motion.get) ? AR.Motion.get('zoneFocus') : null;
+    if (zObj && SPECIAL_ZONE_STYLES[zObj.k]) {
+      playZoneContent(zone, prevEx);
+    } else if (timing) {
+      playZoneContentTransition(zone, prevEx, prevPreset, oldHtmls, oldSnapshots, timing.dur, timing.ease, timing.speed);
+    }
     syncDayPillSoon();                // 卡片尺寸变了，日期滑块要重新贴一次
   }
-
-  var ZONE_IDS = { week: 'zoneWeek', today: 'zoneToday', next: 'zoneNext' };
 
   function sameRect(a, b) {
     return Math.abs(a.x - b.x) < 0.5 && Math.abs(a.y - b.y) < 0.5
@@ -692,6 +890,8 @@ var AR = window.AR || (window.AR = {});
    */
   function clearMorph(node) {
     if (!node) { return; }
+    node.classList.remove('zone-morphing');
+    clearZoneGhosts(node);
     if (node.__morph) { try { node.__morph.cancel(); } catch (e) { } node.__morph = null; }
     if (node.__frozenInner) {
       var f = node.__frozenInner;
@@ -704,9 +904,12 @@ var AR = window.AR || (window.AR = {});
       f.style.flex = '';
     }
     var gl = glassOf(node);
-    if (gl && gl.__glassAnim) {
-      try { gl.__glassAnim.cancel(); } catch (e) { }
-      gl.__glassAnim = null;
+    if (gl) {
+      if (gl.__glassAnim) {
+        try { gl.__glassAnim.cancel(); } catch (e) { }
+        gl.__glassAnim = null;
+      }
+      gl.style.transform = '';
     }
   }
 
@@ -715,21 +918,26 @@ var AR = window.AR || (window.AR = {});
    *
    * 这是"框在长、字在跳"的根治办法：内容一次性按最终宽度排好版，
    * 动画期间它一动不动，只是被父级的 overflow:hidden 一点点露出来。
-   * left/top 用栏自身的内边距，所以解冻后和正常流量布局完全对齐（不会跳）。
+   * left/top 用栏自身的内边距，严格扣除边框宽，解冻后与正常流量布局误差 0px。
    */
-  function freezeInner(node, rect) {
+  function freezeInner(node, rect, metrics) {
     var inner = node.querySelector ? node.querySelector('.zone-inner') : null;
     if (!inner) { return; }
-    var cs = getComputedStyle(node);
-    var padL = parseFloat(cs.paddingLeft) || 0;
-    var padT = parseFloat(cs.paddingTop) || 0;
-    var bw = (parseFloat(cs.borderLeftWidth) || 0) + (parseFloat(cs.borderRightWidth) || 0);
-    var bh = (parseFloat(cs.borderTopWidth) || 0) + (parseFloat(cs.borderBottomWidth) || 0);
+    var m = metrics;
+    if (!m) {
+      var cs = getComputedStyle(node);
+      m = {
+        padL: parseFloat(cs.paddingLeft) || 0,
+        padT: parseFloat(cs.paddingTop) || 0,
+        bw: (parseFloat(cs.borderLeftWidth) || 0) + (parseFloat(cs.borderRightWidth) || 0),
+        bh: (parseFloat(cs.borderTopWidth) || 0) + (parseFloat(cs.borderBottomWidth) || 0)
+      };
+    }
     inner.style.position = 'absolute';
-    inner.style.left = padL + 'px';
-    inner.style.top = padT + 'px';
-    inner.style.width = Math.max(40, rect.w - bw - padL * 2) + 'px';
-    inner.style.height = Math.max(40, rect.h - bh - padT * 2) + 'px';
+    inner.style.left = m.padL + 'px';
+    inner.style.top = m.padT + 'px';
+    inner.style.width = Math.max(40, rect.w - m.bw - m.padL * 2) + 'px';
+    inner.style.height = Math.max(40, rect.h - m.bh - m.padT * 2) + 'px';
     inner.style.flex = 'none';
     node.__frozenInner = inner;
   }
@@ -749,19 +957,15 @@ var AR = window.AR || (window.AR = {});
       gl.style.top = '0px';
       gl.style.width = r.w + 'px';
       gl.style.height = r.h + 'px';
+      gl.style.transform = '';
     }
   }
 
   /**
-   * 毛玻璃层的"冻结"动画。
+   * 毛玻璃层的"冻结"动画（GPU translate3d）。
    *
-   * 关键点：让玻璃层的**尺寸在整个动画期间保持不变**，只改它的位置，
-   * 于是 backdrop-filter 只需要算一次模糊，后面每帧只是被父级裁剪。
-   * 如果把宽度当动画属性去补间，浏览器每帧都要按新尺寸重算一次高斯模糊，
-   * 那才是真正掉帧的地方。
-   *
-   * 玻璃层比可见区域大一圈（union + 6px），位置用和父级完全相同的时长与
-   * 缓动补间，因此在整个动画里它在"布局坐标系"里是静止的。
+   * 关键点：让玻璃层的**尺寸在整个动画期间保持不变**，只用 GPU translate3d 反向偏移，
+   * 于是 backdrop-filter 只需要算一次模糊，后面每帧只是合成位移 + 父级裁剪，避免掉帧。
    */
   function morphGlass(node, a, b, dur, ease, delay) {
     var gl = glassOf(node);
@@ -771,34 +975,51 @@ var AR = window.AR || (window.AR = {});
     var uy = Math.min(a.y, b.y) - pad;
     var uw = Math.max(a.x + a.w, b.x + b.w) + pad - ux;
     var uh = Math.max(a.y + a.h, b.y + b.h) + pad - uy;
+    gl.style.left = '0px';
+    gl.style.top = '0px';
     gl.style.width = uw + 'px';
     gl.style.height = uh + 'px';
+    gl.style.transform = '';
     if (gl.__glassAnim) { try { gl.__glassAnim.cancel(); } catch (e) { } gl.__glassAnim = null; }
     gl.__glassAnim = gl.animate(
       [
-        { left: (ux - a.x) + 'px', top: (uy - a.y) + 'px' },
-        { left: (ux - b.x) + 'px', top: (uy - b.y) + 'px' }
+        { transform: 'translate3d(' + (ux - a.x) + 'px,' + (uy - a.y) + 'px,0)' },
+        { transform: 'translate3d(' + (ux - b.x) + 'px,' + (uy - b.y) + 'px,0)' }
       ],
       { duration: dur, delay: delay || 0, easing: ease, fill: 'both' }
     );
   }
 
   /**
-   * 聚焦放大 / 收起：三栏矩形一起补间，一条强缓出曲线（起步快、收尾长）。
+   * 聚焦放大 / 收起：三栏矩形一起补间，保留原有强调/强回弹曲线。
    * 只补间 left/top/width/height —— 不碰 transform，所以文字不会被拉伸；
-   * 也不碰 backdrop-filter，所以面板不会在动画中途"变暗"。
+   * 玻璃层用 GPU translate3d 冻结，动画期临时挂 contain:strict 隔离重排。
    */
   function morphRects(from, to, opts) {
     var speed = Number((S.settings.appearance && S.settings.appearance.animationSpeed) || 1) || 1;
     var collapse = !!(opts && opts.collapse);
-    var expandKey = opts && opts.expandKey;
-    // 放大 / 缩小是同一套样式的两个方向（in / out），所以进出永远连贯
     var style = AR.Motion ? AR.Motion.dir('zoneFocus', collapse ? 'out' : 'in') : null;
     var dur = Math.round(((style && style.dur) || (collapse ? 330 : 380)) / speed);
     var ease = AR.Motion ? AR.Motion.ease(style && style.ease) : 'cubic-bezier(.18,1,.28,1)';
     if (!dur) {                       // 「无动画」样式：直接落位
       setRects(to);
-      return;
+      return { dur: 0, ease: ease, speed: speed };
+    }
+    var padMetrics = {};
+    for (var rk in ZONE_IDS) {
+      if (!Object.prototype.hasOwnProperty.call(ZONE_IDS, rk)) { continue; }
+      var rn = $(ZONE_IDS[rk]);
+      var ra = from[rk], rb = to[rk];
+      if (!rn || !ra || !rb || sameRect(ra, rb)) { continue; }
+      if (Math.abs(rb.w - ra.w) > 0.5 || Math.abs(rb.h - ra.h) > 0.5) {
+        var rcs = getComputedStyle(rn);
+        padMetrics[rk] = {
+          padL: parseFloat(rcs.paddingLeft) || 0,
+          padT: parseFloat(rcs.paddingTop) || 0,
+          bw: (parseFloat(rcs.borderLeftWidth) || 0) + (parseFloat(rcs.borderRightWidth) || 0),
+          bh: (parseFloat(rcs.borderTopWidth) || 0) + (parseFloat(rcs.borderBottomWidth) || 0)
+        };
+      }
     }
     var stagger = Math.round(((style && style.stagger) || 0) / speed);
     var slot = 0;
@@ -810,15 +1031,8 @@ var AR = window.AR || (window.AR = {});
       if (sameRect(a, b)) { setRectsOne(node, b); continue; }
       clearMorph(node);
       if (!node.animate) { setRectsOne(node, b); continue; }
-      /**
-       * 只要这一栏尺寸在变，就把内容按"最终尺寸"钉住：
-       *   · 放大：内容一次排好版，被栏框一点点露出来（不会"框在长、字在跳"）；
-       *   · 缩小：内容已经换成缩略图 / 摘要，若让它跟着每一帧的宽度重排，
-       *     就是"7 列 × 十几块课卡"逐帧重排 —— 收起时那几帧卡顿主要来自这里。
-       *     钉在最终尺寸后动画期间零重排，补间结束再解冻。
-       * 三栏都这么做，收起时另外两栏（今日日程 / 最近的课）同样受益。
-       */
-      if (Math.abs(b.w - a.w) > 0.5 || Math.abs(b.h - a.h) > 0.5) { freezeInner(node, b); }
+      node.classList.add('zone-morphing');
+      if (padMetrics[k]) { freezeInner(node, b, padMetrics[k]); }
       node.__morph = node.animate(
         [
           { left: a.x + 'px', top: a.y + 'px', width: a.w + 'px', height: a.h + 'px' },
@@ -835,6 +1049,7 @@ var AR = window.AR || (window.AR = {});
         };
       })(node, b);
     }
+    return { dur: dur, ease: ease, speed: speed };
   }
 
   /* ── 外壳：导航 / 视图切换 ───────────────────────────────── */
@@ -955,13 +1170,25 @@ var AR = window.AR || (window.AR = {});
       if (node) { node.hidden = (views[i] !== view); }
     }
     var btns = document.querySelectorAll('.nav-btn');
+    var rm = !!(AR.Motion && AR.Motion.reduceMotion && AR.Motion.reduceMotion());
     for (var b = 0; b < btns.length; b++) {
-      if (btns[b].getAttribute('data-nav') === view) { btns[b].classList.add('active'); }
-      else { btns[b].classList.remove('active'); }
+      var isAct = (btns[b].getAttribute('data-nav') === view);
+      if (isAct) {
+        btns[b].classList.add('active');
+        if (prevView !== view && !rm) {
+          btns[b].classList.remove('nav-ico-anim');
+          void btns[b].offsetWidth;
+          btns[b].classList.add('nav-ico-anim');
+        }
+      } else {
+        btns[b].classList.remove('active');
+        btns[b].classList.remove('nav-ico-anim');
+      }
     }
+    syncTabPill(prevView !== view, false);
     if (view === 'today') { AR.Bridge.haptic('light', $('zoneNext')); applyLayout(false); renderToday(); }
     if (view !== 'today') { collapseDoneGroups(); }   // 离开今日页：作业展开状态一并重置
-    if (view === 'week') { renderWeek(); }
+    if (view === 'week') { weekDirty = false; renderWeek({ force: true }); }
     // v0.4.0：从别处进设置 = 回到分类首页（上次停在二级页的话，重新进来会找不到北）
     if (view === 'settings' && prevView !== 'settings' && AR.Panels && AR.Panels.resetSettingsHome) {
       AR.Panels.resetSettingsHome();
@@ -975,13 +1202,13 @@ var AR = window.AR || (window.AR = {});
     // 规格书 4.1：整屏区块 60ms 错峰入场
     var viewEl = $('view-' + view);
     enterRise(viewEl);
-    // 切页：本页所有滑块（含底部 Tab 栏那颗）落位 + 播一次统一的进场淡入
-    enhanceSegmented(viewEl, true);
+    // 切页：本页所有分段滑块落位 + 进场淡入（底栏胶囊上面已直接滑动，不再叠 enter）
+    enhanceSegmented(viewEl, true, true);
   }
 
   /* ══════════════════════════════════════════════════════════════
      自定义模块页（实验性）
-     开关和模块组成都在 设置 → 长按「外观」→ 开发者模式 → 实验性功能。
+     开关和模块组成都在 长按底部「设置」→ 开发者模式 → 实验性功能。
      开关打开 + 课表导入过之后，底栏 / 左侧栏的「导入」标签换成「模块」，
      点开是这页：模块自由组合（作业 / 长期任务 / 作业统计…），可排序。
      「导入」页本身不删 —— 这页右上角和设置 → 导入与同步 都能进去。
@@ -1032,21 +1259,39 @@ var AR = window.AR || (window.AR = {});
     return !!((st.courses || []).length > 0);
   }
 
-  /** 底栏 / 左侧栏的「导入」标签在两种形态间切换（文案和图标都换） */
+  function navSvgHtml(kind) {
+    if (kind === 'custom') {
+      return '<svg class="nav-svg nav-svg-custom" viewBox="0 0 24 24" aria-hidden="true">'
+        + '<rect class="ico-cm-1" x="3.8" y="4" width="16.4" height="5.8" rx="2" fill="currentColor"/>'
+        + '<rect class="ico-cm-2" x="3.8" y="12.2" width="7" height="7.8" rx="2" fill="currentColor"/>'
+        + '<rect class="ico-cm-3" x="13.2" y="12.2" width="7" height="7.8" rx="2" fill="currentColor"/></svg>';
+    }
+    return '<svg class="nav-svg nav-svg-import" viewBox="0 0 24 24" aria-hidden="true">'
+      + '<g class="ico-imp-arrow"><path d="M12 3.5v10.5M7.8 9.8L12 14l4.2-4.2" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/></g>'
+      + '<path class="ico-imp-tray" d="M4.5 16.5v2.2a1.8 1.8 0 001.8 1.8h11.4a1.8 1.8 0 001.8-1.8v-2.2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+  }
+
+  /** 底栏 / 左侧栏的「导入」标签在两种形态间切换（文案和 SVG 图标都换） */
   function syncCustomTabNav() {
     if (!S || !S.settings) { return; }
     var on = customTabActive();
+    var targetKind = on ? 'custom' : 'import';
     var btns = document.querySelectorAll('.nav-btn');
     for (var i = 0; i < btns.length; i++) {
       var nav = btns[i].getAttribute('data-nav');
       if (nav !== 'import' && nav !== 'custom') { continue; }
-      btns[i].setAttribute('data-nav', on ? 'custom' : 'import');
+      btns[i].setAttribute('data-nav', targetKind);
       var lbl = btns[i].querySelector('span');
       if (lbl) { lbl.textContent = on ? '我的' : '导入'; }
-      var ico = btns[i].querySelector('.ico');
-      if (ico) {
-        ico.classList[on ? 'add' : 'remove']('ico-custom');
-        ico.classList[on ? 'remove' : 'add']('ico-import');
+      var oldKind = btns[i].getAttribute('data-ico') || 'import';
+      if (oldKind !== targetKind) {
+        btns[i].setAttribute('data-ico', targetKind);
+        var curSvg = btns[i].querySelector('.nav-svg');
+        if (curSvg && curSvg.parentNode) {
+          var tmp = document.createElement('div');
+          tmp.innerHTML = navSvgHtml(targetKind);
+          if (tmp.firstChild) { curSvg.parentNode.replaceChild(tmp.firstChild, curSvg); }
+        }
       }
     }
   }
@@ -1342,22 +1587,22 @@ var AR = window.AR || (window.AR = {});
     if (tkSec) { bodyEl.appendChild(tkSec); }
     if (otherItems.length) {
       var otherHost = tkSec || el('<div class="fc-sec fc-other-sec" data-fc-sec="other"></div>');
-      var otherBtn = el('<button class="fc-other-head" type="button">'
-        + '<span class="cm-group-arrow">' + (focusOtherOpen ? '▾' : '▸') + '</span>'
+      var otherBtn = el('<button class="fc-other-head" type="button" aria-expanded="' + (focusOtherOpen ? 'true' : 'false') + '">'
+        + '<span class="cm-group-arrow">▸</span>'
         + '其他<span class="muted"> · ' + otherItems.length + ' 项</span></button>');
+      var otherList = el('<div class="fc-other-list"></div>');
+      for (var oi = 0; oi < otherItems.length; oi++) {
+        otherList.appendChild(focusTaskRow(otherItems[oi].task));
+      }
+      var otherAcc = wrapAccordion(otherList, focusOtherOpen);
       otherBtn.addEventListener('click', function () {
         focusOtherOpen = !focusOtherOpen;
+        otherBtn.setAttribute('aria-expanded', focusOtherOpen ? 'true' : 'false');
         AR.Bridge.haptic('light', otherBtn);
-        refreshHomework();
+        animateAccordion(otherAcc, focusOtherOpen, { reveal: true });
       });
       otherHost.appendChild(otherBtn);
-      var otherList = el('<div class="fc-other-list"' + (focusOtherOpen ? '' : ' hidden') + '></div>');
-      if (focusOtherOpen) {
-        for (var oi = 0; oi < otherItems.length; oi++) {
-          otherList.appendChild(focusTaskRow(otherItems[oi].task));
-        }
-      }
-      otherHost.appendChild(otherList);
+      otherHost.appendChild(otherAcc);
       if (!tkSec) { bodyEl.appendChild(otherHost); }
     }
 
@@ -1369,15 +1614,15 @@ var AR = window.AR || (window.AR = {});
 
     /* 卡底三枚快捷按钮 */
     var foot = el('<div class="tk-foot fc-foot"></div>');
-    var bEv = el('<button class="tk-fbtn" type="button">＋ 日程</button>');
-    bEv.addEventListener('click', function () { AR.Bridge.haptic('light', bEv); openEventForm(null); });
+    var bTk = el('<button class="tk-fbtn" type="button">＋ 任务</button>');
+    bTk.addEventListener('click', function () { AR.Bridge.haptic('light', bTk); openTaskEdit(null); });
     var bHw = el('<button class="tk-fbtn" type="button">＋ 作业</button>');
     bHw.addEventListener('click', function () { AR.Bridge.haptic('light', bHw); openHomeworkEdit(null); });
-    var bTk = el('<button class="tk-fbtn tk-fbtn-p" type="button">＋ 任务</button>');
-    bTk.addEventListener('click', function () { AR.Bridge.haptic('light', bTk); openTaskEdit(null); });
-    foot.appendChild(bEv);
-    foot.appendChild(bHw);
+    var bEv = el('<button class="tk-fbtn tk-fbtn-p" type="button">＋ 日程</button>');
+    bEv.addEventListener('click', function () { AR.Bridge.haptic('light', bEv); openEventForm(null); });
     foot.appendChild(bTk);
+    foot.appendChild(bHw);
+    foot.appendChild(bEv);
     card.appendChild(foot);
 
     return card;
@@ -2069,15 +2314,19 @@ var AR = window.AR || (window.AR = {});
           ? ('<span class="cm-star-pill">' + n + ' 项</span>')
           : ('<span class="muted"> · ' + n + ' 项</span>'));
       var head = el('<button class="cm-group-head' + (isPast ? ' cm-group-head-past' : '') + (isStar ? ' cm-group-head-star' : '')
-        + '" type="button"><span class="cm-group-arrow">'
-        + (isOpen ? '▾' : '▸') + '</span>' + U.escapeHtml(title)
-        + countHtml + '</button>');
+        + '" type="button" aria-expanded="' + (isOpen ? 'true' : 'false') + '"><span class="cm-group-arrow">▸</span>'
+        + U.escapeHtml(title) + countHtml + '</button>');
+      var innerWrap = el('<div class="cm-group"></div>');
+      var accWrap = wrapAccordion(innerWrap, isOpen);
       head.addEventListener('click', function () {
-        agendaOpen[key] = !isOpen;
+        var curOpen = agendaOpen[key] != null ? agendaOpen[key] : dfltOpen;
+        var nextOpen = !curOpen;
+        agendaOpen[key] = nextOpen;
+        head.setAttribute('aria-expanded', nextOpen ? 'true' : 'false');
         AR.Bridge.haptic('light', head);
-        refreshHomework();
+        animateAccordion(accWrap, nextOpen, { reveal: true });
       });
-      return { head: head, wrap: el('<div class="cm-group"' + (isOpen ? '' : ' hidden') + '></div>') };
+      return { head: head, wrap: innerWrap, acc: accWrap };
     };
 
     if (!list.length && !archList.length) {
@@ -2092,7 +2341,7 @@ var AR = window.AR || (window.AR = {});
       var sg = groupHead('★ 星标日程', starred.length, '★star', true, 'star');
       for (var si = 0; si < starred.length; si++) { sg.wrap.appendChild(starRow(starred[si], today0)); }
       bodyEl.appendChild(sg.head);
-      bodyEl.appendChild(sg.wrap);
+      bodyEl.appendChild(sg.acc);
     }
 
     // ② 时间线段（非星标）
@@ -2101,7 +2350,7 @@ var AR = window.AR || (window.AR = {});
         var gg = groupHead(grp.t, grp.items.length, grp.t, grp.open, grp.past);
         for (var r = 0; r < grp.items.length; r++) { gg.wrap.appendChild(agendaRow(grp.items[r], today0)); }
         bodyEl.appendChild(gg.head);
-        bodyEl.appendChild(gg.wrap);
+        bodyEl.appendChild(gg.acc);
       })(groups[g]);
     }
 
@@ -2110,7 +2359,7 @@ var AR = window.AR || (window.AR = {});
       var ag = groupHead('已归档', archList.length, 'archived', false);
       for (var ai = 0; ai < archList.length; ai++) { ag.wrap.appendChild(archivedRow(archList[ai])); }
       bodyEl.appendChild(ag.head);
-      bodyEl.appendChild(ag.wrap);
+      bodyEl.appendChild(ag.acc);
     }
     card.appendChild(bodyEl);
 
@@ -2591,16 +2840,16 @@ var AR = window.AR || (window.AR = {});
       var head = el('<button class="hw-done-head' + (QT_DONE_OPEN ? ' open' : '') + '" type="button">已完成 ' + dn2.length
         + '<span class="hw-done-hint">点开可找回</span><span class="hw-chev">▸</span></button>');
       var dnBox = el('<div class="hw-done"></div>');
-      dnBox.hidden = !QT_DONE_OPEN;
       for (var q = 0; q < dn2.length; q++) { dnBox.appendChild(qtDoneRow(dn2[q])); }
+      var dnAcc = wrapAccordion(dnBox, QT_DONE_OPEN);
       head.addEventListener('click', function () {
         QT_DONE_OPEN = !QT_DONE_OPEN;
-        dnBox.hidden = !QT_DONE_OPEN;
         head.classList.toggle('open', QT_DONE_OPEN);
         AR.Bridge.haptic('light', head);
+        animateAccordion(dnAcc, QT_DONE_OPEN, { reveal: true });
       });
       listBox.appendChild(head);
-      listBox.appendChild(dnBox);
+      listBox.appendChild(dnAcc);
     }
     card.appendChild(bodyEl);
 
@@ -2782,7 +3031,8 @@ var AR = window.AR || (window.AR = {});
     return null;
   }
 
-  function renderToday() {
+  function renderToday(opts) {
+    opts = opts || {};
     var now = new Date();
     var isToday = U.sameDay(cursorDate, now);
     var sem = AR.Store.currentSemester();
@@ -2867,17 +3117,19 @@ var AR = window.AR || (window.AR = {});
     } else {
       if (detailed) {
         // 展开态补充：整日快捷操作
-        var tools = el('<div class="zone-tools">'
+        var tools = el('<div class="zone-tools" data-zone-extra="1">'
           + '<button class="chip-btn" type="button" data-act="copy">复制今日安排</button>'
           + '<button class="chip-btn" type="button" data-act="cal">第一节加入日历</button>'
           + '<span class="zone-stat">共 ' + items.length + ' 节</span></div>');
-        tools.querySelector('[data-act="copy"]').addEventListener('click', function () {
+        var copyBtn = tools.querySelector('[data-act="copy"]');
+        copyBtn.addEventListener('click', function () {
           var lines = [];
           for (var q = 0; q < items.length; q++) {
             lines.push(fmtRange(items[q]) + ' ' + items[q].course.name
               + (items[q].location ? ' @ ' + items[q].location.raw : ''));
           }
           AR.Bridge.copy((U.dateKey(cursorDate) + ' ' + U.WEEKDAY_NAMES[U.weekdayOf(cursorDate)] + '\n') + lines.join('\n'));
+          copyFeedback(copyBtn);
         });
         tools.querySelector('[data-act="cal"]').addEventListener('click', function () {
           var first = items[0];
@@ -2891,7 +3143,7 @@ var AR = window.AR || (window.AR = {});
         body.appendChild(tools);
       }
       if (isToday) {
-        body.appendChild(el('<div class="now-line"><span class="dot"></span><span class="line"></span><span class="label">现在 '
+        body.appendChild(el('<div class="now-line" data-fk="td-now"><span class="dot"></span><span class="line"></span><span class="label">现在 '
           + U.timeKey(now) + '</span></div>'));
       }
       for (var i = 0; i < items.length; i++) {
@@ -2917,16 +3169,26 @@ var AR = window.AR || (window.AR = {});
         body.appendChild(eventStrip(dayEvents[ei]));
       }
     }
-    fadeInList(body, '.card, .strip');            // 规格书 4.2：列表只做淡入
+    if (!opts.fromExpand) { fadeInList(body, '.card, .strip'); } // 规格书 4.2：列表只做淡入（聚焦切态交由栏衔接）
 
     /**
      * 今日日程最下面：作业卡片 + 长期任务卡片（v0.3.8b 起各是各的卡片，
      * 长期任务不再折进作业卡里）。作业内容来自「本次备注」里识别出来的条目：
      * 今天课上的 + 之前没划掉的，今天划掉的进「已完成」，更早划掉的自动隐藏（仍可找回）。
      */
-    if (hwZoneVisible()) { body.appendChild(homeworkNode('today')); }
-    try { body.appendChild(tkTaskCard()); } catch (e) { console.error('任务卡渲染失败', e); }
-    if (qtInToday()) { try { body.appendChild(qtTodayCard()); } catch (e) { } }
+    if (hwZoneVisible()) {
+      var hwTodayEl = homeworkNode('today');
+      hwTodayEl.setAttribute('data-fk', 'td-hw');
+      body.appendChild(hwTodayEl);
+    }
+    try {
+      var tkTodayEl = tkTaskCard();
+      tkTodayEl.setAttribute('data-fk', 'td-tk');
+      body.appendChild(tkTodayEl);
+    } catch (e) { console.error('任务卡渲染失败', e); }
+    if (qtInToday()) {
+      try { body.appendChild(qtTodayCard()).setAttribute('data-fk', 'td-qt'); } catch (e) { }
+    }
 
     /* 左侧：本周概览 */
     renderWeekRail(weekNo, sem, ex === 'week', weekCompact);
@@ -2953,7 +3215,8 @@ var AR = window.AR || (window.AR = {});
     if (item.kind !== 'normal') { badges += '<span class="tag warn">' + kindLabel(item.kind) + '</span>'; }
     // 上完的课压暗一点：一眼看出进度，又不用再占一行写「已结束」
     var dim = status === '已结束' ? ' style="opacity:.55"' : '';
-    var node = el('<div class="strip dense"' + dim + '>'
+    var fk = U.escapeHtml('td-c-' + String(item.blockId || ((item.course && item.course.id ? item.course.id : '') + '-' + (item.start || ''))));
+    var node = el('<div class="strip dense" data-fk="' + fk + '"' + dim + '>'
       + '<span class="st-bar" style="background:' + AR.Util.cssColor(item.color) + '"></span>'
       + '<div class="st-body">'
       + '<div class="st-line1">'
@@ -2987,7 +3250,8 @@ var AR = window.AR || (window.AR = {});
     if (item.kind === 'time') { tags += '<span class="tag warn">换时间</span>'; }
     if (item.kind === 'edit') { tags += '<span class="tag warn">单次调整</span>'; }
     if (item.kind === 'makeup' || item.kind === 'add') { tags += '<span class="tag warn">补课</span>'; }
-    var node = el('<div class="strip"' + dim + '>'
+    var fk = U.escapeHtml('td-c-' + String(item.blockId || ((item.course && item.course.id ? item.course.id : '') + '-' + (item.start || ''))));
+    var node = el('<div class="strip" data-fk="' + fk + '"' + dim + '>'
       + '<span class="st-bar" style="background:' + AR.Util.cssColor(item.color) + '"></span>'
       + '<div class="st-body">'
       + '<div class="st-head"><span class="st-title">' + U.escapeHtml(item.course.name) + '</span>'
@@ -3054,7 +3318,8 @@ var AR = window.AR || (window.AR = {});
     var tags = '';
     if (item.isConsecutive) { tags += '<span class="tag">连堂</span>'; }
     if (item.kind !== 'normal') { tags += '<span class="tag warn">' + kindLabel(item.kind) + '</span>'; }
-    var node = el('<div class="card flat today-card">'
+    var fk = U.escapeHtml('td-c-' + String(item.blockId || ((item.course && item.course.id ? item.course.id : '') + '-' + (item.start || ''))));
+    var node = el('<div class="card flat today-card" data-fk="' + fk + '">'
       + '<span class="card-accent" style="background:' + AR.Util.cssColor(item.color) + '"></span>'
       + '<div class="card-row between">'
       + '<span class="time-chip">' + U.escapeHtml(fmtRange(item)) + '</span>'
@@ -3100,20 +3365,33 @@ var AR = window.AR || (window.AR = {});
    */
   function infoStack(item, fields) {
     var box = el('<div class="info-stack"></div>');
+    var pfx = fields.fkPrefix || '';
 
     var g1 = el('<div class="info-grid"></div>');
-    g1.appendChild(infoCell('位置', item.location ? item.location.raw : '未填写',
-      function () { openLocationModal(item); }));
+    var cLoc = infoCell('位置', item.location ? item.location.raw : '未填写',
+      function () { openLocationModal(item); });
+    if (pfx) { cLoc.setAttribute('data-fk', pfx + 'loc'); }
+    g1.appendChild(cLoc);
     box.appendChild(g1);
 
     var g2 = el('<div class="info-grid pairs"></div>');
-    g2.appendChild(infoCell('节次', fields.period, function () { openBlockEditor(item, { focus: 'period' }); }));
-    g2.appendChild(infoCell('时间',
+    var cPeriod = infoCell('节次', fields.period, function () { openBlockEditor(item, { focus: 'period' }); });
+    var cTime = infoCell('时间',
       U.WEEKDAY_NAMES[U.weekdayOf(fields.day)] + ' · ' + fmtRange(item),
-      function () { openTimeModal(item, fields.day); }));
-    g2.appendChild(infoCell('老师', fields.teachers && fields.teachers !== '—' ? fields.teachers : '未填写',
-      function () { openTeacherModal(item); }));
-    g2.appendChild(infoCell('周次', fields.weeks, function () { openBlockEditor(item); }));
+      function () { openTimeModal(item, fields.day); });
+    var cTeacher = infoCell('老师', fields.teachers && fields.teachers !== '—' ? fields.teachers : '未填写',
+      function () { openTeacherModal(item); });
+    var cWeeks = infoCell('周次', fields.weeks, function () { openBlockEditor(item); });
+    if (pfx) {
+      cPeriod.setAttribute('data-fk', pfx + 'period');
+      cTime.setAttribute('data-fk', pfx + 'time');
+      cTeacher.setAttribute('data-fk', pfx + 'teacher');
+      cWeeks.setAttribute('data-fk', pfx + 'weeks');
+    }
+    g2.appendChild(cPeriod);
+    g2.appendChild(cTime);
+    g2.appendChild(cTeacher);
+    g2.appendChild(cWeeks);
     box.appendChild(g2);
 
     var g3 = el('<div class="info-grid"></div>');
@@ -3126,9 +3404,11 @@ var AR = window.AR || (window.AR = {});
       ? '<div class="ic-extra"><span class="ic-tag">本课</span>'
         + U.escapeHtml(softParens(item.courseNote)) + '</div>'
       : '';
-    g3.appendChild(infoCell('备注', item.note || '（空）',
+    var cNote = infoCell('备注', item.note || '（空）',
       function () { openNoteModal(item, 'once'); },
-      { onLongPress: function () { openNoteModal(item, 'course'); }, extra: noteExtra }));
+      { onLongPress: function () { openNoteModal(item, 'course'); }, extra: noteExtra });
+    if (pfx) { cNote.setAttribute('data-fk', pfx + 'note'); }
+    g3.appendChild(cNote);
     box.appendChild(g3);
 
     return box;
@@ -3152,7 +3432,8 @@ var AR = window.AR || (window.AR = {});
     var t = AR.Store.eventType(ev.type);
     var tc = AR.Util.cssColor(t.hex);
     var barC = ev.star ? 'var(--star)' : tc;
-    var node = el('<div class="strip ev-strip' + (ev.star ? ' ev-strip-star' : '') + '">'
+    var node = el('<div class="strip ev-strip' + (ev.star ? ' ev-strip-star' : '')
+      + '" data-fk="' + U.escapeHtml('td-e-' + String(ev.id || ev.title || '')) + '">'
       + '<span class="st-bar" style="background:' + barC + '"></span>'
       + '<div class="st-body">'
       + '<div class="st-head"><span class="st-title">' + (ev.star ? '<span class="cm-star-badge">★</span>' : '') + U.escapeHtml(ev.title) + '</span>'
@@ -3289,7 +3570,7 @@ var AR = window.AR || (window.AR = {});
 
     // 展开后顶部多一个「本周课表 / 月视图」切换
     if (expanded) {
-      var seg = el('<div class="segmented" style="margin-bottom:10px"></div>');
+      var seg = el('<div class="segmented" data-zone-extra="1" style="margin-bottom:10px"></div>');
       var modes = [{ k: 'week', t: '本周课表' }, { k: 'month', t: '月视图' }];
       for (var m = 0; m < modes.length; m++) {
         (function (mo) {
@@ -3318,7 +3599,7 @@ var AR = window.AR || (window.AR = {});
         totalWeek += cCount;
         if (cCount > busiest) { busiest = cCount; busiestDay = wc; }
       }
-      body.appendChild(el('<div class="zone-tools">'
+      body.appendChild(el('<div class="zone-tools" data-zone-extra="1">'
         + '<span class="zone-stat">本周 ' + totalWeek + ' 节</span>'
         + '<span class="zone-stat">有课 ' + counts.filter(function (x) { return x > 0; }).length + ' 天</span>'
         + (totalWeek ? '<span class="zone-stat">最多 ' + U.WEEKDAY_NAMES[busiestDay] + ' ' + busiest + ' 节</span>' : '')
@@ -3608,9 +3889,19 @@ var AR = window.AR || (window.AR = {});
       }
       body.appendChild(el('<div class="empty"><div class="big">🌤</div><div class="t">最近没有安排</div><div class="muted">未来两周都没有课</div></div>'));
       // 没有下一节课时，作业 / 长期任务照样要出现在这张卡片里
-      if (hwZoneVisible()) { body.appendChild(homeworkNode('next')); }
-      try { body.appendChild(tkTaskCard()); } catch (e) { console.error('任务卡渲染失败', e); }
-    if (qtInToday()) { try { body.appendChild(qtTodayCard()); } catch (e) { } }
+      if (hwZoneVisible()) {
+        var hwNextEmpty = homeworkNode('next');
+        hwNextEmpty.setAttribute('data-fk', 'nx-hw');
+        body.appendChild(hwNextEmpty);
+      }
+      try {
+        var tkNextEmpty = tkTaskCard();
+        tkNextEmpty.setAttribute('data-fk', 'nx-tk');
+        body.appendChild(tkNextEmpty);
+      } catch (e) { console.error('任务卡渲染失败', e); }
+    if (qtInToday()) {
+      try { body.appendChild(qtTodayCard()).setAttribute('data-fk', 'nx-qt'); } catch (e) { }
+    }
       return;
     }
     var item = target.item;
@@ -3639,7 +3930,7 @@ var AR = window.AR || (window.AR = {});
     var dayText = target.ongoing ? '正在进行'
       : (target.offsetDays === 0 ? '今天' : ((target.day.getMonth() + 1) + '/' + target.day.getDate()))
         + ' ' + U.WEEKDAY_NAMES[U.weekdayOf(target.day)];
-    var hero = el('<div class="next-hero' + (expanded ? ' focus' : '') + '"' + heroStyle + '>'
+    var hero = el('<div class="next-hero' + (expanded ? ' focus' : '') + '" data-fk="nx-hero"' + heroStyle + '>'
       + '<span class="nh-bar" style="background:' + AR.Util.cssColor(item.color) + '"></span>'
       + '<div class="nh-main">'
       + '<div class="nh-top"><span class="nh-time">' + U.escapeHtml(fmtRange(item)) + '</span>'
@@ -3674,6 +3965,7 @@ var AR = window.AR || (window.AR = {});
      * 旁边空两格"的破相 —— 之前一个大网格 auto-fit 就是这样。
      */
     body.appendChild(infoStack(item, {
+      fkPrefix: 'nx-',
       day: target.day,
       period: item.periodLabel || '未设置',
       teachers: item.teachers.length ? item.teachers.map(function (t) { return t.name; }).join('、') : '未填写',
@@ -3682,7 +3974,7 @@ var AR = window.AR || (window.AR = {});
 
     // 展开态补充：常用操作一步到位
     if (expanded) {
-      var nextTools = el('<div class="zone-tools">'
+      var nextTools = el('<div class="zone-tools" data-zone-extra="1">'
         + '<button class="chip-btn" type="button" data-act="edit">编辑课程</button>'
         + '<button class="chip-btn" type="button" data-act="nav">打开导航</button>'
         + '<button class="chip-btn" type="button" data-act="cal">加入系统日历</button>'
@@ -3706,10 +3998,12 @@ var AR = window.AR || (window.AR = {});
         AR.Bridge.setAlarm(at.h, at.m,
           item.course.name + ' ' + (item.location ? item.location.raw : ''));
       });
-      nextTools.querySelector('[data-act="copy"]').addEventListener('click', function () {
+      var nextCopyBtn = nextTools.querySelector('[data-act="copy"]');
+      nextCopyBtn.addEventListener('click', function () {
         AR.Bridge.copy(item.course.name + ' ' + fmtRange(item)
           + (item.location ? ' @ ' + item.location.raw : '')
           + (item.teachers.length ? ' · ' + item.teachers.map(function (t) { return t.name; }).join('、') : ''));
+        copyFeedback(nextCopyBtn);
       });
       body.appendChild(nextTools);
     }
@@ -3720,7 +4014,7 @@ var AR = window.AR || (window.AR = {});
      * 这里不再重复列一遍 —— 之前那版就是重复三遍，显得又长又乱。
      */
     if (item.isConsecutive) {
-      body.appendChild(el('<div class="focus-only mute-line">连堂：'
+      body.appendChild(el('<div class="focus-only mute-line" data-zone-extra="1">连堂：'
         + (item.segments ? item.segments.map(function (s) { return s[0] + '-' + s[1]; }).join(' + ') : '自动识别')
         + '</div>'));
     }
@@ -3729,10 +4023,18 @@ var AR = window.AR || (window.AR = {});
      * 划掉的交互和「今日日程」里那条完全一样（左右滑 → 落进已完成区）。
      */
     if (hwZoneVisible() && hwVisibleInNext()) {
-      body.appendChild(homeworkNode('next'));
+      var hwNextEl = homeworkNode('next');
+      hwNextEl.setAttribute('data-fk', 'nx-hw');
+      body.appendChild(hwNextEl);
     }
-    try { body.appendChild(tkTaskCard()); } catch (e) { }
-    if (qtInToday()) { try { body.appendChild(qtTodayCard()); } catch (e) { } }
+    try {
+      var tkNextEl = tkTaskCard();
+      tkNextEl.setAttribute('data-fk', 'nx-tk');
+      body.appendChild(tkNextEl);
+    } catch (e) { }
+    if (qtInToday()) {
+      try { body.appendChild(qtTodayCard()).setAttribute('data-fk', 'nx-qt'); } catch (e) { }
+    }
   }
 
   function moduleBtn(k, v, onClick) {
@@ -4037,7 +4339,13 @@ var AR = window.AR || (window.AR = {});
     return Math.max(1, Math.min(max, n));
   }
 
+  var weekDirty = true;
   function renderWeek(opts) {
+    if (currentView !== 'week' && !(opts && opts.force)) {
+      weekDirty = true;
+      return;
+    }
+    weekDirty = false;
     var sem = AR.Store.currentSemester();
     if (!sem) { return; }
     var weekCount = sem.weekCount || 20;
@@ -4542,6 +4850,7 @@ var AR = window.AR || (window.AR = {});
             var t = AR.Store.eventType(ev.type);
             var tc = AR.Util.cssColor(t.hex);
             var chip = el('<button class="ev-chip' + (mini ? ' mini' : '') + (ev.star ? ' star' : '') + '" type="button"'
+              + ' data-fk="' + U.escapeHtml('wk-ev-' + String(ev.id || ev.title || '')) + '"'
               + ' style="background:' + tc + ';border-color:' + (ev.star ? 'var(--star)' : tc) + '" title="'
               + U.escapeHtml((ev.star ? '★ ' : '') + t.label + ' · ' + ev.title) + '">'
               + '<span class="mark">' + (ev.star ? '★' : t.mark) + '</span>'
@@ -4612,13 +4921,14 @@ var AR = window.AR || (window.AR = {});
         if (row + span > rows) { span = rows - row; }
         for (var s2 = 0; s2 < span; s2++) { occupied[(row + s2) + '_' + day] = true; }
         var block;
+        var wkFk = U.escapeHtml('wk-' + String(hit.blockId || (day + '-' + hitStart)));
         if (mini) {
-          block = el('<div class="mg-block" style="grid-row:' + (row + 2 + evRow) + ' / span ' + span
+          block = el('<div class="mg-block" data-fk="' + wkFk + '" style="grid-row:' + (row + 2 + evRow) + ' / span ' + span
             + ';grid-column:' + col + ';background:' + AR.Util.cssColor(hit.color) + '"></div>');
         } else {
           // 用 background-color（不是 background 简写）：CSS 里那层淡淡的渐变才不会被清掉；
           // 同时按颜色亮度决定白字还是深色字
-          block = el('<div class="wt-block ' + contrastClass(hit.color) + '" style="position:relative;grid-row:' + (row + 2 + evRow) + ' / span ' + span
+          block = el('<div class="wt-block ' + contrastClass(hit.color) + '" data-fk="' + wkFk + '" style="position:relative;grid-row:' + (row + 2 + evRow) + ' / span ' + span
             + ';grid-column:' + col + ';background-color:' + AR.Util.cssColor(hit.color) + '">'
             + '<span class="n">' + U.escapeHtml(hit.course.name) + '</span>'
             + (hit.location ? '<span class="l">' + U.escapeHtml(hit.location.raw) + '</span>' : '')
@@ -5954,8 +6264,16 @@ var AR = window.AR || (window.AR = {});
         : { opacity: 1, transform: 'translate3d(0,0,0) scale(1)' };
     }
     node.__popAnim = node.animate([from, to], {
-      duration: dur, easing: ease, fill: dir === 'out' ? 'forwards' : 'both'
+      duration: dur, easing: ease, fill: dir === 'out' ? 'forwards' : 'backwards'
     });
+    if (dir !== 'out') {
+      node.__popAnim.onfinish = function () {
+        node.__popAnim = null;
+        node.style.transform = '';
+        node.style.filter = '';
+        node.style.transformOrigin = '';
+      };
+    }
   }
 
   /**
@@ -6026,8 +6344,16 @@ var AR = window.AR || (window.AR = {});
         }
       }
       card.__popAnim = card.animate([from, to], {
-        duration: dur, easing: ease, fill: dir === 'out' ? 'forwards' : 'both'
+        duration: dur, easing: ease, fill: dir === 'out' ? 'forwards' : 'backwards'
       });
+      if (dir !== 'out') {
+        card.__popAnim.onfinish = function () {
+          card.__popAnim = null;
+          card.style.transform = '';
+          card.style.filter = '';
+          card.style.transformOrigin = '';
+        };
+      }
       if (dir !== 'out' && m && m.childStagger) {
         playModalChildren(card, m, dur);
       }
@@ -6035,9 +6361,58 @@ var AR = window.AR || (window.AR = {});
     if (scrim) {
       scrim.__popAnim = scrim.animate(
         [{ opacity: dir === 'out' ? 1 : 0 }, { opacity: dir === 'out' ? 0 : 1 }],
-        { duration: Math.round(dur * 0.9), easing: ease, fill: dir === 'out' ? 'forwards' : 'both' }
+        { duration: Math.round(dur * 0.9), easing: ease, fill: dir === 'out' ? 'forwards' : 'backwards' }
       );
+      if (dir !== 'out') {
+        scrim.__popAnim.onfinish = function () { scrim.__popAnim = null; };
+      }
     }
+  }
+
+  /**
+   * 弹窗通用玻璃壳与上下栏滚动边界同步：
+   *   1) 底层插入独立 .modal-glass（卡片本身不挂 backdrop-filter，避免子层分段/毛玻璃穿帮）；
+   *   2) 量出 .modal-head / .modal-actions 高度写入 --m-head-h / --m-acts-h / --m-pad-top / --m-pad-bottom；
+   *   3) 监听滚动容器与尺寸变化，实时切换 is-scrolled-top / is-scrolled-bottom。
+   */
+  function setupModalChrome(card, head, bodyNode, actions) {
+    if (!card || !bodyNode) { return function () { }; }
+    if (!card.querySelector('.modal-glass')) {
+      card.insertBefore(el('<div class="modal-glass" aria-hidden="true"></div>'), card.firstChild);
+    }
+    var syncScroll = function () {
+      try {
+        var topOn = bodyNode.scrollTop > 4;
+        var botOn = !!actions && ((bodyNode.scrollTop + bodyNode.clientHeight) < (bodyNode.scrollHeight - 4));
+        card.classList.toggle('is-scrolled-top', topOn);
+        card.classList.toggle('is-scrolled-bottom', botOn);
+      } catch (e) { }
+    };
+    var measureBars = function () {
+      try {
+        var hh = head ? (head.offsetHeight || 0) : 0;
+        var ah = actions ? (actions.offsetHeight || 0) : 0;
+        card.style.setProperty('--m-head-h', hh + 'px');
+        card.style.setProperty('--m-acts-h', ah + 'px');
+        card.style.setProperty('--m-pad-top', (hh + 10) + 'px');
+        card.style.setProperty('--m-pad-bottom', (actions ? (ah + 10) : 16) + 'px');
+        syncScroll();
+      } catch (e) { }
+    };
+    bodyNode.addEventListener('scroll', syncScroll, { passive: true });
+    measureBars();
+    if (typeof requestAnimationFrame === 'function') { requestAnimationFrame(measureBars); }
+    var ro = null;
+    if (typeof ResizeObserver === 'function') {
+      ro = new ResizeObserver(measureBars);
+      if (head) { ro.observe(head); }
+      if (actions) { ro.observe(actions); }
+      ro.observe(bodyNode);
+    }
+    return function () {
+      try { bodyNode.removeEventListener('scroll', syncScroll); } catch (e) { }
+      if (ro) { try { ro.disconnect(); } catch (e) { } ro = null; }
+    };
   }
 
   /** 弹窗内容的"逐条拼合"：进场的卡片里，各块内容再错峰落位 */
@@ -6069,6 +6444,7 @@ var AR = window.AR || (window.AR = {});
     // 表单类弹窗（课程编辑）要宽一点，普通弹窗保持窄卡片
     card.classList[opts.wide ? 'add' : 'remove']('modal-wide');
     card.classList[opts.fixed ? 'add' : 'remove']('modal-fixed');
+    if (card.__chromeStop) { try { card.__chromeStop(); } catch (e) { } card.__chromeStop = null; }
     card.innerHTML = '';
     var dotHtml = opts.titleDot
       ? '<span class="modal-title-dot" aria-hidden="true" style="display:inline-block;width:10px;height:10px;border-radius:50%;background:'
@@ -6122,31 +6498,8 @@ var AR = window.AR || (window.AR = {});
       card.appendChild(actions);
     }
     root.hidden = false;
-    /**
-     * v0.4.1：两条带是覆盖层，内容从下面穿过 —— 所以必须**按带子的边缘自动加限位**：
-     *   限位 = 带高 + 四层渐变总高(37px) + 余量(8px)
-     * 这样滚到最顶/最底时，首行、末行落在渐变带之外：清晰、也点得到。
-     * 边量边写进 CSS 变量，按钮换行 / 安全区变化都用 ResizeObserver 跟上。
-     */
-    var FADE_H = 0, EXTRA = 10;
-    var measureBars = function () {
-      try {
-        var hh = head.offsetHeight || 0;
-        var ah = actions ? (actions.offsetHeight || 0) : 0;
-        card.style.setProperty('--m-head-h', hh + 'px');
-        card.style.setProperty('--m-acts-h', ah + 'px');
-        card.style.setProperty('--m-pad-top', (hh + FADE_H + EXTRA) + 'px');
-        card.style.setProperty('--m-pad-bottom', (ah + FADE_H + EXTRA) + 'px');
-      } catch (e) { }
-    };
-    measureBars();
-    if (typeof requestAnimationFrame === 'function') { requestAnimationFrame(measureBars); }
-    if (typeof ResizeObserver === 'function') {
-      if (modalBarsRO) { try { modalBarsRO.disconnect(); } catch (e) { } }
-      modalBarsRO = new ResizeObserver(measureBars);
-      modalBarsRO.observe(head);
-      if (actions) { modalBarsRO.observe(actions); }
-    }
+    if (modalBarsRO) { try { modalBarsRO.disconnect(); } catch (e) { } modalBarsRO = null; }
+    card.__chromeStop = setupModalChrome(card, head, bodyNode, actions);
     /**
      * v0.2.0 修复：弹窗内容永远是原地替换（同一张卡片），
      * 所以栈里只能留最后一个 —— 之前从「课程详情」再开「设置颜色」时，
@@ -6177,7 +6530,9 @@ var AR = window.AR || (window.AR = {});
     if (top && typeof top.onClose === 'function') {
       if (modalCloseTimer) { clearTimeout(modalCloseTimer); modalCloseTimer = null; }
       root.classList.remove('closing');
-      stopModalAnim($('modalCard'));
+      var mc0 = $('modalCard');
+      if (mc0 && mc0.__chromeStop) { try { mc0.__chromeStop(); } catch (e) { } mc0.__chromeStop = null; }
+      stopModalAnim(mc0);
       stopModalAnim($('modalScrim'));
       root.hidden = true;
       try { top.onClose(); } catch (e) { console.error('弹窗 onClose 失败', e); }
@@ -6192,9 +6547,11 @@ var AR = window.AR || (window.AR = {});
     modalCloseTimer = setTimeout(function () {
       modalCloseTimer = null;
       root.classList.remove('closing');
-      stopModalAnim($('modalCard'));
+      var mc1 = $('modalCard');
+      stopModalAnim(mc1);
       stopModalAnim($('modalScrim'));
       if (!modalStack.length) {
+        if (mc1 && mc1.__chromeStop) { try { mc1.__chromeStop(); } catch (e) { } mc1.__chromeStop = null; }
         root.hidden = true;
         var pf = modalPrevFocus; modalPrevFocus = null;
         restoreFocus(pf);
@@ -8359,7 +8716,6 @@ var AR = window.AR || (window.AR = {});
         + '<span class="hw-done-hint">点开可找回</span>'
         + '<span class="hw-chev">▸</span></button>');
       var dn = el('<div class="hw-done"></div>');
-      dn.hidden = !hwDoneOpen;
       for (var d = 0; d < board.done.length; d++) { dn.appendChild(hwDoneRow(board.done[d])); }
       /**
        * 昨天到一周前划掉的：折在「更早的已完成」里，默认收起（点开还能找回）；
@@ -8370,104 +8726,148 @@ var AR = window.AR || (window.AR = {});
           + '<span class="hw-chev">▸</span>'
           + '<span class="hw-more-t">' + (hwEarlierOpen ? '收起更早的' : '更早的已完成（' + doneWeek.length + '）') + '</span></button>');
         var moreBox = el('<div class="hw-earlier"></div>');
-        moreBox.hidden = !hwEarlierOpen;
         for (var e = 0; e < doneWeek.length; e++) { moreBox.appendChild(hwDoneRow(doneWeek[e])); }
+        var moreAcc = wrapAccordion(moreBox, hwEarlierOpen);
         more.addEventListener('click', function () {
           hwEarlierOpen = !hwEarlierOpen;
-          toggleHwBox(moreBox, hwEarlierOpen);
+          animateAccordion(moreAcc, hwEarlierOpen, { reveal: true });
           more.classList.toggle('open', hwEarlierOpen);
           more.querySelector('.hw-more-t').textContent = hwEarlierOpen ? '收起更早的' : '更早的已完成（' + doneWeek.length + '）';
         });
         dn.appendChild(more);
-        dn.appendChild(moreBox);
+        dn.appendChild(moreAcc);
       }
+      var dnAcc = wrapAccordion(dn, hwDoneOpen);
       head.addEventListener('click', function () {
         hwDoneOpen = !hwDoneOpen;
-        toggleHwBox(dn, hwDoneOpen);
+        animateAccordion(dnAcc, hwDoneOpen, { reveal: true });
         head.classList.toggle('open', hwDoneOpen);
         AR.Bridge.haptic('light', head);
       });
       box.appendChild(head);
-      box.appendChild(dn);
+      box.appendChild(dnAcc);
     }
     return box;
   }
 
-  /** 展开：姿势 / 曲线走统一动画接口（contentIn），条目再用 listIn 逐条淡入 */
-  function playHwExpand(node) {
-    if (!node || !node.animate) { return; }
-    var m = AR.Motion ? AR.Motion.get('contentIn') : null;
-    var dur = m ? Math.round((m.dur || 300) / motionSpeed()) : 300;
-    node.animate(
-      [{ opacity: 0, transform: 'translate3d(0,' + ((m && m.y) || 6) + 'px,0)' }, { opacity: 1, transform: 'none' }],
-      { duration: dur, easing: AR.Motion ? AR.Motion.ease(m && m.ease) : 'cubic-bezier(.16,1,.3,1)', fill: 'none' }
-    );
-    fadeInList(node, '.hw-row');
+  /** 将带 padding 的内层内容包成两层抽屉外框，避免动画期间高度/内边距跳变 */
+  function wrapAccordion(inner, open) {
+    var acc = document.createElement('div');
+    acc.className = 'ar-acc';
+    acc.dataset.open = open ? '1' : '0';
+    acc.hidden = !open;
+    if (inner) { acc.appendChild(inner); }
+    return acc;
   }
 
   /**
-   * 作业面板的展开 / 收起。
-   *
-   * 以前只切换 `hidden`，容器高度是**瞬间跳**的 —— 用户看到的就是"展开太弹"。
-   * 现在高度也按统一曲线补间（时长/曲线来自 AR.Motion 的 contentIn），
-   * 内容再叠一层 contentIn + listIn 的逐条淡入。
+   * 统一两层顺滑抽屉（今日日程 · 作业 / 任务 / 速记 / 日程 / 聚焦共用）。
+   * 外层 `.ar-acc` 只动高度（无 padding/border），内层只做 1 层轻柔淡入，不叠加三重动画。
+   */
+  function animateAccordion(acc, open, opts) {
+    if (!acc) { return; }
+    var inner = acc.firstElementChild;
+    if (acc.__hAnim) { try { acc.__hAnim.cancel(); } catch (e) { } acc.__hAnim = null; }
+    if (inner && inner.__fadeAnim) { try { inner.__fadeAnim.cancel(); } catch (e) { } inner.__fadeAnim = null; }
+    if (acc.__foldTimer) { clearTimeout(acc.__foldTimer); acc.__foldTimer = 0; }
+    acc.dataset.open = open ? '1' : '0';
+    if (!acc.animate || !inner) { finishFold(acc); return; }
+    var rm = !!(AR.Motion && AR.Motion.reduceMotion && AR.Motion.reduceMotion());
+    var perf = (AR.Motion && AR.Motion.perfLevel) ? AR.Motion.perfLevel() : 'full';
+    var m = AR.Motion ? AR.Motion.get('contentIn') : null;
+    if (m && !m.dur && !rm) { finishFold(acc); return; }
+    var spd = motionSpeed();
+    var dur = rm ? Math.min(120, Math.round(120 / spd)) : Math.max(140, Math.round(((m && m.dur) || 260) / spd));
+    if (!rm && perf === 'min') { dur = Math.min(dur, 200); }
+    var ease = rm ? 'cubic-bezier(.22,1,.36,1)' : (AR.Motion ? AR.Motion.ease(m && m.ease) : 'cubic-bezier(.16,1,.3,1)');
+    var fromH = acc.hidden ? 0 : Math.round(acc.getBoundingClientRect().height);
+    var curOp = 1;
+    try { curOp = parseFloat(getComputedStyle(inner).opacity); } catch (e) { curOp = 1; }
+    if (!isFinite(curOp)) { curOp = 1; }
+    acc.hidden = false;
+    acc.style.overflow = 'hidden';
+    if (!rm) {
+      acc.style.height = fromH + 'px';
+      void acc.offsetHeight;
+    } else {
+      acc.style.height = '';
+    }
+    var toH = rm ? 0 : (open ? Math.round(inner.offsetHeight || acc.scrollHeight) : 0);
+    if (!rm) {
+      var anim = acc.animate(
+        [{ height: fromH + 'px' }, { height: toH + 'px' }],
+        { duration: dur, easing: ease, fill: 'forwards' }
+      );
+      acc.__hAnim = anim;
+      if (inner.animate) {
+        if (open) {
+          inner.__fadeAnim = inner.animate(
+            [
+              { opacity: fromH === 0 ? 0 : curOp, transform: 'translate3d(0,-4px,0)' },
+              { opacity: 1, transform: 'translate3d(0,0,0)' }
+            ],
+            { duration: dur, easing: ease, fill: 'none' }
+          );
+        } else {
+          inner.__fadeAnim = inner.animate(
+            [
+              { opacity: curOp, transform: 'translate3d(0,0,0)' },
+              { opacity: 0, transform: 'translate3d(0,-3px,0)' }
+            ],
+            { duration: Math.max(90, Math.round(dur * 0.8)), easing: 'cubic-bezier(.22,1,.36,1)', fill: 'forwards' }
+          );
+        }
+      }
+      acc.__reveal = !!(opts && opts.reveal);
+      anim.onfinish = function () {
+        if (acc.__hAnim !== anim) { return; }
+        finishFold(acc);
+      };
+      acc.__foldTimer = setTimeout(function () {
+        acc.__foldTimer = 0;
+        if (acc.__hAnim === anim) { finishFold(acc); }
+      }, dur + 240);
+    } else {
+      // 减弱动态效果：无高度抽拉或位移，仅简洁切换并在打开时轻淡入 <=120ms
+      acc.style.overflow = '';
+      acc.style.height = '';
+      acc.hidden = !open;
+      if (open && inner.animate) {
+        inner.__fadeAnim = inner.animate(
+          [{ opacity: 0 }, { opacity: 1 }],
+          { duration: dur, easing: 'cubic-bezier(.22,1,.36,1)', fill: 'none' }
+        );
+      }
+      if (open && opts && opts.reveal) {
+        setTimeout(function () { revealInScroll(acc); }, 20);
+      }
+    }
+  }
+
+  /**
+   * 作业面板的展开 / 收起：统一委托到两层抽屉引擎。
    */
   function toggleHwBox(box, open) {
     if (!box) { return; }
-    if (box.__hAnim) { try { box.__hAnim.cancel(); } catch (e) { } box.__hAnim = null; }
-    if (box.__foldTimer) { clearTimeout(box.__foldTimer); box.__foldTimer = 0; }
-    /**
-     * 展开状态只认节点上的 data-open，**动画收尾和兜底定时器也读它**。
-     * 老实现有两个坑：
-     *   ① 兜底定时器把"那一次点击的 open"捕进闭包 —— 快速连点时，旧定时器会在
-     *      新动画结束之后才醒，然后用旧值收尾，把刚折叠的列表又展开回去
-     *      （用户看到的"折一次之后就折不动了"）；
-     *   ② 只靠 hidden 收尾 —— `.hw-done { display:flex }` 会盖掉 [hidden] 的
-     *      display:none，等于压根没折叠（现在有全局 [hidden] 规则兜底）。
-     */
-    box.dataset.open = open ? '1' : '0';
-    if (!box.animate) { finishFold(box); return; }
-    var m = AR.Motion ? AR.Motion.get('contentIn') : null;
-    if (m && !m.dur) { finishFold(box); return; }
-    var dur = Math.round(((m && m.dur) || 300) / motionSpeed());
-    var ease = AR.Motion ? AR.Motion.ease(m && m.ease) : 'cubic-bezier(.16,1,.3,1)';
-    var from = box.hidden ? 0 : Math.round(box.getBoundingClientRect().height);
-    box.hidden = false;
-    box.style.overflow = 'hidden';
-    box.style.height = from + 'px';        // 先钉在起始高度，避免"起点是 auto"导致的跳变
-    var to = open ? Math.round(box.scrollHeight) : 0;
-    if (open) { playHwExpand(box); box.__reveal = true; }
-    var anim = box.animate(
-      [{ height: from + 'px' }, { height: to + 'px' }],
-      { duration: dur, easing: ease, fill: 'forwards' }
-    );
-    box.__hAnim = anim;
-    anim.onfinish = function () {
-      if (box.__hAnim !== anim) { return; }   // 已被更晚的那次点击接管，别抢着收尾
-      /**
-       * v0.3.7 修复"能展开但滑不到"：
-       * fill:'forwards' 的动画**播完之后仍然在生效**，会把容器高度永久钉在
-       * "展开那一刻量到的值"。于是后展开的「已完成」比外层还高 →
-       * 被 .hw-card 的 overflow:hidden 裁掉，外层滚动区的 scrollHeight 也不涨，
-       * 表现就是"列表出来了，可怎么都滚不到"。
-       * 所以收尾时必须 cancel 掉这条动画（cancel 之后它不再提供样式），
-       * 容器回到 auto 高度，卡片和滚动区才会跟着长高。
-       */
-      dropFoldAnim(box);
-      finishFold(box);
-    };
-    // 兜底：动画被打断（元素被换掉 / 页面切走）时也要落地，不能卡在半路
-    box.__foldTimer = setTimeout(function () {
-      box.__foldTimer = 0;
-      if (!box.__hAnim) { finishFold(box); }
-    }, dur + 420);
+    var target = (box.classList && box.classList.contains('ar-acc')) ? box : (box.parentElement && box.parentElement.classList && box.parentElement.classList.contains('ar-acc') ? box.parentElement : box);
+    if (target.classList && target.classList.contains('ar-acc')) {
+      animateAccordion(target, open, { reveal: true });
+      return;
+    }
+    var acc = wrapAccordion(box, !box.hidden);
+    if (box.parentNode) { box.parentNode.insertBefore(acc, box); acc.appendChild(box); box.hidden = false; }
+    animateAccordion(acc, open, { reveal: true });
   }
 
   /** 卸掉折叠动画：一定要 cancel —— 光清内联 height 是没用的，动画还在给高度供值 */
   function dropFoldAnim(box) {
     var a = box && box.__hAnim;
+    var inner = box && box.firstElementChild;
+    var fa = inner && inner.__fadeAnim;
     if (box) { box.__hAnim = null; }
+    if (inner) { inner.__fadeAnim = null; }
     if (a && a.cancel) { try { a.cancel(); } catch (e) { /* 已经卸掉了 */ } }
+    if (fa && fa.cancel) { try { fa.cancel(); } catch (e) { /* 已经卸掉了 */ } }
   }
 
   /**
@@ -8916,23 +9316,23 @@ var AR = window.AR || (window.AR = {});
       wrap.setAttribute('data-hwnode', 'hw');
       wrap.__rebuild = function () { return homeworkNode('today'); };
       if (!openN && !doneN && !weekN) { wrap.hidden = true; return wrap; }
-      var sum = el('<button class="hw-sum" type="button">'
+      var sum = el('<button class="hw-sum' + (hwOpen ? ' open' : '') + '" type="button">'
         + arIcoBadge('homework')
         + '<span class="hw-t">作业</span>'
         + '<span class="hw-n">' + (openN ? openN + ' 条未完成' : '已全部完成')
         + (doneN ? ' · 已完成 ' + doneN : '') + '</span>'
         + '<span class="hw-chev">▸</span></button>');
       var body = el('<div class="hw-body"></div>');
-      body.hidden = !hwOpen;
       body.appendChild(hwListBox(board));
+      var bodyAcc = wrapAccordion(body, hwOpen);
       sum.addEventListener('click', function () {
         AR.Bridge.haptic('light', sum);
         hwOpen = !hwOpen;
-        toggleHwBox(body, hwOpen);
+        animateAccordion(bodyAcc, hwOpen, { reveal: true });
         sum.classList.toggle('open', hwOpen);
       });
       wrap.appendChild(sum);
-      wrap.appendChild(body);
+      wrap.appendChild(bodyAcc);
       return wrap;
     }
     var box = el('<div class="hw-card" id="hwNext"></div>');
@@ -10204,13 +10604,30 @@ var AR = window.AR || (window.AR = {});
    *   · 面板重画把正在播的动画丢掉时，靠 segMemos 里记的起点**续播**。
    * withEnter=true（切页时）额外给滑块播一次统一的进场淡入。
    */
-  function enhanceSegmented(root, withEnter) {
+  /** 复制成功按钮即时微反馈：临时切到 ✓ 已复制并变绿 1.4 秒 */
+  function copyFeedback(btn, doneText) {
+    if (!btn || !btn.classList) { return; }
+    if (!btn.getAttribute('data-copy-orig')) {
+      btn.setAttribute('data-copy-orig', btn.textContent);
+    }
+    if (btn.__copyTimer) { clearTimeout(btn.__copyTimer); btn.__copyTimer = null; }
+    btn.classList.add('is-copied');
+    btn.textContent = doneText || '✓ 已复制';
+    btn.__copyTimer = setTimeout(function () {
+      btn.__copyTimer = null;
+      btn.classList.remove('is-copied');
+      var orig = btn.getAttribute('data-copy-orig');
+      if (orig) { btn.textContent = orig; }
+    }, 1400);
+  }
+
+  function enhanceSegmented(root, withEnter, skipTab) {
     var segs = (root || document).querySelectorAll('.segmented');
     for (var i = 0; i < segs.length; i++) {
       syncSegPill(segs[i], true, withEnter);
     }
     syncSegmentsSoon(root);
-    syncTabPill(true, withEnter);
+    if (!skipTab) { syncTabPill(true, withEnter); }
   }
 
   /**
@@ -10233,12 +10650,13 @@ var AR = window.AR || (window.AR = {});
     if (m && !m.dur) { return; }
     var dur = Math.round(((m && m.dur) || 300) / motionSpeed());
     var y = (m && m.y) || 6;
-    var x = pill.__x || 0, at = pill.__y || 0;
+    var x = pill.__x || 0;
     if (pill.__enter) { try { pill.__enter.cancel(); } catch (e) { } }
+    // writePill 已设置 top: g.y + 'px'，translate3d 的 Y 分量只能传相对位移（不能叠加 __y，否则会飞出底栏下方）
     pill.__enter = pill.animate(
       [
-        { opacity: 0, transform: 'translate3d(' + x + 'px,' + (at + y) + 'px,0)' },
-        { opacity: 1, transform: 'translate3d(' + x + 'px,' + at + 'px,0)' }
+        { opacity: 0, transform: 'translate3d(' + x + 'px,' + y + 'px,0)' },
+        { opacity: 1, transform: 'translate3d(' + x + 'px,0,0)' }
       ],
       { duration: dur, easing: AR.Motion ? AR.Motion.ease(m && m.ease) : 'cubic-bezier(.16,1,.3,1)', fill: 'none' }
     );
@@ -10558,13 +10976,25 @@ var AR = window.AR || (window.AR = {});
     }
 
     // "从哪来"必须在**落位之前**取，否则拿到的就是新位置了
+    var rm = !!(AR.Motion && AR.Motion.reduceMotion && AR.Motion.reduceMotion());
     var from = null, left = dur, at = now;
     if (same && memo.idx !== idx && memo.w) {
       var live = memo.anim;
-      if (live && live.toIdx === idx && (now - live.at) < live.dur) {
-        from = { x: live.x, y: live.y, w: live.w, h: live.h };
-        left = Math.max(90, live.dur - (now - live.at));
-        at = live.at;
+      if (live && pill.__anim && (now - live.at) < live.dur) {
+        var lp = 1;
+        try { lp = pill.__anim.effect.getComputedTiming().progress; } catch (e) { lp = 1; }
+        if (lp == null || isNaN(lp)) { lp = 1; }
+        lp = Math.max(0, Math.min(1, lp));
+        from = {
+          x: live.x + (memo.x - live.x) * lp,
+          y: live.y + (memo.y - live.y) * lp,
+          w: live.w + (memo.w - live.w) * lp,
+          h: live.h + (memo.h - live.h) * lp
+        };
+        if (live.toIdx === idx) {
+          left = Math.max(90, live.dur - (now - live.at));
+          at = live.at;
+        }
       } else {
         from = { x: memo.x, y: memo.y, w: memo.w, h: memo.h };
       }
@@ -10586,11 +11016,11 @@ var AR = window.AR || (window.AR = {});
     writePill(pill, g);
     var moved = !!(from && (Math.abs(from.x - g.x) > 0.5 || Math.abs(from.w - g.w) > 0.5));
     segMemos[key] = { count: kids.length, idx: idx, x: g.x, y: g.y, w: g.w, h: g.h, anim: null };
-    if (moved && opts.animate !== false) {
+    if (moved && opts.animate !== false && !rm) {
       if (slidePill(pill, from, g, left)) {
         segMemos[key].anim = { x: from.x, y: from.y, w: from.w, h: from.h, toIdx: idx, at: at, dur: left };
       }
-    } else if (opts.enter) {
+    } else if (opts.enter && !rm) {
       /**
        * 进场 / 重画 / 校准：只播一次统一的"内容浮入"。
        * 和几何补间二选一 —— 两个动画都写 transform，同时播会互相抢。
@@ -10637,13 +11067,21 @@ var AR = window.AR || (window.AR = {});
      */
     $('btnPrevDay').addEventListener('click', function () {
       cursorDate = U.addDays(cursorDate, -1);
-      AR.Bridge.haptic('light', $('btnPrevDay'));
+      var bPrev = $('btnPrevDay');
+      AR.Bridge.haptic('light', bPrev);
+      if (bPrev && !(AR.Motion && AR.Motion.reduceMotion && AR.Motion.reduceMotion())) {
+        bPrev.classList.remove('dnav-nudge-l'); void bPrev.offsetWidth; bPrev.classList.add('dnav-nudge-l');
+      }
       renderToday();
       playTodaySwitch(-1);
     });
     $('btnNextDay').addEventListener('click', function () {
       cursorDate = U.addDays(cursorDate, 1);
-      AR.Bridge.haptic('light', $('btnNextDay'));
+      var bNext = $('btnNextDay');
+      AR.Bridge.haptic('light', bNext);
+      if (bNext && !(AR.Motion && AR.Motion.reduceMotion && AR.Motion.reduceMotion())) {
+        bNext.classList.remove('dnav-nudge-r'); void bNext.offsetWidth; bNext.classList.add('dnav-nudge-r');
+      }
       renderToday();
       playTodaySwitch(1);
     });
@@ -10775,6 +11213,11 @@ var AR = window.AR || (window.AR = {});
     }
     AR.onSystemTheme = onSystemTheme;
 
+    var rmq = window.matchMedia ? window.matchMedia('(prefers-reduced-motion: reduce)') : null;
+    if (rmq && rmq.addEventListener) {
+      rmq.addEventListener('change', function () { applyMotion(); });
+    }
+
     applyTheme();
     applyMotion();
     applyPerf();
@@ -10860,16 +11303,19 @@ var AR = window.AR || (window.AR = {});
   }
 
   /**
-   * v0.4.1c：弹窗玻璃的可调参数（设置 → 长按「外观」→ 开发者模式 → 弹窗玻璃）。
-   * 默认：内容层 90% / 覆盖层 20% / 覆盖层模糊 11px。写在 body 行内变量上，CSS 直接吃。
+   * v0.4.1c：弹窗玻璃的可调参数（长按底部「设置」→ 开发者模式 → 弹窗玻璃）。
+   * 默认：内容层 88% / 覆盖层 深色 48% 浅色 52% / 覆盖层模糊 18px。写在 body 行内变量上，CSS 直接吃。
    */
   function applyModalTuning() {
     if (typeof document === 'undefined' || !document.body) { return; }
     var ap = appearanceCfg();
     var bs = document.body.style;
-    bs.setProperty('--modal-card-a', String(ap.modalCardA == null ? 0.9 : ap.modalCardA));
-    bs.setProperty('--modal-bar-a', String(ap.modalBarA == null ? 0.2 : ap.modalBarA));
-    bs.setProperty('--modal-bar-blur', (ap.modalBarBlur == null ? 11 : Number(ap.modalBarBlur)) + 'px');
+    if (ap.modalBarStyle === 'feather') { document.body.setAttribute('data-modal-bar', 'feather'); }
+    else { document.body.removeAttribute('data-modal-bar'); }
+    var dark = effectiveDark();
+    bs.setProperty('--modal-card-a', String(ap.modalCardA == null ? 0.88 : ap.modalCardA));
+    bs.setProperty('--modal-bar-a', String(ap.modalBarA == null ? (dark ? 0.48 : 0.52) : ap.modalBarA));
+    bs.setProperty('--modal-bar-blur', (ap.modalBarBlur == null ? 18 : Number(ap.modalBarBlur)) + 'px');
   }
 
   function applyTheme() {
@@ -11586,6 +12032,7 @@ var AR = window.AR || (window.AR = {});
     root.appendChild(scrim);
     root.appendChild(card);
     document.body.appendChild(root);
+    var stopChrome = setupModalChrome(card, head, bodyWrap, actions);
 
     var closed = false;
     function closePicker() {
@@ -11595,6 +12042,7 @@ var AR = window.AR || (window.AR = {});
       root.classList.remove('open');
       popIn(card, 'out');
       setTimeout(function () {
+        if (stopChrome) { try { stopChrome(); } catch (e) { } }
         if (root.parentNode) { root.parentNode.removeChild(root); }
         restoreFocus(prevFocus);
       }, Math.round(260 / motionSpeed()));
@@ -11685,6 +12133,7 @@ var AR = window.AR || (window.AR = {});
     root.appendChild(scrim);
     root.appendChild(card);
     document.body.appendChild(root);
+    var stopChrome = setupModalChrome(card, head, wrap, null);
 
     var closed = false;
     var outMs = 0;
@@ -11703,6 +12152,7 @@ var AR = window.AR || (window.AR = {});
       var m = AR.Motion ? AR.Motion.dir('modal', 'out') : null;
       outMs = Math.round((((m && m.dur) || 240) / motionSpeed()) + 40);
       setTimeout(function () {
+        if (stopChrome) { try { stopChrome(); } catch (e) { } }
         if (root.parentNode) { root.parentNode.removeChild(root); }
         restoreFocus(prevFocus);
       }, outMs);
@@ -11724,10 +12174,10 @@ var AR = window.AR || (window.AR = {});
     var cur = list.querySelector('.pk-opt.on');
     if (cur) {
       try {
-        var lr = list.getBoundingClientRect();
+        var lr = wrap.getBoundingClientRect();
         var cr = cur.getBoundingClientRect();
         if (cr.top < lr.top || cr.bottom > lr.bottom) {
-          list.scrollTop += (cr.top - lr.top) - (lr.height - cr.height) / 2;
+          wrap.scrollTop += (cr.top - lr.top) - (lr.height - cr.height) / 2;
         }
       } catch (e) { /* 忽略：拿不到 rect 就不滚动 */ }
     }
@@ -11906,7 +12356,12 @@ var AR = window.AR || (window.AR = {});
     var ap = appearanceCfg();
     var speed = Number(ap.animationSpeed) || 1;
     var root = document.documentElement;
+    var rm = !!(AR.Motion && AR.Motion.reduceMotion && AR.Motion.reduceMotion());
     document.body.removeAttribute('data-motion');
+    if (rm) { document.body.setAttribute('data-reduce-motion', 'on'); }
+    else { document.body.removeAttribute('data-reduce-motion'); }
+    if (ap.tabPillStyle === 'outline') { document.body.setAttribute('data-tab-pill', 'outline'); }
+    else { document.body.removeAttribute('data-tab-pill'); }
     if (!root || !root.style) { return; }
     // 规格书里的时长令牌全是 calc(... * var(--motion-scale))，所以「动画速度」必须改
     // --motion-scale 才会真的生效；之前只改了旧的 --dur-* 变量，等于没生效。
@@ -12443,6 +12898,7 @@ var AR = window.AR || (window.AR = {});
     customTabCfg: customTabCfg,
     customTabActive: customTabActive,
     syncCustomTabNav: syncCustomTabNav,
+    copyFeedback: copyFeedback,
     renderCustom: renderCustom,
     openDayShift: openDayShift,
     applyCourseShift: applyCourseShift,
@@ -12875,7 +13331,7 @@ var AR = window.AR || (window.AR = {});
       ? ('今天 ' + todayDone + '/' + todayNeed + ' 项 · 待办 ' + pend.length)
       : ('待办 ' + pend.length);
     var body = el('<div class="tk-body"></div>');
-    body.hidden = !TK_OPEN;
+    var bodyAcc = wrapAccordion(body, TK_OPEN);
     var sum = el('<button class="tk-sum' + (TK_OPEN ? ' open' : '') + '" type="button">'
       + arIcoBadge('tasks')
       + '<span class="tk-t">任务</span>'
@@ -12884,9 +13340,8 @@ var AR = window.AR || (window.AR = {});
     sum.addEventListener('click', function () {
       AR.Bridge.haptic('light', sum);
       TK_OPEN = !TK_OPEN;
-      body.hidden = !TK_OPEN;
       sum.classList.toggle('open', TK_OPEN);
-      tkPlayOpen(body, TK_OPEN);
+      animateAccordion(bodyAcc, TK_OPEN, { reveal: true });
     });
     card.appendChild(sum);
     if (!pend.length) { body.appendChild(el('<div class="tk-empty">今天的都做完了 👋</div>')); }
@@ -12895,32 +13350,32 @@ var AR = window.AR || (window.AR = {});
       var dw = el('<div class="tk-donewrap"></div>');
       var dh = el('<button class="tk-donehead' + (TK_DONE_OPEN ? ' open' : '') + '" type="button">'
         + '<span>已完成 · ' + done.length + '</span><span class="tk-chev">▸</span></button>');
-      var db = el('<div></div>');
-      db.hidden = !TK_DONE_OPEN;
+      var db = el('<div class="tk-done-list"></div>');
+      done.forEach(function (t) {
+        var p = AR.Store.todoProgress(t, new Date());
+        var r = el('<div class="tk-done">'
+          + '<span class="tk-bar" style="background:' + tkColor(t) + '"></span>'
+          + '<span class="tk-dtext">' + U.escapeHtml(t.text) + '</span>'
+          + '<span class="tk-dtail">'
+          + '<span class="tk-dmeta">' + (tkPeriodText(t, p) || ('今天 ' + p.today + ' 次')) + '</span>'
+          + '<span class="tk-dacts"><button class="tk-dbtn" data-a="undo">撤销</button>'
+          + '<button class="tk-dbtn p" data-a="again">继续做</button></span>'
+          + '</span></div>');
+        r.querySelector('[data-a=undo]').addEventListener('click', function () { tkUndo(t); });
+        r.querySelector('[data-a=again]').addEventListener('click', function () { tkContinue(t); });
+        db.appendChild(r);
+      });
+      var dbAcc = wrapAccordion(db, TK_DONE_OPEN);
       dh.addEventListener('click', function () {
         TK_DONE_OPEN = !TK_DONE_OPEN;
-        AR.UI.refreshTasks();
+        dh.classList.toggle('open', TK_DONE_OPEN);
+        AR.Bridge.haptic('light', dh);
+        animateAccordion(dbAcc, TK_DONE_OPEN, { reveal: true });
       });
-      dw.appendChild(dh); dw.appendChild(db);
-      if (TK_DONE_OPEN) {
-        done.forEach(function (t) {
-          var p = AR.Store.todoProgress(t, new Date());
-          var r = el('<div class="tk-done">'
-            + '<span class="tk-bar" style="background:' + tkColor(t) + '"></span>'
-            + '<span class="tk-dtext">' + U.escapeHtml(t.text) + '</span>'
-            + '<span class="tk-dtail">'
-            + '<span class="tk-dmeta">' + (tkPeriodText(t, p) || ('今天 ' + p.today + ' 次')) + '</span>'
-            + '<span class="tk-dacts"><button class="tk-dbtn" data-a="undo">撤销</button>'
-            + '<button class="tk-dbtn p" data-a="again">继续做</button></span>'
-            + '</span></div>');
-          r.querySelector('[data-a=undo]').addEventListener('click', function () { tkUndo(t); });
-          r.querySelector('[data-a=again]').addEventListener('click', function () { tkContinue(t); });
-          db.appendChild(r);
-        });
-      }
+      dw.appendChild(dh); dw.appendChild(dbAcc);
       body.appendChild(dw);
     }
-    card.appendChild(body);
+    card.appendChild(bodyAcc);
     return card;
   }
   /** 统一的展开动画：走 AR.Motion 的 pose（和别处同一个接口） */

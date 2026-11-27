@@ -8,6 +8,7 @@ import android.content.Intent;
 import android.content.res.Configuration;
 import android.graphics.Color;
 import android.os.Build;
+import android.util.Log;
 import android.view.View;
 import android.widget.RemoteViews;
 
@@ -31,6 +32,18 @@ final class WidgetRenderer {
     static final int STYLE_TODAY = 3;
     static final int STYLE_WEEK = 4;
     static final int STYLE_SHORTCUTS = 5;
+    private static final String TAG = "AbbeyRoadWidget";
+
+    static final Class<?>[] PROVIDER_CLASSES = {
+            WidgetHeadProvider.class, WidgetNextProvider.class, WidgetTodayProvider.class,
+            WidgetWeekProvider.class, WidgetShortcutProvider.class
+    };
+    static final int[] PROVIDER_STYLES = {
+            STYLE_HEAD, STYLE_NEXT, STYLE_TODAY, STYLE_WEEK, STYLE_SHORTCUTS
+    };
+    static final String[] PROVIDER_KINDS = {
+            "head", "next", "today", "week", "shortcuts"
+    };
 
     private static final int WEEK_ROWS = 6;
     private static final int[][] WEEK_CELLS = {
@@ -328,24 +341,87 @@ final class WidgetRenderer {
         return PendingIntent.getActivity(ctx, req, i, flags);
     }
 
-    /** 数据变了：把 5 种卡片的实例全部重画一遍 */
-    static void refresh(Context ctx) {
-        AppWidgetManager m = AppWidgetManager.getInstance(ctx);
-        WidgetData d = WidgetData.load(ctx);
-        Class<?>[] classes = {
-                WidgetHeadProvider.class, WidgetNextProvider.class, WidgetTodayProvider.class,
-                WidgetWeekProvider.class, WidgetShortcutProvider.class
-        };
-        int[] styles = {STYLE_HEAD, STYLE_NEXT, STYLE_TODAY, STYLE_WEEK, STYLE_SHORTCUTS};
-        for (int i = 0; i < classes.length; i++) {
-            try {
-                ComponentName cn = new ComponentName(ctx, classes[i]);
-                int[] ids = m.getAppWidgetIds(cn);
-                for (int k = 0; k < ids.length; k++) {
-                    m.updateAppWidget(ids[k], build(ctx, styles[i], d));
-                }
-            } catch (Exception ignored) { }
+    /** 单个 Provider 回调统一渲染入口（支持 onUpdate / onAppWidgetOptionsChanged / onRestored） */
+    static void updateProvider(Context ctx, AppWidgetManager mgr, int style, int[] ids) {
+        if (ctx == null || mgr == null) { return; }
+        Context app = ctx.getApplicationContext();
+        try {
+            WidgetData d = WidgetData.load(app);
+            RemoteViews rv = build(app, style, d);
+            if (ids != null && ids.length > 0) {
+                mgr.updateAppWidget(ids, rv);
+            }
+            Class<?> cls = classForStyle(style);
+            if (cls != null) {
+                mgr.updateAppWidget(new ComponentName(app, cls), rv);
+            }
+            WidgetData.recordRefresh(app, null);
+        } catch (Exception e) {
+            Log.w(TAG, "updateProvider failed style=" + style, e);
+            WidgetData.recordRefresh(app, "updateProvider(" + style + "): " + e.getMessage());
         }
+    }
+
+    /** 处理时间/日期/时区广播及 APPWIDGET_UPDATE */
+    static void handleReceive(Context ctx, Intent intent, int style) {
+        if (ctx == null || intent == null) { return; }
+        String act = intent.getAction();
+        if (Intent.ACTION_TIME_CHANGED.equals(act)
+                || Intent.ACTION_DATE_CHANGED.equals(act)
+                || Intent.ACTION_TIMEZONE_CHANGED.equals(act)) {
+            Context app = ctx.getApplicationContext();
+            Class<?> cls = classForStyle(style);
+            if (cls == null) { return; }
+            AppWidgetManager mgr = AppWidgetManager.getInstance(app);
+            int[] ids = mgr.getAppWidgetIds(new ComponentName(app, cls));
+            updateProvider(app, mgr, style, ids);
+        }
+    }
+
+    static Class<?> classForStyle(int style) {
+        for (int i = 0; i < PROVIDER_STYLES.length; i++) {
+            if (PROVIDER_STYLES[i] == style) { return PROVIDER_CLASSES[i]; }
+        }
+        return null;
+    }
+
+    static Class<?> classForKind(String kind) {
+        for (int i = 0; i < PROVIDER_KINDS.length; i++) {
+            if (PROVIDER_KINDS[i].equals(kind)) { return PROVIDER_CLASSES[i]; }
+        }
+        return null;
+    }
+
+    /** 数据变了：把 5 种卡片的实例全部重画一遍，返回当前已放置在桌面上的卡片总数 */
+    static int refresh(Context ctx) {
+        if (ctx == null) { return 0; }
+        Context app = ctx.getApplicationContext();
+        AppWidgetManager m = AppWidgetManager.getInstance(app);
+        WidgetData d = WidgetData.load(app);
+        int totalIds = 0;
+        String firstErr = null;
+        for (int i = 0; i < PROVIDER_CLASSES.length; i++) {
+            try {
+                ComponentName cn = new ComponentName(app, PROVIDER_CLASSES[i]);
+                RemoteViews rv = build(app, PROVIDER_STYLES[i], d);
+                int[] ids = m.getAppWidgetIds(cn);
+                if (ids != null && ids.length > 0) {
+                    totalIds += ids.length;
+                    m.updateAppWidget(ids, rv);
+                    // 给宿主发显式 APPWIDGET_UPDATE，兼容部分国产 ROM 桌面不监听单次 Binder 更新
+                    Intent upd = new Intent(app, PROVIDER_CLASSES[i]);
+                    upd.setAction(AppWidgetManager.ACTION_APPWIDGET_UPDATE);
+                    upd.putExtra(AppWidgetManager.EXTRA_APPWIDGET_IDS, ids);
+                    app.sendBroadcast(upd);
+                }
+                m.updateAppWidget(cn, rv);
+            } catch (Exception e) {
+                Log.w(TAG, "refresh failed kind=" + PROVIDER_KINDS[i], e);
+                if (firstErr == null) { firstErr = PROVIDER_KINDS[i] + ": " + e.getMessage(); }
+            }
+        }
+        WidgetData.recordRefresh(app, firstErr);
+        return totalIds;
     }
 
     static int color(String hex, int fallback) {

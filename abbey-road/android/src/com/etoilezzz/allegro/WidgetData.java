@@ -2,6 +2,7 @@ package com.etoilezzz.allegro;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.util.Log;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -20,6 +21,13 @@ final class WidgetData {
 
     static final String PREFS = "abbeyroad_widget";
     private static final String KEY = "payload";
+    private static final String TAG = "AbbeyRoadWidget";
+
+    long updatedAtMs = 0L;
+    long lastRefreshAtMs = 0L;
+    String lastError = "";
+    boolean hasPayload = false;
+    int payloadLen = 0;
 
     /** 今日课程清单里的一行 */
     static final class Row {
@@ -72,18 +80,82 @@ final class WidgetData {
 
     boolean hidden(String key) { return hide.contains(key); }
 
+    static boolean savePayload(Context ctx, String json) {
+        if (ctx == null || json == null || json.length() == 0) { return false; }
+        Context app = ctx.getApplicationContext();
+        try {
+            SharedPreferences sp = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+            boolean ok = sp.edit()
+                    .putString(KEY, json)
+                    .putLong("updatedAt", System.currentTimeMillis())
+                    .remove("lastError")
+                    .commit();
+            if (!ok) { Log.w(TAG, "savePayload commit returned false"); }
+            return ok;
+        } catch (Exception e) {
+            Log.w(TAG, "savePayload failed", e);
+            recordError(app, "savePayload: " + e.getMessage());
+            return false;
+        }
+    }
+
+    static boolean saveAppearance(Context ctx, String accentHex, String themeMode, boolean customTab) {
+        if (ctx == null) { return false; }
+        Context app = ctx.getApplicationContext();
+        try {
+            SharedPreferences.Editor ed = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit();
+            if (accentHex != null && accentHex.length() > 0) { ed.putString("accent", accentHex); }
+            if (themeMode != null && themeMode.length() > 0) { ed.putString("theme", themeMode); }
+            ed.putBoolean("customTab", customTab);
+            return ed.commit();
+        } catch (Exception e) {
+            Log.w(TAG, "saveAppearance failed", e);
+            recordError(app, "saveAppearance: " + e.getMessage());
+            return false;
+        }
+    }
+
+    static void recordRefresh(Context ctx, String err) {
+        if (ctx == null) { return; }
+        Context app = ctx.getApplicationContext();
+        try {
+            SharedPreferences.Editor ed = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit();
+            ed.putLong("lastRefreshAt", System.currentTimeMillis());
+            if (err != null && err.length() > 0) { ed.putString("lastError", err); }
+            else { ed.remove("lastError"); }
+            ed.commit();
+        } catch (Exception ignored) { }
+    }
+
+    static void recordError(Context ctx, String err) {
+        if (ctx == null || err == null) { return; }
+        Context app = ctx.getApplicationContext();
+        try {
+            app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                    .edit().putString("lastError", err).commit();
+        } catch (Exception ignored) { }
+    }
+
     static WidgetData load(Context ctx) {
         WidgetData d = new WidgetData();
+        if (ctx == null) { return d; }
+        Context app = ctx.getApplicationContext();
         try {
-            SharedPreferences sp = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+            SharedPreferences sp = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
             d.accent = sp.getString("accent", "");
             d.theme = sp.getString("theme", "system");
             d.customTab = sp.getBoolean("customTab", false);
+            d.updatedAtMs = sp.getLong("updatedAt", 0L);
+            d.lastRefreshAtMs = sp.getLong("lastRefreshAt", 0L);
+            d.lastError = sp.getString("lastError", "");
             String raw = sp.getString(KEY, null);
             if (raw == null || raw.length() == 0) { return d; }
+            d.hasPayload = true;
+            d.payloadLen = raw.length();
             d.parse(new JSONObject(raw));
-        } catch (Exception ignored) {
-            // 数据坏了就当空数据，卡片显示占位文案，不影响 App 本体
+        } catch (Exception e) {
+            Log.w(TAG, "WidgetData.load failed", e);
+            d.lastError = "load: " + e.getMessage();
         }
         return d;
     }

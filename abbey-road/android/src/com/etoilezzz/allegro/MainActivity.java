@@ -119,12 +119,12 @@ public class MainActivity extends Activity {
         s.setDisplayZoomControls(false);
         s.setMediaPlaybackRequiresUserGesture(true);
         /**
-         * v0.4.0 修复（"改了没用"的元凶）：网页是从 assets 拦截出来的（https://abbeyroad.local/），
-         * 以前用 LOAD_DEFAULT + 拦截响应只给 no-cache —— WebView 会把**上一版 APK 里的 JS**
-         * 继续吃下去，于是新装的版本里返回逻辑 / 动画都还是旧的。
-         * 现在：不读缓存 + 换版本号时再清一次，保证新资源一定生效。
+         * 启用 Chromium 标准 HTTP 缓存：配合 serveAsset() 对带 ?v= 的 JS/CSS 返回
+         * Cache-Control: immutable，让 Android WebView 持久化编译后的 V8 bytecode；
+         * index.html 本身仍保持 no-store + clearWebCacheIfUpgraded() 版本/安装时间清理，
+         * 兼顾冷启动速度与热更新安全性。
          */
-        s.setCacheMode(WebSettings.LOAD_NO_CACHE);
+        s.setCacheMode(WebSettings.LOAD_DEFAULT);
         // 放宽系统字号缩放：尊重系统无障碍大字号，同时平滑封顶在 125% 防撑破窄屏布局
         lastUiModeNight = getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
         applySafeTextZoom(s, getResources().getConfiguration());
@@ -154,7 +154,7 @@ public class MainActivity extends Activity {
             public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
                 Uri u = request.getUrl();
                 if (u != null && HOST.equals(u.getHost())) {
-                    return serveAsset(u.getPath());
+                    return serveAsset(u.getPath(), u.getQuery());
                 }
                 return null;
             }
@@ -412,12 +412,14 @@ public class MainActivity extends Activity {
     }
 
     /**
-     * 换版本（versionCode / versionName 变了）就清一次 WebView 缓存：
-     * 升级安装后绝不会再拿旧 APK 里的 JS / CSS。
+     * 换版本或覆盖安装（versionCode / versionName / lastUpdateTime 变了）就清一次 WebView 缓存：
+     * 升级或调试覆写安装后绝不会再拿旧 APK 里的 JS / CSS / bytecode。
      */
     private void clearWebCacheIfUpgraded() {
         try {
-            String ver = appVersionCode() + "/" + appVersionName();
+            PackageInfo pi = getPackageManager().getPackageInfo(getPackageName(), 0);
+            long updated = pi != null ? pi.lastUpdateTime : 0L;
+            String ver = appVersionCode() + "/" + appVersionName() + "/" + updated;
             SharedPreferences sp = getSharedPreferences("ar_prefs", Context.MODE_PRIVATE);
             if (!ver.equals(sp.getString("web_cache_ver", ""))) {
                 web.clearCache(true);
@@ -449,51 +451,41 @@ public class MainActivity extends Activity {
     }
 
     /** 从 assets/web/ 读取被拦截的请求；找不到就返回真正的 404，避免整页白屏。 */
-    private WebResourceResponse serveAsset(String path) {
+    private WebResourceResponse serveAsset(String path, String query) {
         String rel = (path == null || path.isEmpty() || "/".equals(path)) ? "index.html" : path.substring(1);
         if (rel.endsWith("/")) {
             rel = rel + "index.html";
         }
         String mime = mimeOf(rel);
-        // 同一份响应头：命中和 404 都复用（404 也别让 WebView 缓存）
+        String enc = isTextAsset(rel) ? "UTF-8" : null;
+        boolean immutableAsset = query != null && query.contains("v=")
+                && (rel.endsWith(".js") || rel.endsWith(".css"))
+                && !"index.html".equals(rel);
         java.util.Map<String, String> headers = new java.util.HashMap<String, String>();
-        headers.put("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0");
-        headers.put("Pragma", "no-cache");
-        headers.put("Expires", "0");
-        /**
-         * 大资源（图片 / 字体 / 媒体）走流式，不再整读进内存 —— 现在的界面只有
-         * 十来个文本文件还不明显，一旦加进图片/字体，每个请求两份拷贝会拖慢首屏
-         * 并抬高峰值内存。文本类仍走下面的缓冲分支（本来就要 no-store，体积也小）。
-         * 注意：assets 被压缩时 openFd 会失败，这时必须回退，不能报错。
-         */
-        if (!isTextAsset(rel)) {
-            try {
-                AssetFileDescriptor fd = getAssets().openFd("web/" + rel);
-                WebResourceResponse rs = new WebResourceResponse(mime, null, fd.createInputStream());
-                rs.setResponseHeaders(headers);
-                return rs;
-            } catch (Exception ignore) {
-                // 压缩存储 / 不存在 → 落到下面的缓冲读取（或 404）
-            }
+        if (immutableAsset) {
+            headers.put("Cache-Control", "public, max-age=31536000, immutable");
+        } else {
+            headers.put("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0");
+            headers.put("Pragma", "no-cache");
+            headers.put("Expires", "0");
         }
+        // 大资源或未压缩文本：优先 openFd 直接给原生 fd 流，否则 getAssets().open() 直接流式交付（不经 ByteArrayOutputStream 二次拷贝）
+        try {
+            AssetFileDescriptor fd = getAssets().openFd("web/" + rel);
+            WebResourceResponse rs = new WebResourceResponse(mime, enc, fd.createInputStream());
+            rs.setResponseHeaders(headers);
+            return rs;
+        } catch (Exception ignore) { }
         try {
             InputStream in = getAssets().open("web/" + rel);
-            ByteArrayOutputStream bos = new ByteArrayOutputStream();
-            byte[] buf = new byte[16384];
-            int n;
-            while ((n = in.read(buf)) > 0) {
-                bos.write(buf, 0, n);
-            }
-            in.close();
-            WebResourceResponse r = new WebResourceResponse(mime, "UTF-8",
-                    new ByteArrayInputStream(bos.toByteArray()));
+            WebResourceResponse r = new WebResourceResponse(mime, enc, in);
             r.setResponseHeaders(headers);
             return r;
         } catch (Exception e) {
             Log.w(TAG, "资源缺失: " + rel);
-            // 3 参构造默认是 HTTP 200 + 文本 "404"：缺 JS 时会被当脚本执行（SyntaxError），
-            // 缺 index.html 会直接显示「404」字样。这里用 6 参构造给出真正的 404。
-            return new WebResourceResponse("text/plain", "UTF-8", 404, "Not Found", headers,
+            java.util.Map<String, String> errHeaders = new java.util.HashMap<String, String>();
+            errHeaders.put("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0");
+            return new WebResourceResponse("text/plain", "UTF-8", 404, "Not Found", errHeaders,
                     new ByteArrayInputStream("404 Not Found".getBytes(StandardCharsets.UTF_8)));
         }
     }
@@ -1450,29 +1442,97 @@ public class MainActivity extends Activity {
 
         /**
          * 桌面卡片的数据同步：网页把渲染好的课表快照交过来，
-         * 这里落盘 + 立即刷新所有卡片实例。
+         * 这里同步 commit 落盘 + 立即刷新所有卡片实例并返回状态 JSON。
          */
         @JavascriptInterface
-        public void syncWidget(final String json) {
-            if (json == null || json.length() == 0) { return; }
+        public String syncWidget(final String json) {
+            JSONObject out = new JSONObject();
             try {
-                getSharedPreferences(WidgetData.PREFS, Context.MODE_PRIVATE)
-                        .edit().putString("payload", json).apply();
-            } catch (Exception ignored) { }
-            refreshWidgetsAsync();
+                if (json == null || json.length() == 0) {
+                    out.put("ok", false);
+                    out.put("count", 0);
+                    out.put("error", "empty payload");
+                    return out.toString();
+                }
+                Context app = getApplicationContext();
+                boolean saved = WidgetData.savePayload(app, json);
+                int count = WidgetRenderer.refresh(app);
+                WidgetData d = WidgetData.load(app);
+                out.put("ok", saved);
+                out.put("count", count);
+                out.put("error", d.lastError == null ? "" : d.lastError);
+            } catch (Exception e) {
+                Log.w(TAG, "syncWidget failed", e);
+                try {
+                    out.put("ok", false);
+                    out.put("count", 0);
+                    out.put("error", String.valueOf(e.getMessage()));
+                } catch (Exception ignored) { }
+            }
+            return out.toString();
         }
 
         /** 同步用户主题色 / 深浅主题偏好 / 「我的」开关到桌面小组件并立即重绘 */
         @JavascriptInterface
         public void setWidgetAppearance(final String accentHex, final String themeMode, final boolean customTab) {
             try {
-                SharedPreferences.Editor ed = getSharedPreferences(WidgetData.PREFS, Context.MODE_PRIVATE).edit();
-                if (accentHex != null && accentHex.length() > 0) { ed.putString("accent", accentHex); }
-                if (themeMode != null && themeMode.length() > 0) { ed.putString("theme", themeMode); }
-                ed.putBoolean("customTab", customTab);
-                ed.apply();
-            } catch (Exception ignored) { }
-            refreshWidgetsAsync();
+                Context app = getApplicationContext();
+                WidgetData.saveAppearance(app, accentHex, themeMode, customTab);
+                WidgetRenderer.refresh(app);
+            } catch (Exception e) {
+                Log.w(TAG, "setWidgetAppearance failed", e);
+            }
+        }
+
+        /** 桌面卡片自检诊断：已放桌面数量、写入状态、最近同步与错误信息 */
+        @JavascriptInterface
+        public String widgetDiagnostics() {
+            JSONObject out = new JSONObject();
+            try {
+                Context app = getApplicationContext();
+                android.appwidget.AppWidgetManager mgr = android.appwidget.AppWidgetManager.getInstance(app);
+                JSONObject counts = new JSONObject();
+                int total = 0;
+                for (int i = 0; i < WidgetRenderer.PROVIDER_CLASSES.length; i++) {
+                    int[] ids = mgr.getAppWidgetIds(new android.content.ComponentName(app, WidgetRenderer.PROVIDER_CLASSES[i]));
+                    int c = ids == null ? 0 : ids.length;
+                    counts.put(WidgetRenderer.PROVIDER_KINDS[i], c);
+                    total += c;
+                }
+                WidgetData d = WidgetData.load(app);
+                boolean pinSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                        && mgr.isRequestPinAppWidgetSupported();
+                out.put("supportedPin", pinSupported);
+                out.put("counts", counts);
+                out.put("total", total);
+                out.put("hasPayload", d.hasPayload);
+                out.put("payloadLen", d.payloadLen);
+                out.put("updatedAt", d.updatedAtMs);
+                out.put("lastRefreshAt", d.lastRefreshAtMs);
+                out.put("dateText", d.dateText == null ? "" : d.dateText);
+                out.put("todayCount", d.today.size());
+                out.put("lastError", d.lastError == null ? "" : d.lastError);
+            } catch (Exception e) {
+                try { out.put("lastError", String.valueOf(e.getMessage())); } catch (Exception ignored) { }
+            }
+            return out.toString();
+        }
+
+        /** Android 8.0+ 一键发起添加卡片到桌面弹窗 */
+        @JavascriptInterface
+        public boolean requestPinWidget(final String kind) {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) { return false; }
+            try {
+                Context app = getApplicationContext();
+                android.appwidget.AppWidgetManager mgr = android.appwidget.AppWidgetManager.getInstance(app);
+                if (!mgr.isRequestPinAppWidgetSupported()) { return false; }
+                Class<?> cls = WidgetRenderer.classForKind(kind);
+                if (cls == null) { return false; }
+                return mgr.requestPinAppWidget(new android.content.ComponentName(app, cls), null, null);
+            } catch (Exception e) {
+                Log.w(TAG, "requestPinWidget failed kind=" + kind, e);
+                return false;
+            }
         }
 
         /**
@@ -1921,8 +1981,9 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
-        // 回到前台：网页侧据此刷新时钟，并在跨天时自动跟到新的「今天」
+        // 回到前台：网页侧据此刷新时钟，并在跨天时自动跟到新的「今天」，顺带刷新桌面卡片
         callJs("window.AR && AR.onResume && AR.onResume()");
+        refreshWidgetsAsync();
     }
 
     @Override

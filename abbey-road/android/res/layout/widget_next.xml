@@ -32,7 +32,7 @@
             android:textSize="10sp"
             android:textColor="@color/accent"
             android:maxLines="1"
-            android:text="2 小时后" />
+            android:text="" />
     </LinearLayout>
 
     <TextView
@@ -44,7 +44,7 @@
         android:textStyle="bold"
         android:maxLines="2"
         android:textColor="@color/widget_title"
-        android:text="高等数学A" />
+        android:text="正在同步课表…" />
 
     <TextView
         android:id="@+id/n_time"
@@ -55,7 +55,7 @@
         android:textColor="@color/accent"
         android:maxLines="1"
         android:ellipsize="end"
-        android:text="08:00 – 09:40 · 1-2节" />
+        android:text="点此打开 Allegro" />
 
     <TextView
         android:id="@+id/n_place"
@@ -65,5 +65,5 @@
         android:textSize="11sp"
         android:textColor="@color/widget_text"
         android:maxLines="2"
-        android:text="XX大学 信息楼 305教室" />
+        android:text="" />
 </LinearLayout>

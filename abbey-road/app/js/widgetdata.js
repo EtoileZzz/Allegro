@@ -222,12 +222,24 @@
     var run = function () {
       timer = null;
       try {
-        if (!AR.Bridge || !AR.Bridge.syncWidget) { return; }
-        AR.Bridge.syncWidget(JSON.stringify(buildPayload()));
-      } catch (e) { }
+        if (!AR.Bridge || !AR.Bridge.syncWidget) {
+          return Promise.resolve({ ok: false, count: 0, error: 'bridge unavailable' });
+        }
+        var json = JSON.stringify(buildPayload());
+        return Promise.resolve(AR.Bridge.syncWidget(json)).then(function (res) {
+          return res || { ok: true, count: 0, error: '' };
+        }, function (err) {
+          console.warn('WidgetData sync failed:', err);
+          return { ok: false, count: 0, error: (err && err.message) || String(err) };
+        });
+      } catch (e) {
+        console.warn('WidgetData build/sync error:', e);
+        return Promise.resolve({ ok: false, count: 0, error: (e && e.message) || String(e) });
+      }
     };
-    if (immediate) { run(); return; }
+    if (immediate) { return run(); }
     timer = setTimeout(run, 400);
+    return Promise.resolve({ ok: true, scheduled: true });
   }
 
   AR.WidgetData = { build: buildPayload, sync: sync, ELEMENTS: ELEMENTS, hidden: hiddenMap };

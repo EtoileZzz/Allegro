@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:orientation="vertical"
+    android:background="@drawable/widget_bg"
+    android:padding="8dp">
+
+    <TextView
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:textSize="11sp"
+        android:textStyle="bold"
+        android:textColor="@color/widget_title"
+        android:text="Allegro · 3 节课" />
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:layout_marginTop="4dp"
+        android:orientation="horizontal"
+        android:gravity="center_vertical">
+
+        <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:gravity="center" android:background="@drawable/widget_chip" android:paddingTop="3dp" android:paddingBottom="3dp" android:textSize="11.5sp" android:textColor="@color/widget_title" android:text="今日" />
+        <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:layout_marginLeft="6dp" android:gravity="center" android:background="@drawable/widget_chip" android:paddingTop="3dp" android:paddingBottom="3dp" android:textSize="11.5sp" android:textColor="@color/widget_title" android:text="周表" />
+        <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:layout_marginLeft="6dp" android:gravity="center" android:background="@drawable/widget_chip" android:paddingTop="3dp" android:paddingBottom="3dp" android:textSize="11.5sp" android:textColor="@color/widget_title" android:text="导入" />
+        <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:layout_marginLeft="6dp" android:gravity="center" android:background="@drawable/widget_chip" android:paddingTop="3dp" android:paddingBottom="3dp" android:textSize="11.5sp" android:textColor="@color/widget_title" android:text="设置" />
+    </LinearLayout>
+</LinearLayout>

@@ -9,7 +9,7 @@
       栏框本身永远是真实几何补间（left/top/width/height），不做缩放变形，
       所以文字不会跟着被拉伸。
 
-   开发者模式（设置 → 长按外观）里可以逐场景换样式，改完立刻生效。
+   开发者模式（长按底部「设置」）里可以逐场景换样式，改完立刻生效。
    ────────────────────────────────────────────────────────────── */
 
 var AR = window.AR || (window.AR = {});
@@ -354,12 +354,17 @@ var AR = window.AR || (window.AR = {});
   /** 系统「减弱动画」偏好（真布尔，和流畅模式无关）。缓存 MediaQueryList，
       每次读 .matches —— 运行中改系统设置也能立刻生效。 */
   var RM_QUERY = null;
-  function reduceMotion() {
+  function systemReduceMotion() {
     if (typeof window === 'undefined' || !window.matchMedia) { return false; }
     if (!RM_QUERY) {
       try { RM_QUERY = window.matchMedia('(prefers-reduced-motion: reduce)'); } catch (e) { RM_QUERY = null; }
     }
     return !!(RM_QUERY && RM_QUERY.matches);
+  }
+  function reduceMotion() {
+    var s = settings();
+    if (s && s.appearance && s.appearance.reduceMotion === true) { return true; }
+    return systemReduceMotion();
   }
 
   function perfLevel() {
@@ -440,17 +445,22 @@ var AR = window.AR || (window.AR = {});
     flipY: 'fade', flipYOut: 'fade',
     axialZ: 'fade', axialZOut: 'fade',
     depth: 'fade', depthOut: 'fade',
+    zoom: 'fade', zoomOut: 'fade',
     spotlight: 'fade', mosaic: 'fade'
   };
-  function capTiming(d) {
+  function capTiming(d, scenario) {
     if (!d) { return d; }
     var out = copyOwn(d);
-    if (out.dur > 160) { out.dur = 160; }
-    if (out.fxDur > 160) { out.fxDur = 160; }
+    if (out.dur > 150) { out.dur = 150; }
+    if (out.fxDur > 150) { out.fxDur = 150; }
     out.stagger = 0;
     out.fxStagger = 0;
     out.childStagger = 0;
     if (out.flip) { out.flip = false; }
+    if (scenario === 'themeSwitch' && (out.fx === 'ripple' || out.fx === 'sweep')) {
+      out.fx = 'none';
+      if (out.dur > 120) { out.dur = 120; }
+    }
     if (out.fx && FX_REDUCE[out.fx]) { out.fx = FX_REDUCE[out.fx]; }
     delete out.rx;
     delete out.ry;
@@ -464,23 +474,23 @@ var AR = window.AR || (window.AR = {});
   function degrade(st, lvl, scenario) {
     if (!st) { return st; }
     if (lvl === 'full') {
-      // 关闭流畅模式：原样返回；只有系统减弱动画时收紧时长（不降特效）
+      // 关闭流畅模式：原样返回；只有减少动态效果或系统减弱动画时收紧时长（不关毛玻璃）
       if (!reduceMotion()) { return st; }
       var soft = copyOwn(st);
-      if (st.in) { soft.in = capTiming(st.in); }
-      if (st.out) { soft.out = capTiming(st.out); }
-      return capTiming(soft);
+      if (st.in) { soft.in = capTiming(st.in, scenario); }
+      if (st.out) { soft.out = capTiming(st.out, scenario); }
+      return capTiming(soft, scenario);
     }
     var out = copyOwn(st);
     if (st.in) { out.in = degradeDir(st.in, lvl, scenario); }
     if (st.out) { out.out = degradeDir(st.out, lvl, scenario); }
     // 扁平样式（contentIn / viewIn / listIn / dateSwitch / themeSwitch）
     out = degradeDir(out, lvl, scenario);
-    // 手动选了 min 又开了系统减弱：在 240ms 基础上再压一档，仍然不动特效
+    // 手动选了 min 又开了减少动态效果：再压一档，仍然不动毛玻璃
     if (reduceMotion()) {
-      if (out.in) { out.in = capTiming(out.in); }
-      if (out.out) { out.out = capTiming(out.out); }
-      out = capTiming(out);
+      if (out.in) { out.in = capTiming(out.in, scenario); }
+      if (out.out) { out.out = capTiming(out.out, scenario); }
+      out = capTiming(out, scenario);
     }
     return out;
   }
@@ -625,6 +635,7 @@ var AR = window.AR || (window.AR = {});
     legacy: LEGACY,
     perfLevel: perfLevel,
     reduceMotion: reduceMotion,
+    systemReduceMotion: systemReduceMotion,
     ease: ease,
     cubicAt: cubicAt,
     easeTable: EASE,

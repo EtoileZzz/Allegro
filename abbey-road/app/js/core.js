@@ -9,7 +9,7 @@ var AR = window.AR || (window.AR = {});
 (function () {
   'use strict';
 
-var APP_VERSION = '0.5.7';
+var APP_VERSION = '0.5.8';
   var SCHEMA_VERSION = 1;
   var STORAGE_KEY = 'abbeyroad.state.v1';
   var LAYOUT_KEY = 'abbeyroad.layout.v1';
@@ -271,6 +271,14 @@ var APP_VERSION = '0.5.7';
         animationSpeed: 1,
         /** 流畅模式：full 关闭（全效果）/ lite 标准（砍光效）/ min 深度（再砍 3D 与错峰） */
         perfMode: 'full',
+        /** 减少动态效果：默认 false（开启或跟随系统时砍掉装饰动效、保留毛玻璃） */
+        reduceMotion: false,
+        /** 底栏胶囊样式：glass 默认纯净毛玻璃 / outline 开发者可选纯描边 */
+        tabPillStyle: 'glass',
+        /** 弹窗上下栏样式：frost 默认实时磨砂 / feather 边缘渐变羽化 */
+        modalBarStyle: 'frost',
+        /** 今日页三模块内容切换过渡：crossfade 默认轻残影交叉淡化 / flip 同内容直连 FLIP */
+        zoneContentMode: 'crossfade',
         /**
          * 背景（v0.5.2）：
          *   blobs    = 柔光色块
@@ -2094,9 +2102,29 @@ function todoLongList() { return todoDailyList(); }
     if (s.settings.integration && !(Number(s.settings.integration.earlyMinutes) >= 0)) {
       s.settings.integration.earlyMinutes = 15;
     }
-    // v0.1.8：「减少动效」入口已删除，旧数据里的开关一并清掉，避免"动画不动"的残留状态
-    if (s.settings.appearance) { delete s.settings.appearance.reduceMotion; }
-    else { s.settings.appearance = defaultSettings(uid()).appearance; }
+    if (s.settings.appearance) {
+      s.settings.appearance.reduceMotion = !!s.settings.appearance.reduceMotion;
+      if (s.settings.appearance.tabPillStyle !== 'outline') {
+        s.settings.appearance.tabPillStyle = 'glass';
+      }
+      if (s.settings.appearance.modalBarStyle !== 'feather') {
+        s.settings.appearance.modalBarStyle = 'frost';
+      }
+      if (s.settings.appearance.zoneContentMode !== 'flip') {
+        s.settings.appearance.zoneContentMode = 'crossfade';
+      }
+      if (!s.settings.appearance.modalTuningCustom
+        && s.settings.appearance.modalBarA === 0.2
+        && Number(s.settings.appearance.modalBarBlur) === 11) {
+        delete s.settings.appearance.modalBarA;
+        delete s.settings.appearance.modalBarBlur;
+        if (s.settings.appearance.modalCardA === 0.9) {
+          delete s.settings.appearance.modalCardA;
+        }
+      }
+    } else {
+      s.settings.appearance = defaultSettings(uid()).appearance;
+    }
     /* v0.5.2：背景样式（色块 / 纯色 / 主题色渐变），缺失时补「渐变」 */
     if (s.settings.appearance.bgStyle == null) { s.settings.appearance.bgStyle = 'gradient'; }
     /* v0.5.2：作业逾期强调方式，老配置补「两者都要」 */

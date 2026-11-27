@@ -41,6 +41,12 @@ var AR = window.AR || (window.AR = {});
 
   function renderImport() {
     ensure();
+    if (!(AR.MdParse && AR.ConfigIO && AR.Prompt) && AR.Load && AR.Load.ensureImport) {
+      AR.Load.ensureImport().then(function () {
+        if (AR.UI.currentView() === 'import') { renderImport(); }
+      });
+      return;
+    }
     $('promptPreview').textContent = AR.Prompt.text;
     $('promptVersion').textContent = '提示词版本 ' + AR.Prompt.version;
     // 导入选项默认值 = 当前学期
@@ -368,17 +374,26 @@ var AR = window.AR || (window.AR = {});
     var subBtn = $('btnSubNav');
     var subLabel = $('subNavLabel');
 
-    /** 「手动导入」子菜单：开合走 opacity + transform 过渡，不做生硬显隐 */
+    /** 「手动导入」子菜单：用 requestAnimationFrame 放开显隐，确保 opacity + transform 过渡真正播放 */
     function setSubMenu(open) {
       if (!subNav) { return; }
-      subNav.classList.toggle('open', !!open);
+      if (subMenu && subMenu.__hideTimer) { clearTimeout(subMenu.__hideTimer); subMenu.__hideTimer = null; }
       if (subBtn) { subBtn.setAttribute('aria-expanded', open ? 'true' : 'false'); }
-      if (!subMenu) { return; }
-      if (subMenu.__hideTimer) { clearTimeout(subMenu.__hideTimer); subMenu.__hideTimer = null; }
+      if (!subMenu) {
+        subNav.classList.toggle('open', !!open);
+        return;
+      }
       if (open) {
         subMenu.hidden = false;
+        void subMenu.offsetWidth;
+        if (typeof requestAnimationFrame === 'function') {
+          requestAnimationFrame(function () { if (subNav) { subNav.classList.add('open'); } });
+        } else {
+          subNav.classList.add('open');
+        }
       } else {
-        subMenu.__hideTimer = setTimeout(function () { subMenu.hidden = true; subMenu.__hideTimer = null; }, 200);
+        subNav.classList.remove('open');
+        subMenu.__hideTimer = setTimeout(function () { subMenu.hidden = true; subMenu.__hideTimer = null; }, 220);
       }
     }
 
@@ -1400,10 +1415,23 @@ var AR = window.AR || (window.AR = {});
     if (subEl) { subEl.textContent = '设置 / ' + cat.label; }
   }
 
-  /** 首页 ⇄ 二级页：走统一的整块入场（viewIn / listIn），和切页同一套动画 */
-  function playSettingsEnter() {
+  /** 首页 ⇄ 二级页：按进入(push)/返回(pop)方向播放推拉入场，减弱动态时仅淡入 */
+  function playSettingsEnter(dir) {
     var grid = $('settingsGrid');
     if (!grid) { return; }
+    var rm = !!(AR.Motion && AR.Motion.reduceMotion && AR.Motion.reduceMotion());
+    if (!rm && grid.animate && (dir === 'push' || dir === 'pop')) {
+      var dx = dir === 'push' ? 18 : -16;
+      if (grid.__navAnim) { try { grid.__navAnim.cancel(); } catch (e) { } }
+      grid.__navAnim = grid.animate(
+        [
+          { opacity: 0.45, transform: 'translate3d(' + dx + 'px,0,0)' },
+          { opacity: 1, transform: 'translate3d(0,0,0)' }
+        ],
+        { duration: 220, easing: AR.Motion ? AR.Motion.ease('smooth') : 'cubic-bezier(.22,.61,.36,1)', fill: 'none' }
+      );
+      return;
+    }
     if (AR.UI.enterRise) { AR.UI.enterRise(grid); }
     else if (AR.UI.fadeInList) { AR.UI.fadeInList(grid, '.set-cat, .set-section'); }
   }
@@ -1435,7 +1463,7 @@ var AR = window.AR || (window.AR = {});
     renderSettings();
     var b = $('settingsBody');
     if (b) { b.scrollTop = 0; }
-    playSettingsEnter();
+    playSettingsEnter('push');
     if (key === 'whisper') { maybePromptWhisperUnlock(); }
   }
 
@@ -1449,7 +1477,7 @@ var AR = window.AR || (window.AR = {});
     renderSettings();
     var b = $('settingsBody');
     if (b) { b.scrollTop = 0; }
-    playSettingsEnter();
+    playSettingsEnter('pop');
   }
 
   /**
@@ -1463,7 +1491,7 @@ var AR = window.AR || (window.AR = {});
       renderSettings();
       var b = $('settingsBody');
       if (b) { b.scrollTop = 0; }
-      playSettingsEnter();
+      playSettingsEnter('pop');
       return true;
     }
     settingsGoHome();
@@ -1606,33 +1634,41 @@ var AR = window.AR || (window.AR = {});
     if (!btn || btn.__devLongPressBound) { return; }
     btn.__devLongPressBound = true;
 
-    var timer = null;
+    var timer = null, fired = false, x0 = 0, y0 = 0, pid = null;
     function cancel() {
       if (timer) { clearTimeout(timer); timer = null; }
+      pid = null;
     }
+    // 长按在桌面端会弹右键菜单，屏蔽掉；触发后吞掉紧随其后的松手点击，防止误跳进设置页
+    btn.addEventListener('contextmenu', function (ev) { ev.preventDefault(); });
+    btn.addEventListener('click', function (ev) {
+      if (fired) {
+        fired = false;
+        if (ev.preventDefault) { ev.preventDefault(); }
+        if (ev.stopPropagation) { ev.stopPropagation(); }
+        if (ev.stopImmediatePropagation) { ev.stopImmediatePropagation(); }
+      }
+    }, true);
     btn.addEventListener('pointerdown', function (ev) {
+      if (ev.button != null && ev.button !== 0) { return; }
       cancel();
-      var x0 = ev.clientX, y0 = ev.clientY;
+      fired = false;
+      x0 = ev.clientX; y0 = ev.clientY;
+      pid = ev.pointerId;
       timer = setTimeout(function () {
         timer = null;
+        pid = null;
+        fired = true;
         toggleDevMode(btn);
       }, 800);
-      var move = function (e2) {
-        if (Math.abs(e2.clientX - x0) > 10 || Math.abs(e2.clientY - y0) > 10) { cancel(); }
-      };
-      var up = function () {
-        cancel();
-        btn.removeEventListener('pointermove', move);
-        btn.removeEventListener('pointerup', up);
-        btn.removeEventListener('pointercancel', up);
-      };
-      btn.addEventListener('pointermove', move);
-      btn.addEventListener('pointerup', up);
-      btn.addEventListener('pointercancel', up);
     });
+    btn.addEventListener('pointermove', function (ev) {
+      if (!timer || (pid != null && ev.pointerId !== pid)) { return; }
+      if (Math.abs(ev.clientX - x0) > 10 || Math.abs(ev.clientY - y0) > 10) { cancel(); }
+    });
+    btn.addEventListener('pointerup', cancel);
+    btn.addEventListener('pointercancel', cancel);
     btn.addEventListener('pointerleave', cancel);
-    // 长按在桌面端会弹右键菜单，屏蔽掉
-    btn.addEventListener('contextmenu', function (ev) { ev.preventDefault(); });
   }
 
   /** 开 / 关开发者模式（不跳页；关闭时若停在该分类则退回首页） */
@@ -2166,6 +2202,17 @@ var AR = window.AR || (window.AR = {});
       ap.glassLevel = v; AR.Store.save(true); AR.UI.applyGlass();
       AR.Bridge.haptic('medium', $('settingsGrid'));
     }));
+    box.appendChild(el('<div class="field-label" style="margin-top:14px">弹窗上下栏样式</div>'));
+    box.appendChild(segmented([
+      { label: '实时磨砂（默认）', value: 'frost' },
+      { label: '边缘羽化', value: 'feather' }
+    ], ap.modalBarStyle === 'feather' ? 'feather' : 'frost', function (v) {
+      ap.modalBarStyle = v;
+      AR.Store.save(true);
+      if (AR.UI.applyModalTuning) { AR.UI.applyModalTuning(); }
+      AR.Bridge.haptic('medium', $('settingsGrid'));
+      AR.UI.toast(v === 'feather' ? '弹窗上下栏：边缘羽化' : '弹窗上下栏：实时磨砂（默认）');
+    }));
     /**
      * 背景样式（v0.5.2）：色块 / 纯色 / 主题色渐变。
      * 色块 = 一直以来的柔光斑；另外两档会把色块藏掉，纯色最省，渐变给深色界面留点层次。
@@ -2211,6 +2258,21 @@ var AR = window.AR || (window.AR = {});
       box.appendChild(el('<p class="muted" style="margin:6px 0 0;font-size:12px">'
         + '当前档位已关闭毛玻璃与切换光效（切回「关闭」即恢复）。</p>'));
     }
+    var osRm = !!(AR.Motion && AR.Motion.systemReduceMotion && AR.Motion.systemReduceMotion());
+    box.appendChild(rowSwitch('减少动态效果',
+      '弱化页面切换、缩放与弹性微动效，保留毛玻璃质感；用于降低视觉刺激（流畅模式侧重性能省电）'
+        + (osRm ? ' · 当前正跟随系统“减弱动态效果”' : ''),
+      !!ap.reduceMotion || osRm, function (v) {
+        if (osRm && !v) {
+          AR.UI.toast('系统已开启“减弱动态效果”，已保持开启');
+          renderSettings();
+          return;
+        }
+        ap.reduceMotion = !!v;
+        AR.Store.save(true);
+        AR.UI.applyMotion();
+        AR.UI.toast(v ? '已开启减少动态效果，保留毛玻璃质感' : '已关闭减少动态效果，恢复完整动效');
+      }));
     box.appendChild(el('<div class="field-label" style="margin-top:14px">动画速度</div>'));
     box.appendChild(segmented([
       { label: '0.5×', value: 0.5 }, { label: '1×', value: 1 }, { label: '1.5×', value: 1.5 }
@@ -2323,27 +2385,70 @@ var AR = window.AR || (window.AR = {});
     foot.appendChild(reset);
     box.appendChild(foot);
 
-    /* ── 弹窗玻璃（0.4.1 定稿参数，开发者可微调）─────────────── */
+    /* ── 弹窗玻璃（默认通透磨砂，开发者可微调）─────────────── */
     box.appendChild(el('<div class="dev-sub">弹窗玻璃</div>'));
     var gs = S.settings.appearance;
-    if (gs.modalCardA == null) { gs.modalCardA = 0.9; }
-    if (gs.modalBarA == null) { gs.modalBarA = 0.2; }
-    if (gs.modalBarBlur == null) { gs.modalBarBlur = 11; }
+    var isDarkNow = !!(document.body && document.body.getAttribute('data-theme') === 'dark');
+    var curCardA = gs.modalCardA != null ? gs.modalCardA : 0.88;
+    var curBarA = gs.modalBarA != null ? gs.modalBarA : (isDarkNow ? 0.48 : 0.52);
+    var curBarBlur = gs.modalBarBlur != null ? Number(gs.modalBarBlur) : 18;
     box.appendChild(el('<p class="muted" style="margin:0 0 6px;font-size:12px">'
       + '内容层 / 覆盖层不透明度与覆盖层高斯模糊，改完立刻生效；'
       + '流畅模式·标准 / 深度 下覆盖层自动改为不透明（不模糊）。</p>'));
-    box.appendChild(slider('内容层（弹窗卡片）不透明度', 40, 100, Math.round(gs.modalCardA * 100), '%', function (v) {
-      S.settings.appearance.modalCardA = v / 100; AR.Store.save(true); AR.UI.applyModalTuning();
+    box.appendChild(slider('内容层（弹窗卡片）不透明度', 40, 100, Math.round(curCardA * 100), '%', function (v) {
+      S.settings.appearance.modalCardA = v / 100;
+      S.settings.appearance.modalTuningCustom = true;
+      AR.Store.save(true); AR.UI.applyModalTuning();
     }));
-    box.appendChild(slider('覆盖层（标题带/按钮条）不透明度', 0, 100, Math.round(gs.modalBarA * 100), '%', function (v) {
-      S.settings.appearance.modalBarA = v / 100; AR.Store.save(true); AR.UI.applyModalTuning();
+    box.appendChild(slider('覆盖层（标题带/按钮条）不透明度', 0, 100, Math.round(curBarA * 100), '%', function (v) {
+      S.settings.appearance.modalBarA = v / 100;
+      S.settings.appearance.modalTuningCustom = true;
+      AR.Store.save(true); AR.UI.applyModalTuning();
     }));
-    box.appendChild(slider('覆盖层高斯模糊', 0, 40, Number(gs.modalBarBlur) || 0, 'px', function (v) {
-      S.settings.appearance.modalBarBlur = v; AR.Store.save(true); AR.UI.applyModalTuning();
+    box.appendChild(slider('覆盖层高斯模糊', 0, 40, curBarBlur, 'px', function (v) {
+      S.settings.appearance.modalBarBlur = v;
+      S.settings.appearance.modalTuningCustom = true;
+      AR.Store.save(true); AR.UI.applyModalTuning();
+    }));
+    var modalResetRow = el('<div class="row gap" style="margin:4px 0 8px"></div>');
+    var modalResetBtn = el('<button class="chip-btn" type="button">恢复默认</button>');
+    modalResetBtn.addEventListener('click', function () {
+      delete S.settings.appearance.modalCardA;
+      delete S.settings.appearance.modalBarA;
+      delete S.settings.appearance.modalBarBlur;
+      delete S.settings.appearance.modalTuningCustom;
+      AR.Store.save(true);
+      AR.UI.applyModalTuning();
+      AR.Bridge.haptic('light', modalResetBtn);
+      AR.UI.toast('弹窗玻璃已恢复默认');
+      renderSettings();
+    });
+    modalResetRow.appendChild(modalResetBtn);
+    box.appendChild(modalResetRow);
+
+    box.appendChild(el('<div class="dev-sub">底栏胶囊样式</div>'));
+    box.appendChild(segmented([
+      { label: '纯净毛玻璃（默认）', value: 'glass' },
+      { label: '极简纯描边', value: 'outline' }
+    ], (S.settings.appearance && S.settings.appearance.tabPillStyle === 'outline') ? 'outline' : 'glass', function (v) {
+      S.settings.appearance.tabPillStyle = v;
+      AR.Store.save(true);
+      AR.UI.applyMotion();
+      AR.UI.toast(v === 'outline' ? '底栏胶囊：极简纯描边' : '底栏胶囊：纯净毛玻璃（默认）');
+    }));
+
+    box.appendChild(el('<div class="dev-sub">今日页模块内容衔接</div>'));
+    box.appendChild(segmented([
+      { label: '轻残影交叉淡化（默认）', value: 'crossfade' },
+      { label: '同内容直连 FLIP', value: 'flip' }
+    ], (S.settings.appearance && S.settings.appearance.zoneContentMode === 'flip') ? 'flip' : 'crossfade', function (v) {
+      S.settings.appearance.zoneContentMode = v;
+      AR.Store.save(true);
+      AR.UI.toast(v === 'flip' ? '模块内容衔接：同内容直连 FLIP' : '模块内容衔接：轻残影交叉淡化（默认）');
     }));
 
     /* ── 开发者工具：随时开关，关掉立刻恢复原样 ─────────────── */
-    box.appendChild(el('<div class="dev-sub">开发者工具</div>'));
+    box.appendChild(el('<div class="dev-sub" style="margin-top:14px">开发者工具</div>'));
     var flags = AR.UI.devFlags();
     var tools = [
       { k: 'fps', t: '帧率悬浮窗', d: '左上角显示实时帧率，低于 50fps 会变红' },
@@ -2620,7 +2725,7 @@ var AR = window.AR || (window.AR = {});
     list.appendChild(widgetCard('今日头 · 4×1', '日期、周次、今天几节课一秒看完', 'w-head',
       '<div class="wg-line"><b>' + esc(p.dateText || '9月14日 周一') + '</b>'
       + '<span class="wg-chip">' + esc(p.todayBadge || '08:00') + '</span></div>'
-      + '<div class="wg-sub">第 ' + (p.weekNo || 1) + ' 周 · ' + esc(p.todaySub || '今天没有课') + '</div>'));
+      + '<div class="wg-sub">第 ' + (p.weekNo || 1) + ' 周 · ' + esc(p.todaySub || '今天没有课') + '</div>', 'head'));
     list.appendChild(presetRow('head', '今日头 4×1', [['A', '今天节数'], ['B', '下一节倒计时'], ['C', '剩余节数']]));
     (function () { var e = elementChips('head', '今日头'); if (e) { list.appendChild(e); } })();
 
@@ -2630,7 +2735,7 @@ var AR = window.AR || (window.AR = {});
       + '<span class="wg-chip">' + esc(p.nextIn || '') + '</span></div>'
       + '<div class="wg-title">' + esc(p.nextName || '最近没有安排') + '</div>'
       + '<div class="wg-sub">' + esc(p.nextTime || '导入课表后显示下一节课') + '</div>'
-      + '<div class="wg-sub">' + esc(p.nextPlace || '') + '</div>'));
+      + '<div class="wg-sub">' + esc(p.nextPlace || '') + '</div>', 'next'));
     list.appendChild(presetRow('next', '下一节课 2×2', [['A', '课名·时间·地点'], ['B', '加周次'], ['C', '极简·倒计时']]));
     (function () { var e = elementChips('next', '下一节课'); if (e) { list.appendChild(e); } })();
 
@@ -2645,7 +2750,7 @@ var AR = window.AR || (window.AR = {});
     if (!rows) { rows = '<div class="wg-sub">今天没有课，好好休息 ☕</div>'; }
     list.appendChild(widgetCard('今日课程清单 · 4×2', '最多 4 条，上课地点一起看', 'w-today',
       '<div class="wg-line"><b>今天 · ' + esc(U.WEEKDAY_NAMES[U.weekdayOf(new Date())]) + '</b>'
-      + '<span class="wg-dim">' + today.length + ' 节课</span></div>' + rows));
+      + '<span class="wg-dim">' + today.length + ' 节课</span></div>' + rows, 'today'));
     list.appendChild(presetRow('today', '今日课程清单 4×2', [['A', '全部'], ['B', '只显示没上完'], ['C', '只看时间·课名']]));
     (function () { var e = elementChips('today', '今日清单'); if (e) { list.appendChild(e); } })();
 
@@ -2666,21 +2771,47 @@ var AR = window.AR || (window.AR = {});
       }
       grid += '</div>';
     }
-    list.appendChild(presetRow('week', '本周迷你课表 4×3', [['A', '周一到周五'], ['B', '含周末'], ['C', '今天起两天']]));
-    (function () { var e = elementChips('week', '本周课表'); if (e) { list.appendChild(e); } })();
     list.appendChild(widgetCard('本周迷你课表 · 4×3', '日期在上、节次在左，和「周表」同构', 'w-week',
       '<div class="wg-line"><b>第 ' + (p.weekNo || 1) + ' 周</b><span class="wg-dim">'
       + esc(p.weekRange || '') + '</span></div>'
       + '<div class="wg-grid-head">' + (p.dates || ['一', '二', '三', '四', '五', '六', '日'])
         .map(function (d) { return '<span>' + esc(d) + '</span>'; }).join('') + '</div>'
-      + grid));
+      + grid, 'week'));
+    list.appendChild(presetRow('week', '本周迷你课表 4×3', [['A', '周一到周五'], ['B', '含周末'], ['C', '今天起两天']]));
+    (function () { var e = elementChips('week', '本周课表'); if (e) { list.appendChild(e); } })();
 
     // ⑤ 快捷入口
     list.appendChild(widgetCard('快捷入口 · 4×1', '今日 / 周表 / 导入 / 设置，一键直达', 'w-shortcut',
       '<div class="wg-line"><b>' + esc(p.dateText || '今天') + '</b></div>'
-      + '<div class="wg-btns"><span>今日</span><span>周表</span><span>导入</span><span>设置</span></div>'));
+      + '<div class="wg-btns"><span>今日</span><span>周表</span><span>导入</span><span>设置</span></div>', 'shortcuts'));
 
     box.appendChild(list);
+
+    var diagBox = el('<p class="muted" id="wgDiagBox" style="margin-top:8px;font-size:12px;line-height:1.5"></p>');
+    box.appendChild(diagBox);
+    function fmtDiagTs(ms) {
+      if (!ms) { return '尚未写入'; }
+      var dt = new Date(ms);
+      function p2(n) { return n < 10 ? '0' + n : String(n); }
+      return (dt.getMonth() + 1) + '-' + p2(dt.getDate()) + ' ' + p2(dt.getHours()) + ':' + p2(dt.getMinutes()) + ':' + p2(dt.getSeconds());
+    }
+    function refreshDiag() {
+      if (!(AR.Bridge && AR.Bridge.widgetDiagnostics)) { return; }
+      AR.Bridge.widgetDiagnostics().then(function (dg) {
+        if (!dg) {
+          diagBox.textContent = AR.Bridge.hasAndroid ? '卡片诊断信息暂不可用' : '桌面卡片仅在 Android 手机端提供。';
+          return;
+        }
+        diagBox.textContent = '桌面已放 ' + (dg.total || 0) + ' 个卡片 · 数据写入：' + fmtDiagTs(dg.updatedAt)
+          + (dg.lastRefreshAt ? (' · 最近刷新：' + fmtDiagTs(dg.lastRefreshAt)) : '')
+          + (dg.hasPayload ? ('（' + (dg.dateText || '已就绪') + '，今日 ' + (dg.todayCount || 0) + ' 节）') : '（尚未写入课表数据）')
+          + (dg.lastError ? (' · 异常：' + dg.lastError) : '');
+        var pins = box.querySelectorAll('.wp-pin');
+        for (var pi = 0; pi < pins.length; pi++) {
+          pins[pi].hidden = !dg.supportedPin;
+        }
+      });
+    }
 
     var tips = el('<div class="widget-tips">'
       + '<b>怎么加到桌面</b>'
@@ -2688,25 +2819,50 @@ var AR = window.AR || (window.AR = {});
       + '<li>在列表里找到 <b>Allegro</b>，就能看到上面这 5 种样式。</li>'
       + '<li>拖到桌面上即可；长按卡片还能调整大小（2×2 / 4×2 / 4×3 都支持）。</li></ol>'
       + '<p class="muted">ColorOS / 一加：长按桌面空白处 → 左上角「+ 卡片」→ 找到 Allegro。'
-      + '如果找不到，先随便打开一次 App（卡片数据会在打开时刷新）。</p></div>');
+      + '如果系统桌面不支持直接弹窗添加，请从桌面「+ 卡片」列表拖入。</p></div>');
     box.appendChild(tips);
 
     var row = el('<div class="row gap" style="margin-top:10px">'
       + '<button class="btn primary" type="button" id="btnWidgetSync">立即刷新卡片数据</button></div>');
     row.querySelector('#btnWidgetSync').addEventListener('click', function () {
-      if (AR.WidgetData && AR.WidgetData.sync) { AR.WidgetData.sync(true); }
       AR.Bridge.haptic('medium', row);
-      AR.UI.toast('已把最新课表同步给桌面卡片');
+      syncWidgetAppearance();
+      var pSync = (AR.WidgetData && AR.WidgetData.sync) ? AR.WidgetData.sync(true) : Promise.resolve({ ok: false });
+      Promise.resolve(pSync).then(function (res) {
+        if (res && res.unsupported) {
+          AR.UI.toast('已更新预览数据（桌面卡片在 Android 手机上生效）');
+        } else if (res && res.ok === false) {
+          AR.UI.toast('卡片数据刷新失败：' + (res.error || '写入异常'));
+        } else if (res && res.count > 0) {
+          AR.UI.toast('已把最新课表同步给 ' + res.count + ' 个桌面卡片');
+        } else {
+          AR.UI.toast('课表数据已写入本机（当前桌面尚未放置 Allegro 卡片）');
+        }
+        refreshDiag();
+      });
     });
     box.appendChild(row);
+    setTimeout(refreshDiag, 20);
     return panel('桌面卡片', box, 'widgets');
   }
 
-  function widgetCard(title, sub, cls, inner) {
+  function widgetCard(title, sub, cls, inner, kind) {
     var node = el('<div class="widget-preview ' + cls + '">'
       + '<div class="wp-head"><span class="wp-title">' + esc(title) + '</span>'
-      + '<span class="wp-sub">' + esc(sub) + '</span></div>'
-      + '<div class="wp-body">' + inner + '</div></div>');
+      + '<span class="wp-sub">' + esc(sub) + '</span>'
+      + (kind ? '<button type="button" class="chip-btn sm wp-pin" data-kind="' + esc(kind) + '" hidden style="margin-left:auto">添加到桌面</button>' : '')
+      + '</div><div class="wp-body">' + inner + '</div></div>');
+    var pinBtn = node.querySelector('.wp-pin');
+    if (pinBtn) {
+      pinBtn.addEventListener('click', function () {
+        var k = pinBtn.getAttribute('data-kind');
+        AR.Bridge.haptic('light', pinBtn);
+        if (AR.WidgetData && AR.WidgetData.sync) { AR.WidgetData.sync(true); }
+        AR.Bridge.requestPinWidget(k).then(function (ok) {
+          AR.UI.toast(ok ? '已发起系统添加到桌面弹窗' : '当前桌面暂不支持一键添加，请从桌面「+ 小组件」手动拖入');
+        });
+      });
+    }
     return node;
   }
 
@@ -4331,8 +4487,10 @@ function renderLongTaskList(host) {
       AR.UI.show('import');
       setTimeout(function () { document.querySelector('[data-tab="json"]').click(); AR.ConfigIO.openFromExports(); }, 140);
     });
-    row.querySelector('#stCopy').addEventListener('click', function () {
-      AR.ConfigIO.copyText(row.querySelector('#stCopy'));
+    var stCopyBtn = row.querySelector('#stCopy');
+    stCopyBtn.addEventListener('click', function () {
+      AR.ConfigIO.copyText(stCopyBtn);
+      if (AR.UI.copyFeedback) { AR.UI.copyFeedback(stCopyBtn); }
     });
     box.appendChild(el('<p class="muted">上次导出：' + (S.exportedAt ? esc(S.exportedAt.replace('T', ' ').slice(0, 16)) : '还没导出过')
       + ' · 提示词版本 ' + esc(AR.Prompt.version) + '</p>'));
@@ -4356,30 +4514,39 @@ function renderLongTaskList(host) {
       if (!n) { return '0 B'; }
       return n > 1024 ? (Math.round(n / 1024) + ' KB') : (n + ' B');
     }
+    var SYNC_SVG_IDLE = '<svg class="sync-ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M13 8a5 5 0 01-8.5 3.5M3 8a5 5 0 018.5-3.5M11.6 1.8V4.6H8.8M4.4 14.2v-2.8h2.8" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+    var SYNC_SVG_SPIN = '<svg class="sync-ico sync-ico-spin" viewBox="0 0 16 16" aria-hidden="true"><path d="M13 8a5 5 0 11-1.5-3.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>';
+    var SYNC_SVG_DONE = '<svg class="sync-ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.5L6.5 11.5L12.5 4.8" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>';
     function makeProgBtn(cls, label) {
       return el('<button class="btn ' + (cls || '') + ' sync-prog-btn" type="button">'
         + '<span class="sync-prog-fill"></span>'
-        + '<span class="sync-prog-label">' + esc(label) + '</span></button>');
+        + '<span class="sync-prog-label">' + SYNC_SVG_IDLE + '<span>' + esc(label) + '</span></span></button>');
     }
-    function setBtnProg(btn, pct, text) {
+    function setBtnProg(btn, pct, text, state) {
       if (!btn) { return; }
+      btn.classList.toggle('is-syncing', state === 'spin');
+      btn.classList.toggle('is-done', state === 'done');
       var f = btn.querySelector('.sync-prog-fill');
       var l = btn.querySelector('.sync-prog-label');
       if (f) { f.style.width = Math.max(0, Math.min(100, Number(pct) || 0)) + '%'; }
-      if (l && text != null) { l.textContent = text; }
+      if (l && text != null) {
+        var ico = state === 'spin' ? SYNC_SVG_SPIN : (state === 'done' ? SYNC_SVG_DONE : SYNC_SVG_IDLE);
+        l.innerHTML = ico + '<span>' + esc(text) + '</span>';
+      }
     }
     /** 统一处理一次同步的返回/异常 */
     function runSync(btn, kind) {
       if (!AR.Sync) { AR.UI.toast('同步模块没加载'); return; }
-      var origLabel = (btn && btn.querySelector('.sync-prog-label')) ? btn.querySelector('.sync-prog-label').textContent : (btn ? btn.textContent : '');
-      if (btn) { btn.disabled = true; setBtnProg(btn, 10, '准备同步…'); }
-      var onProg = function (pct, txt) { setBtnProg(btn, pct, txt || '同步中…'); };
+      var origSpan = btn && btn.querySelector('.sync-prog-label span');
+      var origLabel = origSpan ? origSpan.textContent : (btn ? btn.textContent : '');
+      if (btn) { btn.disabled = true; setBtnProg(btn, 10, '准备同步…', 'spin'); }
+      var onProg = function (pct, txt) { setBtnProg(btn, pct, txt || '同步中…', 'spin'); };
       var p = kind === 'pull' ? AR.Sync.pullOnly(onProg) : (kind === 'force' ? AR.Sync.overwriteCloud(onProg) : AR.Sync.syncNow(onProg));
       p.then(function (r) {
-        setBtnProg(btn, 100, '同步完成 ✓');
+        setBtnProg(btn, 100, '同步完成', 'done');
         setTimeout(function () { renderSettings(); }, 450);
       }).catch(function (e) {
-        if (btn) { btn.disabled = false; setBtnProg(btn, 0, origLabel); }
+        if (btn) { btn.disabled = false; setBtnProg(btn, 0, origLabel, 'idle'); }
         var code = e && e.code;
         if (code === 'BAD_PASSPHRASE') {
           AR.UI.confirmDanger({
@@ -4617,20 +4784,20 @@ function renderLongTaskList(host) {
     bWhNow.addEventListener('click', function () {
       if (!(AR.Whisper && AR.Whisper.syncNow)) { AR.UI.toast('Whisper 模块未就绪'); return; }
       bWhNow.disabled = true;
-      setBtnProg(bWhNow, 10, '准备同步…');
+      setBtnProg(bWhNow, 10, '准备同步…', 'spin');
       Promise.resolve(AR.Whisper.syncNow(function (pct, txt) {
-        setBtnProg(bWhNow, pct, txt || '同步中…');
+        setBtnProg(bWhNow, pct, txt || '同步中…', 'spin');
       })).then(function (res) {
         if (res && res.skipped) {
-          bWhNow.disabled = false; setBtnProg(bWhNow, 0, '同步 Whisper 日记');
+          bWhNow.disabled = false; setBtnProg(bWhNow, 0, '同步 Whisper 日记', 'idle');
           AR.UI.toast('同步未就绪'); return;
         }
         var info = whisperSyncResultMessage(res, 'Whisper 日记同步完成');
-        setBtnProg(bWhNow, 100, info.label);
+        setBtnProg(bWhNow, 100, info.label, 'done');
         AR.UI.toast(info.msg);
-        setTimeout(function () { bWhNow.disabled = false; setBtnProg(bWhNow, 0, '同步 Whisper 日记'); }, 600);
+        setTimeout(function () { bWhNow.disabled = false; setBtnProg(bWhNow, 0, '同步 Whisper 日记', 'idle'); }, 600);
       }, function (err) {
-        bWhNow.disabled = false; setBtnProg(bWhNow, 0, '同步 Whisper 日记');
+        bWhNow.disabled = false; setBtnProg(bWhNow, 0, '同步 Whisper 日记', 'idle');
         AR.UI.toast((err && err.message) || 'Whisper 同步失败');
       });
     });
@@ -5026,7 +5193,7 @@ function renderLongTaskList(host) {
       + (AR.Bridge.deviceName() ? ' · ' + esc(AR.Bridge.deviceName()) : '')
       + (AR.Bridge.sdkInt() ? ' · API ' + AR.Bridge.sdkInt() : '') + '</p>'));
     box.appendChild(el('<p class="muted">数据格式 v' + AR.Const.SCHEMA_VERSION
-      + ' · 导入格式 ' + AR.MdParse.PARSE_VERSION + ' · 提示词 ' + AR.Prompt.version + '</p>'));
+      + ' · 导入格式 ' + ((AR.MdParse && AR.MdParse.PARSE_VERSION) || 'v1') + ' · 提示词 ' + ((AR.Prompt && AR.Prompt.version) || '-') + '</p>'));
     var row = el('<div class="row gap">'
       + '<button class="btn" type="button" id="stOnboarding">重新观看引导</button>'
       + '<button class="btn" type="button" id="stPrompt">查看固定提示词</button></div>');
@@ -5361,18 +5528,18 @@ function renderLongTaskList(host) {
 
   /* ── 通用刷新 ─────────────────────────────────────────────── */
 
-  function refreshContentViews() {
+  function refreshContentViews(opts) {
     ensure();
     if (AR.UI.syncCustomTabNav) { AR.UI.syncCustomTabNav(); }
-    AR.UI.renderToday();
+    if (!(opts && opts.skipToday)) { AR.UI.renderToday(); }
     AR.UI.renderWeek();
     if (AR.UI.refreshHomeworkPanels) { AR.UI.refreshHomeworkPanels(); }
     if (AR.UI.currentView() === 'import') { renderEventList(); }
     if (AR.UI.currentView() === 'custom' && AR.UI.renderCustom) { AR.UI.renderCustom(); }
   }
 
-  function refreshAll() {
-    refreshContentViews();
+  function refreshAll(opts) {
+    refreshContentViews(opts);
     if (AR.UI.currentView() === 'settings') { renderSettings(); }
   }
 

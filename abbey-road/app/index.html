@@ -7,9 +7,8 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
 <title>Allegro · 课表与日程</title>
-<link rel="stylesheet" href="css/tokens.css?v=0.5.7">
-<link rel="stylesheet" href="css/app.css?v=0.5.7">
-  <link rel="stylesheet" href="css/whisper.css?v=0.5.7">
+<link rel="stylesheet" href="css/tokens.css?v=0.5.8">
+<link rel="stylesheet" href="css/app.css?v=0.5.8">
 </head>
 <body data-theme="light" data-platform="web" data-preset="dual-horizontal" data-focus="off">
 
@@ -29,10 +28,10 @@
       <span class="brand-text">Allegro</span>
     </div>
     <nav class="rail-nav" id="railNav">
-      <button class="nav-btn" data-nav="today" type="button"><i class="ico ico-today"></i><span>今日</span></button>
-      <button class="nav-btn" data-nav="week" type="button"><i class="ico ico-week"></i><span>周表</span></button>
-      <button class="nav-btn" data-nav="import" type="button"><i class="ico ico-import"></i><span>导入</span></button>
-        <button class="nav-btn" data-nav="settings" type="button"><i class="ico ico-settings"></i><span>设置</span></button>
+      <button class="nav-btn" data-nav="today" data-ico="today" type="button"><svg class="nav-svg nav-svg-today" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 2v2h10V2h2v2h1a2 2 0 0 1 2 2v13a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h1V2h2zm13 8H4v9h16v-9z"/><rect class="ico-cal-dot" x="7" y="12.5" width="4" height="4" rx="1.1"/></svg><span>今日</span></button>
+      <button class="nav-btn" data-nav="week" data-ico="week" type="button"><svg class="nav-svg nav-svg-week" viewBox="0 0 24 24" aria-hidden="true"><rect class="ico-wg-1" x="3.5" y="3.5" width="7.2" height="7.2" rx="1.8" fill="currentColor"/><rect class="ico-wg-2" x="13.3" y="3.5" width="7.2" height="4.8" rx="1.8" fill="currentColor"/><rect class="ico-wg-3" x="3.5" y="13.3" width="7.2" height="7.2" rx="1.8" fill="currentColor"/><rect class="ico-wg-4" x="13.3" y="10.8" width="7.2" height="9.7" rx="1.8" fill="currentColor"/></svg><span>周表</span></button>
+      <button class="nav-btn" data-nav="import" data-ico="import" type="button"><svg class="nav-svg nav-svg-import" viewBox="0 0 24 24" aria-hidden="true"><g class="ico-imp-arrow"><path d="M12 3.5v10.5M7.8 9.8L12 14l4.2-4.2" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/></g><path class="ico-imp-tray" d="M4.5 16.5v2.2a1.8 1.8 0 001.8 1.8h11.4a1.8 1.8 0 001.8-1.8v-2.2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg><span>导入</span></button>
+        <button class="nav-btn" data-nav="settings" data-ico="settings" type="button"><svg class="nav-svg nav-svg-settings" viewBox="0 0 24 24" aria-hidden="true"><path d="M19.14 12.94c.04-.3.06-.61.06-.94s-.02-.64-.07-.94l2.03-1.58a.49.49 0 00.12-.61l-1.92-3.32a.49.49 0 00-.59-.22l-2.39.96a7.03 7.03 0 00-1.62-.94l-.36-2.54a.48.48 0 00-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96a.48.48 0 00-.59.22L2.74 8.87a.49.49 0 00.12.61l2.03 1.58c-.05.3-.07.63-.07.94s.02.64.07.94l-2.03 1.58a.49.49 0 00-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.49.37 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32a.49.49 0 00-.12-.61l-2.01-1.58zM12 15.6A3.6 3.6 0 1112 8.4a3.6 3.6 0 010 7.2z" fill="currentColor"/></svg><span>设置</span></button>
       </nav>
       <div class="rail-foot">
       <span id="railWeekInfo">—</span>
@@ -81,7 +80,7 @@
               <h2 class="zone-title">本周概览</h2>
               <div class="zone-head-right">
                 <span class="zone-badge" id="weekBadge">—</span>
-                <button class="zone-toggle" data-zone-toggle="week" type="button" title="展开本周" aria-label="展开本周">⤢</button>
+                <button class="zone-toggle" data-zone-toggle="week" type="button" title="展开本周" aria-label="展开本周"><svg class="zt-svg" viewBox="0 0 16 16" aria-hidden="true"><path d="M6.2 2.8H2.8v3.4M9.8 13.2h3.4V9.8M2.8 2.8l4 4M13.2 13.2l-4-4" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
               </div>
             </header>
             <div class="zone-body scroll" id="weekBody"></div>
@@ -96,7 +95,7 @@
               <h2 class="zone-title">今日日程</h2>
               <div class="zone-head-right">
                 <span class="zone-badge" id="todayBadge">—</span>
-                <button class="zone-toggle" data-zone-toggle="today" type="button" title="展开今日" aria-label="展开今日">⤢</button>
+                <button class="zone-toggle" data-zone-toggle="today" type="button" title="展开今日" aria-label="展开今日"><svg class="zt-svg" viewBox="0 0 16 16" aria-hidden="true"><path d="M6.2 2.8H2.8v3.4M9.8 13.2h3.4V9.8M2.8 2.8l4 4M13.2 13.2l-4-4" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
               </div>
             </header>
             <div class="zone-body scroll" id="todayBody"></div>
@@ -111,7 +110,7 @@
               <h2 class="zone-title">最近的课</h2>
               <div class="zone-head-right">
                 <span class="zone-badge" id="nextBadge">—</span>
-                <button class="zone-toggle" data-zone-toggle="next" type="button" title="展开详情" aria-label="展开详情">⤢</button>
+                <button class="zone-toggle" data-zone-toggle="next" type="button" title="展开详情" aria-label="展开详情"><svg class="zt-svg" viewBox="0 0 16 16" aria-hidden="true"><path d="M6.2 2.8H2.8v3.4M9.8 13.2h3.4V9.8M2.8 2.8l4 4M13.2 13.2l-4-4" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
               </div>
             </header>
             <div class="zone-body scroll" id="nextBody"></div>
@@ -360,10 +359,10 @@
 
   <!-- ── 底部 Tab（手机） ────────────────────────────────────── -->
   <nav class="tabbar glass" id="tabbar">
-    <button class="nav-btn" data-nav="today" type="button"><i class="ico ico-today"></i><span>今日</span></button>
-    <button class="nav-btn" data-nav="week" type="button"><i class="ico ico-week"></i><span>周表</span></button>
-    <button class="nav-btn" data-nav="import" type="button"><i class="ico ico-import"></i><span>导入</span></button>
-    <button class="nav-btn" data-nav="settings" type="button"><i class="ico ico-settings"></i><span>设置</span></button>
+    <button class="nav-btn" data-nav="today" data-ico="today" type="button"><svg class="nav-svg nav-svg-today" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 2v2h10V2h2v2h1a2 2 0 0 1 2 2v13a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h1V2h2zm13 8H4v9h16v-9z"/><rect class="ico-cal-dot" x="7" y="12.5" width="4" height="4" rx="1.1"/></svg><span>今日</span></button>
+    <button class="nav-btn" data-nav="week" data-ico="week" type="button"><svg class="nav-svg nav-svg-week" viewBox="0 0 24 24" aria-hidden="true"><rect class="ico-wg-1" x="3.5" y="3.5" width="7.2" height="7.2" rx="1.8" fill="currentColor"/><rect class="ico-wg-2" x="13.3" y="3.5" width="7.2" height="4.8" rx="1.8" fill="currentColor"/><rect class="ico-wg-3" x="3.5" y="13.3" width="7.2" height="7.2" rx="1.8" fill="currentColor"/><rect class="ico-wg-4" x="13.3" y="10.8" width="7.2" height="9.7" rx="1.8" fill="currentColor"/></svg><span>周表</span></button>
+    <button class="nav-btn" data-nav="import" data-ico="import" type="button"><svg class="nav-svg nav-svg-import" viewBox="0 0 24 24" aria-hidden="true"><g class="ico-imp-arrow"><path d="M12 3.5v10.5M7.8 9.8L12 14l4.2-4.2" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/></g><path class="ico-imp-tray" d="M4.5 16.5v2.2a1.8 1.8 0 001.8 1.8h11.4a1.8 1.8 0 001.8-1.8v-2.2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg><span>导入</span></button>
+    <button class="nav-btn" data-nav="settings" data-ico="settings" type="button"><svg class="nav-svg nav-svg-settings" viewBox="0 0 24 24" aria-hidden="true"><path d="M19.14 12.94c.04-.3.06-.61.06-.94s-.02-.64-.07-.94l2.03-1.58a.49.49 0 00.12-.61l-1.92-3.32a.49.49 0 00-.59-.22l-2.39.96a7.03 7.03 0 00-1.62-.94l-.36-2.54a.48.48 0 00-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96a.48.48 0 00-.59.22L2.74 8.87a.49.49 0 00.12.61l2.03 1.58c-.05.3-.07.63-.07.94s.02.64.07.94l-2.03 1.58a.49.49 0 00-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.49.37 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32a.49.49 0 00-.12-.61l-2.01-1.58zM12 15.6A3.6 3.6 0 1112 8.4a3.6 3.6 0 010 7.2z" fill="currentColor"/></svg><span>设置</span></button>
   </nav>
 </div>
 
@@ -380,22 +379,19 @@
 
 <div class="toast-host" id="toastHost" role="status" aria-live="polite"></div>
 
-<script src="js/core.js?v=0.5.7"></script>
-<script src="js/mdparse.js?v=0.5.7"></script>
-  <script src="js/bridge.js?v=0.5.7"></script>
+<script src="js/core.js?v=0.5.8"></script>
+  <script src="js/bridge.js?v=0.5.8"></script>
   <!-- 过渡动画注册表：ui.js 里的所有动效都从这里取参数（开发者模式可换样式） -->
-  <script src="js/motion.js?v=0.5.7"></script>
+  <script src="js/motion.js?v=0.5.8"></script>
   <!-- 课程配色：按文理/公共/体育/水课分色系（设置里可一键应用） -->
-  <script src="js/palette.js?v=0.5.7"></script>
+  <script src="js/palette.js?v=0.5.8"></script>
   <!-- 课前提醒：算出要排的提醒并整批交给原生（只有 Android 会真的响） -->
-  <script src="js/reminders.js?v=0.5.7"></script>
-<script src="js/sync.js?v=0.5.7"></script>
-  <script src="js/ui.js?v=0.5.7"></script>
-<script src="js/widgetdata.js?v=0.5.7"></script>
-<script src="js/configio.js?v=0.5.7"></script>
-<script src="js/panels.js?v=0.5.7"></script>
-  <script src="js/whisper-entry.js?v=0.5.7"></script>
-  <script src="js/whisper.js?v=0.5.7"></script>
-  <script src="js/boot.js?v=0.5.7"></script>
+  <script src="js/reminders.js?v=0.5.8"></script>
+<script src="js/sync.js?v=0.5.8"></script>
+  <script src="js/ui.js?v=0.5.8"></script>
+<script src="js/widgetdata.js?v=0.5.8"></script>
+<script src="js/panels.js?v=0.5.8"></script>
+  <script src="js/whisper-entry.js?v=0.5.8"></script>
+  <script src="js/boot.js?v=0.5.8"></script>
 </body>
 </html>
