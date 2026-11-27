@@ -19,7 +19,7 @@
     // 交给课表文本解析器更合适（它认 JSON 数组）。
     var isJson = (/\.json$/i.test(name || '') && head === '{') || head === '{';
     AR.UI.show('import');
-    setTimeout(function () {
+    var finishFileText = function () {
       if (isJson) {
         var tab = document.querySelector('[data-tab="json"]');
         if (tab) { tab.click(); }
@@ -32,12 +32,20 @@
         var tab2 = document.querySelector('[data-tab="md"]');
         if (tab2) { tab2.click(); }
         var input = document.getElementById('mdInput');
-        input.value = t;
-        // 触发一次输入事件，让解析流程跑起来
-        var ev = document.createEvent('Event');
-        ev.initEvent('input', true, true);
-        input.dispatchEvent(ev);
+        if (input) {
+          input.value = t;
+          var ev = document.createEvent('Event');
+          ev.initEvent('input', true, true);
+          input.dispatchEvent(ev);
+        }
         AR.UI.toast('已读取 ' + (name || '课表文本'));
+      }
+    };
+    setTimeout(function () {
+      if (AR.Load && AR.Load.ensureImport) {
+        AR.Load.ensureImport().then(finishFileText, finishFileText);
+      } else {
+        finishFileText();
       }
     }, 140);
   };
@@ -125,7 +133,9 @@
     if (!S.settings.onboardingCompletedAt) {
       setTimeout(function () { AR.Panels.startOnboarding(false); }, 260);
     } else {
-      AR.Panels.refreshAll();
+      AR.Panels.refreshAll({ skipToday: true });
+      // 首屏已渲染完毕，空闲时预热 Whisper / 导入脚本（不阻塞冷启动第一帧）
+      if (AR.Load && AR.Load.warmIdle) { AR.Load.warmIdle(); }
       // v0.4.1：开着「自动检查更新」时，启动后静默查一次（默认关闭）
       setTimeout(function () {
         /**

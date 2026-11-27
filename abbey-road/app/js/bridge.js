@@ -322,8 +322,33 @@ var AR = window.AR || (window.AR = {});
 
   function beep(kind) { return call('beep', [kind || 'light']); }
 
-  /** 桌面卡片数据同步（Android 端落盘并刷新小组件；其它平台空操作） */
-  function syncWidget(json) { return call('syncWidget', [String(json || '')]); }
+  /** 桌面卡片数据同步（Android 端落盘并刷新小组件；返回 { ok, count, error }） */
+  function syncWidget(json) {
+    if (!hasAndroid) { return Promise.resolve({ ok: false, count: 0, unsupported: true }); }
+    return call('syncWidget', [String(json || '')]).then(function (raw) {
+      if (raw && typeof raw === 'object') { return raw; }
+      if (typeof raw === 'string' && raw.charAt(0) === '{') {
+        try { return JSON.parse(raw); } catch (e) { }
+      }
+      return { ok: true, count: 0, error: '' };
+    });
+  }
+  function setWidgetAppearance(accentHex, themeMode, customTab) {
+    if (!hasAndroid) { return Promise.resolve(false); }
+    return call('setWidgetAppearance', [String(accentHex || ''), String(themeMode || 'system'), !!customTab]);
+  }
+  function widgetDiagnostics() {
+    if (!hasAndroid) { return Promise.resolve(null); }
+    return call('widgetDiagnostics', []).then(function (raw) {
+      if (!raw) { return null; }
+      if (typeof raw === 'object') { return raw; }
+      try { return JSON.parse(String(raw)); } catch (e) { return null; }
+    });
+  }
+  function requestPinWidget(kind) {
+    if (!hasAndroid) { return Promise.resolve(false); }
+    return call('requestPinWidget', [String(kind || 'head')]).then(function (ok) { return !!ok; });
+  }
 
   /* ── 课前提醒（Android 端真的排系统闹钟）──────────────────────
      scheduleReminders 会**先取消全部再重排**，所以调用方不需要算差量，
@@ -485,6 +510,9 @@ var AR = window.AR || (window.AR = {});
     exitApp: exitApp,
     beep: beep,
     syncWidget: syncWidget,
+    setWidgetAppearance: setWidgetAppearance,
+    widgetDiagnostics: widgetDiagnostics,
+    requestPinWidget: requestPinWidget,
     scheduleReminders: scheduleReminders,
     cancelReminders: cancelReminders,
     requestNotificationPermission: requestNotificationPermission,

@@ -17,7 +17,7 @@
         android:maxLines="1"
         android:ellipsize="end"
         android:textColor="@color/widget_title"
-        android:text="Allegro · 3 节课" />
+        android:text="Allegro" />
 
     <LinearLayout
         android:layout_width="match_parent"

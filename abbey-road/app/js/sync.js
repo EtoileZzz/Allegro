@@ -403,6 +403,10 @@
     var plan = AR.Store.planMerge(remoteState, opts);
     applying = true;
     try { AR.Store.applyMerge(remoteState, opts); } finally { applying = false; }
+    try {
+      if (AR.WidgetData && AR.WidgetData.sync) { AR.WidgetData.sync(true); }
+      if (AR.Panels && AR.Panels.syncWidgetAppearance) { AR.Panels.syncWidgetAppearance(); }
+    } catch (eW) { console.warn('widget sync after pull failed', eW); }
     return Promise.resolve({
       conflicts: (plan.conflicts || []).length,
       added: (plan.additions || []).length,

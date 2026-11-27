@@ -24,7 +24,7 @@
             android:maxLines="1"
             android:ellipsize="end"
             android:textColor="@color/widget_title"
-            android:text="今天 · 周一" />
+            android:text="今天" />
 
         <TextView
             android:id="@+id/t_sub"
@@ -33,7 +33,7 @@
             android:textSize="10.5sp"
             android:maxLines="1"
             android:textColor="@color/widget_dim"
-            android:text="3 节课" />
+            android:text="" />
     </LinearLayout>
 
     <TextView
@@ -43,11 +43,12 @@
         android:layout_marginTop="8dp"
         android:textSize="12sp"
         android:textColor="@color/widget_text"
-        android:visibility="gone"
-        android:text="今天没有课，好好休息 ☕" />
+        android:visibility="visible"
+        android:text="正在加载课表，点此打开 App" />
 
     <LinearLayout
         android:id="@+id/t_row1"
+        android:visibility="gone"
         android:layout_width="match_parent"
         android:layout_height="0dp"
         android:layout_weight="1"
@@ -77,7 +78,7 @@
                 android:maxLines="1"
                 android:ellipsize="end"
                 android:textColor="@color/widget_title"
-                android:text="高等数学A" />
+                android:text="" />
 
             <TextView
                 android:id="@+id/t_meta1"
@@ -87,12 +88,13 @@
                 android:maxLines="1"
                 android:ellipsize="end"
                 android:textColor="@color/widget_text"
-                android:text="08:00 – 09:40 · 信息楼305" />
+                android:text="" />
         </LinearLayout>
     </LinearLayout>
 
     <LinearLayout
         android:id="@+id/t_row2"
+        android:visibility="gone"
         android:layout_width="match_parent"
         android:layout_height="0dp"
         android:layout_weight="1"
@@ -122,7 +124,7 @@
                 android:maxLines="1"
                 android:ellipsize="end"
                 android:textColor="@color/widget_title"
-                android:text="线性代数" />
+                android:text="" />
 
             <TextView
                 android:id="@+id/t_meta2"
@@ -132,12 +134,13 @@
                 android:maxLines="1"
                 android:ellipsize="end"
                 android:textColor="@color/widget_text"
-                android:text="10:00 – 11:40 · 信息楼208" />
+                android:text="" />
         </LinearLayout>
     </LinearLayout>
 
     <LinearLayout
         android:id="@+id/t_row3"
+        android:visibility="gone"
         android:layout_width="match_parent"
         android:layout_height="0dp"
         android:layout_weight="1"
@@ -167,7 +170,7 @@
                 android:maxLines="1"
                 android:ellipsize="end"
                 android:textColor="@color/widget_title"
-                android:text="大学物理B1" />
+                android:text="" />
 
             <TextView
                 android:id="@+id/t_meta3"
@@ -177,12 +180,13 @@
                 android:maxLines="1"
                 android:ellipsize="end"
                 android:textColor="@color/widget_text"
-                android:text="14:00 – 15:40 · 北区3号楼102" />
+                android:text="" />
         </LinearLayout>
     </LinearLayout>
 
     <LinearLayout
         android:id="@+id/t_row4"
+        android:visibility="gone"
         android:layout_width="match_parent"
         android:layout_height="0dp"
         android:layout_weight="1"
@@ -212,7 +216,7 @@
                 android:maxLines="1"
                 android:ellipsize="end"
                 android:textColor="@color/widget_title"
-                android:text="大学英语" />
+                android:text="" />
 
             <TextView
                 android:id="@+id/t_meta4"
@@ -222,7 +226,7 @@
                 android:maxLines="1"
                 android:ellipsize="end"
                 android:textColor="@color/widget_text"
-                android:text="16:00 – 17:40 · 文科楼401" />
+                android:text="" />
         </LinearLayout>
     </LinearLayout>
 </LinearLayout>

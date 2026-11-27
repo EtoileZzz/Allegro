@@ -1,0 +1,73 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:orientation="vertical"
+    android:background="@drawable/widget_bg"
+    android:padding="12dp">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="horizontal"
+        android:gravity="center_vertical">
+
+        <TextView
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:textSize="13sp"
+            android:textStyle="bold"
+            android:textColor="@color/widget_title"
+            android:text="今天 · 周一" />
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:textSize="10.5sp"
+            android:textColor="@color/widget_dim"
+            android:text="3 节课" />
+    </LinearLayout>
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:orientation="horizontal"
+        android:gravity="center_vertical"
+        android:layout_marginTop="6dp">
+        <ImageView android:layout_width="3dp" android:layout_height="match_parent" android:background="@color/accent" />
+        <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:layout_marginLeft="8dp" android:orientation="vertical">
+            <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:textSize="12.5sp" android:textStyle="bold" android:textColor="@color/widget_title" android:text="高等数学" />
+            <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:textSize="10.5sp" android:textColor="@color/widget_text" android:text="08:00 – 09:40 · 信息楼305" />
+        </LinearLayout>
+    </LinearLayout>
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:orientation="horizontal"
+        android:gravity="center_vertical"
+        android:layout_marginTop="6dp">
+        <ImageView android:layout_width="3dp" android:layout_height="match_parent" android:background="#E8843C" />
+        <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:layout_marginLeft="8dp" android:orientation="vertical">
+            <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:textSize="12.5sp" android:textStyle="bold" android:textColor="@color/widget_title" android:text="线性代数" />
+            <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:textSize="10.5sp" android:textColor="@color/widget_text" android:text="10:00 – 11:40 · 信息楼208" />
+        </LinearLayout>
+    </LinearLayout>
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:orientation="horizontal"
+        android:gravity="center_vertical"
+        android:layout_marginTop="6dp">
+        <ImageView android:layout_width="3dp" android:layout_height="match_parent" android:background="#7C6EE6" />
+        <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:layout_marginLeft="8dp" android:orientation="vertical">
+            <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:textSize="12.5sp" android:textStyle="bold" android:textColor="@color/widget_title" android:text="大学物理" />
+            <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:textSize="10.5sp" android:textColor="@color/widget_text" android:text="14:00 – 15:40 · 3号楼102" />
+        </LinearLayout>
+    </LinearLayout>
+</LinearLayout>

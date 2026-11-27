@@ -341,6 +341,7 @@ var AR = window.AR || (window.AR = {});
       if (AR.UI.applyGlass) { AR.UI.applyGlass(); }
       if (AR.UI.applyMotion) { AR.UI.applyMotion(); }
       if (AR.Panels && AR.Panels.syncWidgetAppearance) { AR.Panels.syncWidgetAppearance(); }
+      if (AR.WidgetData && AR.WidgetData.sync) { AR.WidgetData.sync(true); }
     } catch (e) { /* 外观重套失败不该让导入整体失败 */ }
 
     try {

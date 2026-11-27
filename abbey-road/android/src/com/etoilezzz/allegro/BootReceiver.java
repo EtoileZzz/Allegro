@@ -29,6 +29,11 @@ public class BootReceiver extends BroadcastReceiver {
                     && !Intent.ACTION_MY_PACKAGE_REPLACED.equals(action)) {
                 return;
             }
+            try {
+                WidgetRenderer.refresh(context.getApplicationContext());
+            } catch (Throwable tw) {
+                Log.w(TAG, "开机刷新桌面卡片失败（忽略）", tw);
+            }
             String json = ReminderScheduler.getLastJson(context);
             if (json == null || json.trim().length() == 0) { return; }
             // 和网页下发共用同一个静态入口：解析、取消旧闹钟、按 id 重排全部复用。
