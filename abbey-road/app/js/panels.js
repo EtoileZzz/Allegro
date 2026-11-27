@@ -27,6 +27,9 @@ var AR = window.AR || (window.AR = {});
       if (!parts.length && m.error) { parts.push(m.error); }
       return { partial: true, label: '配图部分失败', msg: '文字已同步，配图同步失败（' + parts.join('，') + '）' };
     }
+    if (res && res.unchanged) {
+      return { partial: false, label: '已是最新 ✓', msg: '日记已是最新 · 云端 rev ' + (res.rev || 0) };
+    }
     return { partial: false, label: '同步完成 ✓', msg: okText };
   }
 
@@ -4686,7 +4689,7 @@ function renderLongTaskList(host) {
         + '但本机数据不受影响。</p>'));
       box.appendChild(el('<div class="field"><label class="field-label">服务地址</label>'
         + '<input class="input" id="syUrl" spellcheck="false" autocomplete="off" value="'
-        + esc(cfg.baseUrl || 'https://abbeyroad-sync.pages.dev') + '" placeholder="https://…pages.dev"></div>'));
+        + esc(cfg.baseUrl || '') + '" placeholder="https://你的项目.pages.dev"></div>'));
       box.appendChild(el('<div class="field"><label class="field-label">同步令牌</label>'
         + '<input class="input" id="syToken" spellcheck="false" autocomplete="off" value="'
         + esc(cfg.token || '') + '" placeholder="部署时生成的那串 64 位"></div>'));
@@ -4776,8 +4779,9 @@ function renderLongTaskList(host) {
     var bNow = makeProgBtn('primary', '同步课表配置');
     var bWhNow = makeProgBtn('', '同步 Whisper 日记');
     var bPull = makeProgBtn('', '从云端拉取配置');
-    var bHis = el('<button class="btn" type="button">回滚…</button>');
-    row.appendChild(bNow); row.appendChild(bWhNow); row.appendChild(bPull); row.appendChild(bHis);
+    var bHis = el('<button class="btn" type="button">配置回滚…</button>');
+    var bWhHis = el('<button class="btn" type="button">日记回滚…</button>');
+    row.appendChild(bNow); row.appendChild(bWhNow); row.appendChild(bPull); row.appendChild(bHis); row.appendChild(bWhHis);
     box.appendChild(row);
     bNow.addEventListener('click', function () { runSync(bNow, 'up'); });
     bPull.addEventListener('click', function () { runSync(bPull, 'pull'); });
@@ -4802,7 +4806,7 @@ function renderLongTaskList(host) {
       });
     });
 
-    /* 回滚：就地列出最近版本 */
+    /* 回滚：就地列出最近版本（配置 & 日记） */
     var hisBox = el('<div></div>');
     box.appendChild(hisBox);
     bHis.addEventListener('click', function () {
@@ -4810,17 +4814,17 @@ function renderLongTaskList(host) {
       hisBox.innerHTML = '';
       AR.Sync.listHistory(5).then(function (items) {
         bHis.disabled = false;
-        if (!items || !items.length) { hisBox.appendChild(el('<p class="muted">云端还没有历史版本</p>')); return; }
-        hisBox.appendChild(el('<p class="muted">选一个版本恢复到本机。恢复前会自动把当前数据备份到本地。</p>'));
+        if (!items || !items.length) { hisBox.appendChild(el('<p class="muted">云端还没有配置历史版本</p>')); return; }
+        hisBox.appendChild(el('<p class="muted">选一个配置版本恢复到本机。恢复前会自动把当前数据备份到本地。</p>'));
         items.forEach(function (it) {
           var line = el('<div class="row gap" style="align-items:center;justify-content:space-between">'
-            + '<span>rev ' + esc(String(it.rev)) + ' · ' + esc(fmtSize(it.size)) + '</span></div>');
+            + '<span>配置 rev ' + esc(String(it.rev)) + ' · ' + esc(fmtSize(it.size)) + '</span></div>');
           var b = el('<button class="btn sm" type="button">恢复</button>');
           line.appendChild(b);
           hisBox.appendChild(line);
           b.addEventListener('click', function () {
             AR.UI.confirmDanger({
-              title: '恢复到 rev ' + it.rev + '？',
+              title: '恢复配置到 rev ' + it.rev + '？',
               text: '会把该版本的内容合并回本机。本机独有的记录不会被删除，但同 id 的记录会用该版本的字段覆盖。',
               okLabel: '恢复这个版本',
               onOk: function () {
@@ -4845,6 +4849,41 @@ function renderLongTaskList(host) {
         AR.UI.toast((e && e.message) ? e.message : '读不到历史版本');
       });
     });
+    bWhHis.addEventListener('click', function () {
+      if (!(AR.Whisper && AR.Whisper.listHistory)) { AR.UI.toast('Whisper 模块未就绪'); return; }
+      bWhHis.disabled = true;
+      hisBox.innerHTML = '';
+      Promise.resolve(AR.Whisper.listHistory(5)).then(function (items) {
+        bWhHis.disabled = false;
+        if (!items || !items.length) { hisBox.appendChild(el('<p class="muted">云端还没有日记历史版本</p>')); return; }
+        hisBox.appendChild(el('<p class="muted">选一个 Whisper 日记快照恢复（恢复前会自动在本机备份当前日记）。</p>'));
+        items.forEach(function (it) {
+          var line = el('<div class="row gap" style="align-items:center;justify-content:space-between">'
+            + '<span>日记 rev ' + esc(String(it.rev)) + ' · ' + esc(fmtSize(it.size)) + '</span></div>');
+          var b = el('<button class="btn sm" type="button">恢复</button>');
+          line.appendChild(b);
+          hisBox.appendChild(line);
+          b.addEventListener('click', function () {
+            AR.UI.confirmDanger({
+              title: '恢复日记到 rev ' + it.rev + '？',
+              text: '将把 Whisper 日记恢复为云端 rev ' + it.rev + ' 的快照，恢复前会自动在本机保留一份备份。',
+              okLabel: '恢复这个快照',
+              onOk: function () {
+                Promise.resolve(AR.Whisper.restoreRev(it.rev)).then(function (r) {
+                  AR.UI.toast('日记已恢复到 rev ' + it.rev + '（' + ((r && r.entries) || 0) + ' 篇）');
+                  renderSettings();
+                }).catch(function (e) {
+                  AR.UI.toast((e && e.message) ? e.message : '日记恢复失败');
+                });
+              }
+            });
+          });
+        });
+      }).catch(function (e) {
+        bWhHis.disabled = false;
+        AR.UI.toast((e && e.message) ? e.message : '读不到日记历史版本');
+      });
+    });
 
     /* 修改连接配置 / 断开 */
     var editHost = el('<div></div>');
@@ -4866,7 +4905,7 @@ function renderLongTaskList(host) {
       var curCfg = (AR.Sync && AR.Sync.config) ? AR.Sync.config() : cfg;
       var form = el('<div style="margin:10px 0 12px;padding:12px;border-radius:12px;border:1px solid var(--glass-stroke);background:var(--bg-subtle)">'
         + '<div class="field"><label class="field-label">服务地址</label>'
-        + '<input class="input" id="syEditUrl" spellcheck="false" autocomplete="off" value="' + esc(curCfg.baseUrl || '') + '" placeholder="https://…pages.dev"></div>'
+        + '<input class="input" id="syEditUrl" spellcheck="false" autocomplete="off" value="' + esc(curCfg.baseUrl || '') + '" placeholder="https://你的项目.pages.dev"></div>'
         + '<div class="field"><label class="field-label">同步令牌</label>'
         + '<input class="input" id="syEditToken" spellcheck="false" autocomplete="off" value="' + esc(curCfg.token || '') + '" placeholder="部署时生成的那串 64 位"></div>'
         + '<div class="field"><label class="field-label">加密口令（留空保持不变）</label>'

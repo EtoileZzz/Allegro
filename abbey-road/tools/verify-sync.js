@@ -24,7 +24,7 @@ function ok(name, cond, extra) {
 
 /* ─────────── 假服务器：复刻 worker.js 的 CAS 语义 ─────────── */
 function makeServer() {
-  const s = { rev: 0, envelope: null, history: [], putCount: 0, getCount: 0 };
+  const s = { rev: 0, envelope: null, history: [], putCount: 0, getCount: 0, fullGetCount: 0, notModifiedCount: 0 };
   const resp = (status, body) => ({
     status,
     text: () => Promise.resolve(body == null ? '' : JSON.stringify(body)),
@@ -46,6 +46,15 @@ function makeServer() {
     }
     if (u.endsWith('/state') && method === 'GET') {
       s.getCount++;
+      const inmRaw = (opts.headers || {})['If-None-Match'];
+      if (inmRaw != null) {
+        const cleaned = String(inmRaw).trim().replace(/^W\//i, '').replace(/^"+|"+$/g, '').trim();
+        if (/^\d+$/.test(cleaned) && Number(cleaned) === s.rev) {
+          s.notModifiedCount++;
+          return resp(304, null);
+        }
+      }
+      s.fullGetCount++;
       return resp(200, { rev: s.rev, envelope: s.envelope, updatedAt: 0 });
     }
     if (u.endsWith('/state') && method === 'PUT') {
@@ -531,6 +540,164 @@ function configure(dev, opts) {
     ok('S46 syncNow(onProgress) 按阶段回调进度（起于拉取，终于 100%）',
       stages.length >= 3 && stages[0].pct > 0 && stages[stages.length - 1].pct === 100,
       JSON.stringify(stages));
+  }
+
+  /* ── 16. v0.5.9 优化：304 条件拉取 / 1-RTT 乐观直推 / 冲突数透传 / saveGen 防丢 / 设置字段级 LWW ── */
+  {
+    const CORE_SRC = fs.readFileSync(path.join(APP, 'core.js'), 'utf8');
+    function makeRealCoreDev(name, srv) {
+      const lsData = {};
+      const localStorage = {
+        getItem: k => (Object.prototype.hasOwnProperty.call(lsData, k) ? lsData[k] : null),
+        setItem: (k, v) => { lsData[k] = String(v); },
+        removeItem: k => { delete lsData[k]; }
+      };
+      const sandbox = {
+        console, Date, JSON, Math, Number, String, Object, Array, Promise, Error, isFinite, parseInt, parseFloat, RegExp, encodeURIComponent,
+        setTimeout, clearTimeout, btoa, atob, TextEncoder, TextDecoder, Uint8Array, AbortController,
+        crypto: globalThis.crypto, fetch: srv.fetch, localStorage, window: {}
+      };
+      sandbox.window = sandbox; sandbox.globalThis = sandbox;
+      vm.createContext(sandbox);
+      const toasts = [];
+      sandbox.AR = { UI: { toast: (m) => toasts.push(String(m)) } };
+      vm.runInContext(CORE_SRC, sandbox, { filename: 'core.js' });
+      sandbox.AR.Store.load();
+      vm.runInContext(SRC, sandbox, { filename: 'sync.js' });
+      return { name, AR: sandbox.AR, Store: sandbox.AR.Store, Sync: sandbox.AR.Sync, toasts };
+    }
+
+    const srvOpt = makeServer();
+    const devA = makeRealCoreDev('OPT-A', srvOpt);
+    const devB = makeRealCoreDev('OPT-B', srvOpt);
+    configure(devA); configure(devB);
+    devA.Sync._internal.setDebounce(20);
+    devB.Sync._internal.setDebounce(20);
+
+    // 首次同步建立 rev 1（B 只拉不推，确保云端与 devA 同为 rev 1）
+    await devA.Sync.syncNow();
+    await devB.Sync.pullOnly();
+
+    // S47: 无改动自动同步命中 304（0 PUT、0 全量 GET、0 历史增长、0 toast）
+    const revBefore304 = srvOpt.rev;
+    const putsBefore304 = srvOpt.putCount;
+    const fullGetsBefore304 = srvOpt.fullGetCount;
+    const nmBefore304 = srvOpt.notModifiedCount;
+    devA.toasts.length = 0;
+    devA.Sync.setConfig({ silent: false, autoMode: 'open' });
+    const origDateNow = Date.now;
+    const fakeNow = origDateNow() + 20000;
+    Date.now = () => fakeNow;
+    try {
+      await devA.Sync.maybeAuto();
+    } finally {
+      Date.now = origDateNow;
+    }
+    ok('S47 无改动自动检查命中 304，不触发 PUT、不刷高 rev、且静默不弹 toast',
+      srvOpt.notModifiedCount > nmBefore304 && srvOpt.fullGetCount === fullGetsBefore304
+      && srvOpt.putCount === putsBefore304 && srvOpt.rev === revBefore304 && devA.toasts.length === 0,
+      JSON.stringify({ nm: srvOpt.notModifiedCount - nmBefore304, fg: srvOpt.fullGetCount - fullGetsBefore304, puts: srvOpt.putCount - putsBefore304, toasts: devA.toasts }));
+
+    // S48: 本地改数据后乐观直推（1 RTT，不发前置 GET）
+    const getsBeforeOpt = srvOpt.getCount;
+    const putsBeforeOpt = srvOpt.putCount;
+    devA.Store.get().courses.push({ id: 'c-1rtt', name: '直推课程', updatedAt: '2026-11-27T10:00:00Z' });
+    devA.Store.save(true);
+    await new Promise(r => setTimeout(r, 90));
+    ok('S48 有改动时乐观直推（1 RTT）：零前置 GET 直接 PUT 成功',
+      srvOpt.getCount === getsBeforeOpt && srvOpt.putCount === putsBeforeOpt + 1 && devA.Sync.status().dirty === false,
+      JSON.stringify({ getDelta: srvOpt.getCount - getsBeforeOpt, putDelta: srvOpt.putCount - putsBeforeOpt, dirty: devA.Sync.status().dirty }));
+
+    // S49: 乐观直推撞 409 → 从 409 响应密文直接合并且真实汇报冲突数
+    const mockSrv409 = makeServer();
+    const mStore1 = makeStore({ courses: [{ id: 'cx', name: '原名', updatedAt: '2026-11-27T12:00:00Z' }] });
+    const mStore2 = makeStore({ courses: [{ id: 'cx', name: '原名', updatedAt: '2026-11-27T12:00:00Z' }] });
+    // 让 mStore2 的 planMerge 在双方都改 cx 时报告 1 条冲突
+    const origPlanMerge2 = mStore2.planMerge;
+    mStore2.planMerge = function (inc, opts) {
+      const p = origPlanMerge2(inc, opts);
+      if ((inc.courses || []).some(c => c.id === 'cx' && c.name === '设备1改动')) {
+        p.conflicts.push({ table: 'courses', id: 'cx', rec: inc.courses[0] });
+      }
+      return p;
+    };
+    const mDev1 = makeDevice('C1', mStore1, mockSrv409);
+    const mDev2 = makeDevice('C2', mStore2, mockSrv409);
+    configure(mDev1); configure(mDev2);
+    await mDev1.Sync.syncNow();
+    await mDev2.Sync.pullOnly();
+    mStore1.data.courses[0].name = '设备1改动';
+    mStore2.data.courses[0].name = '设备2改动';
+    mDev2.toasts.length = 0;
+    const getsBefore409 = mockSrv409.getCount;
+    mockSrv409.beforePut = async () => { await mDev1.Sync.syncNow(); };
+    await mDev2.Sync.syncNow();
+    ok('S49 直推撞 409 时直接复用响应体合并重推（0 额外 GET），并真实提示冲突数（非硬编码 0）',
+      mockSrv409.getCount === getsBefore409 && mDev2.Sync.status().lastConflicts === 1
+      && mDev2.toasts.some(t => t.indexOf('冲突 1 条') >= 0),
+      JSON.stringify({ getDelta: mockSrv409.getCount - getsBefore409, conflicts: mDev2.Sync.status().lastConflicts, toasts: mDev2.toasts }));
+
+    // S50: saveGen 保护：PUT 在途期间再改一次，推完保留 dirty=true 并自动补推
+    const srvGen = makeServer();
+    const gDev = makeRealCoreDev('GEN', srvGen);
+    configure(gDev);
+    gDev.Sync._internal.setDebounce(20);
+    gDev.Store.get().courses.push({ id: 'g1', name: '第一版', updatedAt: '2026-11-27T13:00:00Z' });
+    gDev.Store.save(true);
+    let injectedInFlight = false;
+    srvGen.beforePut = async () => {
+      if (injectedInFlight) { return; }
+      injectedInFlight = true;
+      gDev.Store.get().courses.push({ id: 'g2', name: '在途新增', updatedAt: '2026-11-27T13:00:05Z' });
+      gDev.Store.save(true);
+    };
+    await gDev.Sync.syncNow();
+    for (let i = 0; i < 20; i++) {
+      if (!gDev.Sync.status().dirty && srvGen.rev >= 2) { break; }
+      await new Promise(r => setTimeout(r, 25));
+    }
+    const gPuller = makeRealCoreDev('GEN-CHECK', srvGen);
+    configure(gPuller);
+    await gPuller.Sync.pullOnly();
+    ok('S50 PUT 在途期间产生新改动，不会误清 dirty 并自动补推第二版',
+      srvGen.rev >= 2 && gPuller.Store.get().courses.some(c => c.id === 'g2'),
+      JSON.stringify({ rev: srvGen.rev, courses: gPuller.Store.get().courses.map(c => c.id) }));
+
+    // S51: 真实 core.js 设置字段级时间戳 LWW（改不同设置项互不覆盖 + 新改不被旧云端冲掉）
+    devA.Store.get().settings.appearance.theme = 'dark';
+    devA.Store.save(true);
+    await new Promise(r => setTimeout(r, 5));
+    devB.Store.get().settings.layout.leftHand = true;
+    devB.Store.save(true);
+    await devA.Sync.syncNow();
+    await devB.Sync.syncNow();
+    await devA.Sync.syncNow();
+    ok('S51 设置字段级 LWW：A 改深色主题 + B 改左手模式，双端同步后各自改动全部保留',
+      devA.Store.get().settings.appearance.theme === 'dark'
+      && devA.Store.get().settings.layout.leftHand === true
+      && devB.Store.get().settings.appearance.theme === 'dark'
+      && devB.Store.get().settings.layout.leftHand === true,
+      JSON.stringify({
+        A: { theme: devA.Store.get().settings.appearance.theme, left: devA.Store.get().settings.layout.leftHand },
+        B: { theme: devB.Store.get().settings.appearance.theme, left: devB.Store.get().settings.layout.leftHand }
+      }));
+
+    // S52: 仅数据模式 1-RTT 乐观直推仍保留云端设置（不泄本机设置、不抹云端设置）
+    devA.Sync.setConfig({ scope: 'data', silent: true });
+    await devA.Sync.pullOnly(); // 建立仅数据基线并缓存 cloudSettings (theme='dark')
+    devA.Store.get().settings.appearance.theme = 'light'; // 本机改成 light
+    devA.Store.get().courses.push({ id: 'c-data-1rtt', name: '仅数据直推课', updatedAt: '2026-11-27T14:00:00Z' });
+    devA.Store.save(true);
+    const getsBeforeData = srvOpt.getCount;
+    await devA.Sync.syncNow();
+    const getsDeltaData = srvOpt.getCount - getsBeforeData;
+    await devB.Sync.pullOnly();
+    ok('S52 仅数据模式下 1-RTT 直推不发前置 GET，本机设置不外泄且云端设置保留',
+      getsDeltaData === 0
+      && devB.Store.get().courses.some(c => c.id === 'c-data-1rtt')
+      && devB.Store.get().settings.appearance.theme === 'dark'
+      && devA.Store.get().settings.appearance.theme === 'light',
+      JSON.stringify({ getDelta: getsDeltaData, bTheme: devB.Store.get().settings.appearance.theme, aTheme: devA.Store.get().settings.appearance.theme }));
   }
 
   console.log('');

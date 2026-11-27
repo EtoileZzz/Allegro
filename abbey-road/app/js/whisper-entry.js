@@ -102,6 +102,16 @@
           return (w && w.syncNow) ? w.syncNow(onProg) : { skipped: true };
         });
       },
+      listHistory: function (limit) {
+        return ensureWhisper().then(function (w) {
+          return (w && w.listHistory) ? w.listHistory(limit) : [];
+        });
+      },
+      restoreRev: function (rev) {
+        return ensureWhisper().then(function (w) {
+          return (w && w.restoreRev) ? w.restoreRev(rev) : Promise.reject(new Error('Whisper 未就绪'));
+        });
+      },
       consumePendingImport: function () { return false; },
       handleBack: function () { return false; }
     };
@@ -120,6 +130,8 @@
         lockState: whStub.lockState,
         state: whStub.state,
         syncNow: whStub.syncNow,
+        listHistory: whStub.listHistory,
+        restoreRev: whStub.restoreRev,
         consumePendingImport: whStub.consumePendingImport,
         handleBack: whStub.handleBack,
         relock: whStub.relock

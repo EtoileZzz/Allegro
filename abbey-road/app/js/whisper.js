@@ -6228,6 +6228,36 @@
   var blobTimer = null;
   var blobBusy = false;
   var activeSyncPromise = null;
+  var lastWhSyncAt = 0;
+  var WH_RESUME_GAP_MS = 15000;
+
+  function computeMediaSig() {
+    if (!S) { return ''; }
+    var ids = {};
+    (S.entries || []).forEach(function (e) {
+      if (!e || e.deletedAt || !Array.isArray(e.media)) { return; }
+      e.media.forEach(function (m) { if (m && m.id) { ids[m.id] = 1; } });
+    });
+    var live = Object.keys(ids).sort();
+    var del = (S.tombstones || []).filter(function (tb) {
+      return tb && tb.entity === 'media' && tb.id;
+    }).map(function (tb) { return tb.id; }).sort();
+    return live.join(',') + '|' + del.join(',');
+  }
+
+  function runPool(tasks, limit) {
+    if (!tasks || !tasks.length) { return Promise.resolve(); }
+    var idx = 0;
+    var workers = [];
+    var n = Math.min(tasks.length, Math.max(1, limit || 3));
+    function next() {
+      if (idx >= tasks.length) { return Promise.resolve(); }
+      var fn = tasks[idx++];
+      return Promise.resolve().then(fn).then(next);
+    }
+    for (var i = 0; i < n; i++) { workers.push(next()); }
+    return Promise.all(workers).then(function () { return null; });
+  }
 
   function syncReady() {
     if (!(window.AR && AR.Sync && AR.Sync.blobPull && AR.Sync.blobPush && AR.Sync.status)) { return false; }
@@ -6380,9 +6410,9 @@
           var pct = 55 + Math.round((doneOps / totalOps) * 28);
           report(pct, label + ' (' + doneOps + '/' + totalOps + ')…');
         }
-        var chain = Promise.resolve();
+        var tasks = [];
         toUp.forEach(function (id) {
-          chain = chain.then(function () {
+          tasks.push(function () {
             return loadMediaLocal(id).then(function (rec) {
               if (!rec || !rec.dataUrl) {
                 failedUp++;
@@ -6401,7 +6431,7 @@
           });
         });
         checkDown.forEach(function (id) {
-          chain = chain.then(function () {
+          tasks.push(function () {
             return AR.Sync.blobMediaPull(id).then(function (rec) {
               if (rec && rec.dataUrl) {
                 return saveMediaLocal(id, rec).then(function () { downCount++; bump('拉取配图'); });
@@ -6415,11 +6445,11 @@
           });
         });
         toDel.forEach(function (id) {
-          chain = chain.then(function () {
+          tasks.push(function () {
             return AR.Sync.blobMediaDelete(id).then(function () { bump('清理云端旧图'); }).catch(function () { bump('清理云端旧图'); });
           });
         });
-        return chain.then(function () {
+        return runPool(tasks, 3).then(function () {
           if (downCount > 0) { refreshCurrentView(); }
           return { uploaded: upCount, downloaded: downCount, failedUp: failedUp, failedDown: failedDown, error: lastErr };
         });
@@ -6447,18 +6477,70 @@
     var ns = 'whisper';
     var attempt = 0;
     var genAtPush = saveGen;
+    var forcePullFirst = false;
+
+    function maybeSyncMedia(forceMedia) {
+      if (!mediaSyncReady()) {
+        return Promise.resolve({ uploaded: 0, downloaded: 0, failedUp: 0, failedDown: 0, error: '' });
+      }
+      var curSig = computeMediaSig();
+      if (!forceMedia && !S.syncMediaFailed && curSig === (S.syncMediaSig || '')) {
+        return Promise.resolve({ uploaded: 0, downloaded: 0, failedUp: 0, failedDown: 0, error: '' });
+      }
+      return syncMediaStep(report).then(function (mediaRes) {
+        if (mediaRes) {
+          S.syncMediaFailed = !!(mediaRes.failedUp > 0 || mediaRes.failedDown > 0);
+          if (!S.syncMediaFailed && !mediaRes.error) {
+            S.syncMediaSig = computeMediaSig();
+          }
+        }
+        return mediaRes;
+      });
+    }
+
+    function pushMergedState(rev) {
+      return maybeSyncMedia(!!explicit).then(function (mediaRes) {
+        report(86, '加密上传日记…');
+        genAtPush = saveGen;
+        var payload = { v: 2, books: S.books, entries: S.entries, personas: S.personas, tombstones: S.tombstones || [], at: Date.now() };
+        return AR.Sync.blobPush(ns, payload, rev).then(function (r) {
+          report(100, '同步完成');
+          return { rev: (r && r.rev) || rev + 1, pushed: true, media: mediaRes };
+        });
+      });
+    }
+
+    function pushDirect() {
+      var rev = Number(S.syncRev) || 0;
+      report(30, '快速上传日记…');
+      return pushMergedState(rev);
+    }
+
     function one() {
       attempt++;
+      if (!forcePullFirst && S.syncDirty && Number(S.syncRev) > 0) {
+        return pushDirect();
+      }
+      forcePullFirst = false;
       report(15, '拉取云端日记…');
-      return AR.Sync.blobPull(ns).then(function (remote) {
+      var curRev = Number(S.syncRev) || 0;
+      var pullOpts = curRev > 0 ? { ifNoneMatch: curRev } : undefined;
+      return AR.Sync.blobPull(ns, pullOpts).then(function (remote) {
+        if (remote && remote.unchanged) {
+          return maybeSyncMedia(!!explicit).then(function (mediaRes) {
+            report(100, '已是最新');
+            return { rev: curRev, pushed: false, unchanged: true, media: mediaRes };
+          });
+        }
         report(45, '合并日记记录…');
         var remoteRev = 0;
+        var remoteChanged = false;
         if (remote && remote.data) {
           remoteRev = Number(remote.rev) || 0;
-          var changed = mergeBlob(remote.data);
-          if (changed) { refreshCurrentView(); }
+          remoteChanged = mergeBlob(remote.data);
+          if (remoteChanged) { refreshCurrentView(); }
         }
-        return syncMediaStep(report).then(function (mediaRes) {
+        return maybeSyncMedia(!!(explicit || remoteChanged)).then(function (mediaRes) {
           var rev = Math.max(Number(S.syncRev) || 0, remoteRev);
           var localHas = !!((S.books && S.books.length) || (S.entries && S.entries.length) || (S.personas && S.personas.length) || (S.tombstones && S.tombstones.length));
           var needPush = !!S.syncDirty || (remoteRev === 0 && localHas);
@@ -6476,25 +6558,53 @@
         });
       });
     }
+    function handlePushResult(r) {
+      lastWhSyncAt = Date.now();
+      if (r && r.rev) { S.syncRev = r.rev; }
+      if (r && r.pushed && saveGen === genAtPush) { S.syncDirty = false; }
+      blobBusy = false;
+      activeSyncPromise = null;
+      return persistQuiet().then(function () {
+        if (r && r.media && r.media.failedUp > 0) {
+          toast('文字已同步，' + r.media.failedUp + ' 张配图上传失败：' + (r.media.error || '请稍后重试'));
+        }
+        /* 同步途中又存了盘（dirty 还挂着）→ 再排一次，别把最后一条丢在半路 */
+        if (S.syncDirty) { scheduleBlobSync(); }
+        return r;
+      });
+    }
+    function handleConflict(err) {
+      var rr = err.remote && err.remote.rev;
+      if (rr != null) { S.syncRev = Number(rr) || 0; }
+      if (err.remote && err.remote.envelope && AR.Sync && AR.Sync.blobDecrypt) {
+        var parsed = null;
+        try {
+          parsed = typeof err.remote.envelope === 'object' ? err.remote.envelope : JSON.parse(String(err.remote.envelope));
+        } catch (eParse) { parsed = null; }
+        if (parsed) {
+          attempt++;
+          report(50, '合并冲突记录…');
+          return AR.Sync.blobDecrypt(ns, parsed).then(function (remoteData) {
+            if (remoteData) {
+              var ch = mergeBlob(remoteData);
+              if (ch) { refreshCurrentView(); }
+            }
+            return pushMergedState(Number(S.syncRev) || 0).then(handlePushResult);
+          }).catch(function (errRetry) {
+            if (errRetry && errRetry.code === 'CONFLICT' && attempt < 3) {
+              return handleConflict(errRetry);
+            }
+            throw errRetry;
+          });
+        }
+      }
+      forcePullFirst = true;
+      return step();
+    }
     function step() {
-      return one().then(function (r) {
-        if (r && r.rev) { S.syncRev = r.rev; }
-        if (r && r.pushed && saveGen === genAtPush) { S.syncDirty = false; }
-        blobBusy = false;
-        activeSyncPromise = null;
-        return persistQuiet().then(function () {
-          if (r && r.media && r.media.failedUp > 0) {
-            toast('文字已同步，' + r.media.failedUp + ' 张配图上传失败：' + (r.media.error || '请稍后重试'));
-          }
-          /* 同步途中又存了盘（dirty 还挂着）→ 再排一次，别把最后一条丢在半路 */
-          if (S.syncDirty) { scheduleBlobSync(); }
-          return r;
-        });
-      }).catch(function (err) {
+      return one().then(handlePushResult).catch(function (err) {
         if (err && err.code === 'CONFLICT' && attempt < 3) {
-          var rr = err.remote && err.remote.rev;
-          if (rr != null) { S.syncRev = Number(rr) || 0; }
-          return step();
+          return handleConflict(err);
         }
         blobBusy = false;
         activeSyncPromise = null;
@@ -6506,6 +6616,56 @@
     }
     activeSyncPromise = step();
     return activeSyncPromise;
+  }
+
+  function listBlobHistory(limit) {
+    if (!syncReady() || !(AR.Sync && AR.Sync.blobHistory)) {
+      return Promise.reject(new Error('未开启或未配置日记云同步'));
+    }
+    return AR.Sync.blobHistory('whisper', limit || 5);
+  }
+  function restoreBlobRev(rev) {
+    if (!ready || !S || corruptLocked) {
+      return Promise.reject(new Error('Whisper 尚未就绪'));
+    }
+    if (!syncReady() || !(AR.Sync && AR.Sync.blobPullRev)) {
+      return Promise.reject(new Error('未开启或未配置日记云同步'));
+    }
+    return AR.Sync.blobPullRev('whisper', rev).then(function (res) {
+      if (!res || !res.data || typeof res.data !== 'object') {
+        throw new Error('该历史版本没有可恢复的日记内容');
+      }
+      try {
+        localStorage.setItem('allegro.whisper.backup.' + Date.now(), JSON.stringify(S));
+      } catch (eBak) { }
+      var snap = res.data;
+      var curSyncRev = Number(S.syncRev) || 0;
+      var restored = normalize({
+        books: JSON.parse(JSON.stringify(snap.books || [])),
+        entries: JSON.parse(JSON.stringify(snap.entries || [])),
+        personas: JSON.parse(JSON.stringify(snap.personas || [])),
+        tombstones: JSON.parse(JSON.stringify(snap.tombstones || [])),
+        lock: S.lock,
+        opts: S.opts,
+        theme: S.theme,
+        last: S.last
+      });
+      restored.syncRev = curSyncRev;
+      restored.syncDirty = true;
+      restored.syncMediaSig = '';
+      restored.syncMediaFailed = true;
+      S = restored;
+      saveGen++;
+      refreshCurrentView();
+      return persistQuiet().then(function () {
+        scheduleBlobSync();
+        return {
+          rev: Number(rev),
+          books: (S.books || []).length,
+          entries: (S.entries || []).length
+        };
+      });
+    });
   }
   function pushCloudWipe() {
     if (!syncReady()) { return Promise.resolve({ skipped: true }); }
@@ -6707,6 +6867,8 @@
       });
     },
     syncNow: function (onProgress) { return syncBlob(true, onProgress); },
+    listHistory: listBlobHistory,
+    restoreRev: restoreBlobRev,
     handleBack: backStep,
     exportMd: buildMd
   };
@@ -6715,13 +6877,35 @@
     if (!S || !S.opts || S.opts.blurOnHide === false) { return; }
     reblurAll();
   }
+  function flushWhisperOnHide() {
+    if ((blobTimer || (S && S.syncDirty)) && syncReady()) {
+      if (blobTimer) { clearTimeout(blobTimer); blobTimer = null; }
+      syncBlob(false);
+    }
+  }
+  function checkWhisperOnResume() {
+    var rt = $('whRoot');
+    var isOpen = !!(rt && !rt.hasAttribute('hidden'));
+    if (isOpen && syncReady() && (Date.now() - lastWhSyncAt >= WH_RESUME_GAP_MS)) {
+      syncBlob(false);
+    }
+  }
   if (typeof document !== 'undefined' && document.addEventListener) {
     document.addEventListener('visibilitychange', function () {
-      if (document.hidden) { onAppBlurReblur(); }
+      if (document.hidden) {
+        onAppBlurReblur();
+        flushWhisperOnHide();
+      } else {
+        checkWhisperOnResume();
+      }
     });
   }
   if (window.addEventListener) {
     window.addEventListener('blur', onAppBlurReblur);
+    window.addEventListener('pagehide', flushWhisperOnHide);
+    window.addEventListener('online', function () {
+      if (S && S.syncDirty && syncReady()) { syncBlob(false); }
+    });
   }
 
   applyTheme();
@@ -6755,6 +6939,14 @@ window.AR.Whisper = {
   openExport: function () { try { window.__whisper.exportSheet(); } catch (e) { } },
   syncNow: function (onProgress) {
     try { return window.__whisper.syncNow(onProgress); }
+    catch (e) { return Promise.reject(e); }
+  },
+  listHistory: function (limit) {
+    try { return window.__whisper.listHistory(limit); }
+    catch (e) { return Promise.reject(e); }
+  },
+  restoreRev: function (rev) {
+    try { return window.__whisper.restoreRev(rev); }
     catch (e) { return Promise.reject(e); }
   },
   consumePendingImport: function (text, name) {

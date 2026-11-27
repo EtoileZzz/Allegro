@@ -31,15 +31,22 @@
   var MEDIA_NET_TIMEOUT = 30000;
   var DEBOUNCE_MS = 30000;     // 「打开时/定时」模式的改动去抖
   var DEBOUNCE_FAST_MS = 1500; // 「每次改动后同步」模式的去抖（几乎立即）
-  var OPEN_GAP_MS = 2000;      // 刚同步过就不重复同步
+  var OPEN_GAP_MS = 15000;     // 15s 内刚同步过就不重复自动同步
   var MAX_ENVELOPE = 1500000;  // 超过就别传了（正常状态只有几十 KB）
+  var KEEPALIVE_MAX_BYTES = 60000;
 
   /* ─────────────── 小工具 ─────────────── */
 
   function bytesToB64(u8) {
-    var s = '';
-    for (var i = 0; i < u8.length; i++) { s += String.fromCharCode(u8[i]); }
-    return btoa(s);
+    var CHUNK = 8192;
+    if (u8.length <= CHUNK) {
+      return btoa(String.fromCharCode.apply(null, u8));
+    }
+    var parts = [];
+    for (var i = 0; i < u8.length; i += CHUNK) {
+      parts.push(String.fromCharCode.apply(null, u8.subarray(i, i + CHUNK)));
+    }
+    return btoa(parts.join(''));
   }
   function b64ToBytes(b64) {
     var raw = atob(b64);
@@ -162,8 +169,10 @@
   var busy = null;           // 正在跑的那次同步（Promise）
   var progressCb = null;     // 当前同步进度回调
   var debounceTimer = null;
+  var intervalTimer = null;
   var debounceOverride = 0;   // 测试用：把去抖时长压短（正常情况保持 0）
   var applying = false;   // 正在把远端内容合进本机（此时 save() 不该再触发推送）
+  var saveGen = 0;        // 本地存盘代数：防推送途中产生的新改动被清脏
   var listeners = [];
 
   function emit(kind, payload) {
@@ -223,9 +232,30 @@
   function localDataSig() {
     try { return (AR.Store && AR.Store.dataSig) ? AR.Store.dataSig() : ''; } catch (e) { return ''; }
   }
+  function localContentSig() {
+    try {
+      if (cfg.scope === 'data') { return localDataSig(); }
+      if (AR.Store && AR.Store.fullSig) { return AR.Store.fullSig(); }
+      if (AR.Store && AR.Store.exportPayload) {
+        var p = AR.Store.exportPayload();
+        if (p && typeof p === 'object') {
+          delete p.device;
+          delete p.exportedAt;
+          delete p.appVersion;
+        }
+        return JSON.stringify(p || {});
+      }
+    } catch (e) { }
+    return '';
+  }
   function dataChangedSinceLastSync() {
     if (!run.dataSig) { return true; }          // 还没有基准：宁可同步一次
     return localDataSig() !== run.dataSig;
+  }
+  function hasLocalChange() {
+    if (run.dirty) { return true; }
+    if (!run.contentSig) { return true; }
+    return localContentSig() !== run.contentSig;
   }
 
   function setConfig(next) {
@@ -242,6 +272,7 @@
     if (next.syncWhisperMedia !== undefined) { cfg.syncWhisperMedia = next.syncWhisperMedia !== false; }
     if (next.passphrase !== undefined) { setPass(String(next.passphrase || '')); keyCache = null; blobKeyCache = null; }
     writeJSON(CFG_KEY, cfg);
+    syncInterval();
     emit('config', config());
     return config();
   }
@@ -258,6 +289,7 @@
     if (!keepPass) { setPass(''); }
     keyCache = null;
     blobKeyCache = null;
+    syncInterval();
     emit('config', config());
   }
 
@@ -287,21 +319,32 @@
 
   /* ─────────────── HTTP ─────────────── */
 
-  function apiCall(method, path, body, ifMatch, timeoutMs) {
+  function apiCall(method, path, body, ifMatch, optsOrTimeout) {
     var url = cfg.baseUrl + path;
     var headers = { 'Authorization': 'Bearer ' + cfg.token };
+    var opts = (typeof optsOrTimeout === 'object' && optsOrTimeout) ? optsOrTimeout : { timeoutMs: optsOrTimeout };
     var payload;
     if (body !== undefined && body !== null) {
       headers['Content-Type'] = 'application/json';
       payload = JSON.stringify(body);
     }
     if (ifMatch !== undefined && ifMatch !== null) { headers['If-Match'] = String(ifMatch); }
-    var ms = (timeoutMs && timeoutMs > 0) ? timeoutMs : NET_TIMEOUT;
+    if (opts.ifNoneMatch !== undefined && opts.ifNoneMatch !== null) {
+      headers['If-None-Match'] = String(opts.ifNoneMatch);
+    }
+    var ms = (opts.timeoutMs && opts.timeoutMs > 0) ? opts.timeoutMs : NET_TIMEOUT;
     var ctl = typeof AbortController !== 'undefined' ? new AbortController() : null;
     var timer = ctl ? setTimeout(function () { ctl.abort(); }, ms) : null;
-    return fetch(url, { method: method, headers: headers, body: payload, signal: ctl ? ctl.signal : undefined })
+    var fetchOpts = { method: method, headers: headers, body: payload, signal: ctl ? ctl.signal : undefined };
+    if (opts.keepalive === true && (!payload || payload.length < KEEPALIVE_MAX_BYTES)) {
+      fetchOpts.keepalive = true;
+    }
+    return fetch(url, fetchOpts)
       .then(function (res) {
         if (timer) { clearTimeout(timer); }
+        if (res.status === 304) {
+          return { status: 304, json: null, text: '' };
+        }
         return res.text().then(function (txt) {
           var json = null;
           try { json = txt ? JSON.parse(txt) : null; } catch (e) { json = null; }
@@ -334,31 +377,73 @@
 
   /* ─────────────── 同步主体 ─────────────── */
 
-  function begin(kind, onProgress) {
+  function begin(kind, onProgress, opts) {
     if (typeof onProgress === 'function') { progressCb = onProgress; }
     if (busy) { return busy; }
-    var chain = doSync(kind);
+    var chain = doSync(kind, opts);
     busy = chain.then(function (v) { busy = null; progressCb = null; return v; },
       function (e) { reportProgress(0, ''); busy = null; progressCb = null; throw e; });
     return busy;
+  }
+
+  function cacheCloudSettings(remoteState) {
+    if (!remoteState || typeof remoteState !== 'object') { return; }
+    run.cloudSettings = remoteState.settings ? cloneJSON(remoteState.settings) : {};
+    run.cloudSettingsMeta = remoteState.settingsMeta ? cloneJSON(remoteState.settingsMeta) : {};
   }
 
   /**
    * 核心同步。
    * kind: 'up' 双向合并（默认）｜'pull' 只拉取合并｜'force' 用本机覆盖云端
    */
-  function doSync(kind) {
+  function doSync(kind, opts) {
+    opts = opts || {};
     if (!cfg.baseUrl || !cfg.token) {
       var e0 = new Error('还没填写服务地址或令牌');
       e0.code = 'NOT_CONFIGURED';
       return Promise.reject(e0);
     }
-    emit('start', { kind: kind });
+    var genAtStart = saveGen;
+    var curRev = Number(run.lastRev) || 0;
+    var scopeChanged = !!run.lastPullScope && run.lastPullScope !== cfg.scope;
+    emit('start', { kind: kind, auto: !!opts.auto });
+
+    /* 路径 1：本地有改动且已知云端 rev > 0 → 乐观直推（1 RTT，省掉前置 GET + 解密；撞 409 再合并重推） */
+    if (kind === 'up' && curRev > 0 && hasLocalChange() && (cfg.scope !== 'data' || run.cloudSettings !== undefined)) {
+      reportProgress(35, '快速上传…');
+      return pushOnce(curRev, curRev, run.cloudSettings || null, {
+        auto: !!opts.auto,
+        keepalive: !!opts.keepalive,
+        genAtStart: genAtStart,
+        initialConflicts: 0,
+        cloudSettingsMeta: run.cloudSettingsMeta || null
+      });
+    }
+
     reportProgress(15, '拉取云端…');
-    return apiCall('GET', '/state').then(function (res) {
+    var getOpts = null;
+    if (kind === 'up' && !hasLocalChange() && curRev > 0 && !scopeChanged) {
+      getOpts = { ifNoneMatch: curRev };
+    } else if (kind === 'pull' && opts.auto && curRev > 0 && !scopeChanged) {
+      getOpts = { ifNoneMatch: curRev };
+    }
+
+    return apiCall('GET', '/state', undefined, undefined, getOpts).then(function (res) {
+      if (res.status === 304) {
+        var r304 = { rev: curRev, pulled: false, pushed: false, unchanged: true, conflicts: 0, auto: !!opts.auto };
+        finish(r304);
+        return { rev: curRev, unchanged: true };
+      }
       if (res.status !== 200) { throw classify(res); }
       var remote = res.json || {};
       var rev = Number(remote.rev) || 0;
+
+      if (kind === 'up' && !hasLocalChange() && curRev > 0 && !scopeChanged && rev === curRev) {
+        var rSame = { rev: rev, pulled: false, pushed: false, unchanged: true, conflicts: 0, auto: !!opts.auto };
+        finish(rSame);
+        return { rev: rev, unchanged: true };
+      }
+
       if (kind === 'force') {
         /**
          * v0.5.2：仅数据范围下「用本机覆盖云端」也不该动设置 ——
@@ -368,29 +453,45 @@
           var fEnv = parseEnv(remote.envelope);
           return ensureKey(fEnv).then(function (fk) {
             return decryptEnvelope(fk, fEnv).then(function (rs) {
-              return pushOnce(rev, rev, (rs && rs.settings) || null);
+              cacheCloudSettings(rs);
+              return pushOnce(rev, rev, (rs && rs.settings) || null, {
+                auto: !!opts.auto,
+                genAtStart: genAtStart,
+                initialConflicts: 0,
+                cloudSettingsMeta: (rs && rs.settingsMeta) || null
+              });
             });
           });
         }
-        return pushOnce(rev, rev, null);
+        return pushOnce(rev, rev, null, { auto: !!opts.auto, genAtStart: genAtStart, initialConflicts: 0 });
       }
       if (!remote.envelope) {
         // 云端是空的：直接把本机推上去
-        return pushOnce(rev, rev, null);
+        return pushOnce(rev, rev, null, { auto: !!opts.auto, genAtStart: genAtStart, initialConflicts: 0 });
       }
       reportProgress(45, '解密合并…');
       var remoteEnv = parseEnv(remote.envelope);
       return ensureKey(remoteEnv)
         .then(function (key) { return decryptEnvelope(key, remoteEnv).then(function (remoteState) {
-          if (kind === 'pull') {
-            return applyRemote(remoteState, rev).then(function (r) {
-              finish({ rev: rev, pulled: true, pushed: false, conflicts: r.conflicts, added: r.added, updated: r.updated });
-              return { rev: rev };
-            });
-          }
-          return applyRemote(remoteState, rev).then(function () {
+          cacheCloudSettings(remoteState);
+          var localWasClean = !hasLocalChange();
+          return applyRemote(remoteState, rev).then(function (r) {
+            if (kind === 'pull') {
+              finish({ rev: rev, pulled: true, pushed: false, conflicts: r.conflicts, added: r.added, updated: r.updated, auto: !!opts.auto, genAtStart: genAtStart });
+              return { rev: rev, pulled: true, pushed: false };
+            }
+            /* 云端有新版但本机本来没有未上传改动、且合并零冲突 → 仅合入本机，不再多余 PUT 刷版本号 */
+            if (localWasClean && !scopeChanged && r.conflicts === 0 && saveGen === genAtStart) {
+              finish({ rev: rev, pulled: true, pushed: false, conflicts: 0, added: r.added, updated: r.updated, auto: !!opts.auto, genAtStart: genAtStart });
+              return { rev: rev, pulled: true, pushed: false };
+            }
             /* v0.5.2：仅数据范围 → 推的时候把云端那份设置原样带上，别把它抹掉 */
-            return pushOnce(rev, rev, (remoteState && remoteState.settings) || null);
+            return pushOnce(rev, rev, (remoteState && remoteState.settings) || null, {
+              auto: !!opts.auto,
+              genAtStart: genAtStart,
+              initialConflicts: r.conflicts,
+              cloudSettingsMeta: (remoteState && remoteState.settingsMeta) || null
+            });
           });
         }); });
     });
@@ -399,7 +500,10 @@
   /** 把远端状态合进本机（不推送） */
   function applyRemote(remoteState, rev) {
     /* v0.5.1「仅数据」范围：不把对方的个性化设置合进来 */
-    var opts = { mergeSettings: cfg.scope !== 'data' };
+    var opts = {
+      mergeSettings: cfg.scope !== 'data',
+      lastSyncAt: Number(run.lastSyncAt) || 0
+    };
     var plan = AR.Store.planMerge(remoteState, opts);
     applying = true;
     try { AR.Store.applyMerge(remoteState, opts); } finally { applying = false; }
@@ -416,13 +520,18 @@
   }
 
   /** 推一次；409 说明别人先推了 → 用响应里的最新密文合并后重推 */
-  function pushOnce(ifMatchRev, tryRev, remoteSettings) {
+  function pushOnce(ifMatchRev, tryRev, remoteSettings, opts) {
+    opts = opts || {};
     var attempt = 0;
     var keepSettings = remoteSettings || null;
+    var keepSettingsMeta = opts.cloudSettingsMeta || null;
+    var totalConflicts = Number(opts.initialConflicts) || 0;
+    var genAtPush = opts.genAtStart !== undefined ? opts.genAtStart : saveGen;
     function step(matchRev) {
       attempt++;
       reportProgress(75, '加密上传…');
       return ensureKey(null).then(function (key) {
+        genAtPush = saveGen;
         var payload = AR.Store.exportPayload();
         delete payload.device;          // 设备名是本机属性，不该互相覆盖（合并时本来也会忽略）
         delete payload.exportedAt;
@@ -435,6 +544,10 @@
            * 云端没有过设置时写空对象（合并端看到空对象什么也不会改）。
            */
           payload.settings = keepSettings ? cloneJSON(keepSettings) : {};
+          payload.settingsMeta = keepSettingsMeta ? cloneJSON(keepSettingsMeta) : {};
+        } else {
+          run.cloudSettings = cloneJSON(payload.settings || {});
+          run.cloudSettingsMeta = cloneJSON(payload.settingsMeta || {});
         }
         return encryptState(key, payload, matchRev + 1).then(function (env) {
           var envelope = JSON.stringify(env);
@@ -443,8 +556,12 @@
             e.code = 'TOO_LARGE';
             throw e;
           }
-          return apiCall('PUT', '/state', { envelope: envelope }, matchRev).then(function (res) {
+          return apiCall('PUT', '/state', { envelope: envelope }, matchRev, { keepalive: !!opts.keepalive }).then(function (res) {
             if (res.status === 200) {
+              if (cfg.scope === 'data') {
+                run.cloudSettings = keepSettings ? cloneJSON(keepSettings) : {};
+                run.cloudSettingsMeta = keepSettingsMeta ? cloneJSON(keepSettingsMeta) : {};
+              }
               return { rev: Number((res.json || {}).rev) || (matchRev + 1), bytes: envelope.length };
             }
             if (res.status === 409 && attempt < PUSH_RETRIES) {
@@ -455,10 +572,13 @@
               return ensureKey(curEnv)
                 .then(function (k2) { return decryptEnvelope(k2, curEnv); })
                 .then(function (remoteState) {
+                  cacheCloudSettings(remoteState);
                   if (cfg.scope === 'data' && remoteState && remoteState.settings) {
                     keepSettings = remoteState.settings;   // 别人更新过设置：跟着保留最新的那份
+                    keepSettingsMeta = remoteState.settingsMeta || null;
                   }
                   return applyRemote(remoteState, serverRev).then(function (r) {
+                    totalConflicts += (r.conflicts || 0);
                     emit('conflict-retry', { attempt: attempt, rev: serverRev, conflicts: r.conflicts });
                     return step(serverRev);
                   });
@@ -470,7 +590,7 @@
       });
     }
     return step(ifMatchRev).then(function (r) {
-      finish({ rev: r.rev, bytes: r.bytes, pushed: true, pulled: true, conflicts: 0 });
+      finish({ rev: r.rev, bytes: r.bytes, pushed: true, pulled: true, conflicts: totalConflicts, auto: !!opts.auto, genAtStart: genAtPush });
       return r;
     });
   }
@@ -478,33 +598,44 @@
   function finish(info) {
     run.lastRev = info.rev || 0;
     run.lastSyncAt = nowMs();
-    run.dirty = false;
+    run.lastPullScope = cfg.scope === 'data' ? 'data' : 'all';
+    if (info.pushed) {
+      run.dirty = (info.genAtStart !== undefined && saveGen !== info.genAtStart);
+    } else if (info.genAtStart !== undefined && saveGen !== info.genAtStart) {
+      run.dirty = true;
+    }
     run.lastConflicts = info.conflicts || 0;
     if (info.bytes) { run.lastBytes = info.bytes; }
-    run.dataSig = localDataSig();     // v0.5.2：记下「已对齐的数据指纹」
+    if (!run.dirty) {
+      run.dataSig = localDataSig();     // v0.5.2：记下「已对齐的数据指纹」
+      run.contentSig = localContentSig();
+    }
     writeJSON(RUN_KEY, run);
-    reportProgress(100, '同步完成');
+    if (run.dirty) { scheduleDebouncedPush(); }
+    reportProgress(100, info.unchanged ? '已是最新' : '同步完成');
     emit('done', info);
-    /**
-     * v0.4.7：每次同步（含自动同步）都提示一次。
-     * 以前只有手动按钮才 toast，自动同步静默跑完，用户不知道到底同没同。
-     */
     try {
       if (AR.UI && AR.UI.toast && cfg.silent !== true) {
-        var msg = (info.pushed === false)
-          ? ('已合并云端内容 · rev ' + (info.rev || 0))
-          : ('已同步 · 云端 rev ' + (info.rev || 0));
-        if (info.conflicts) { msg += ' · 冲突 ' + info.conflicts + ' 条（已存本机副本）'; }
-        AR.UI.toast(msg);
+        if (info.unchanged) {
+          if (!info.auto) {
+            AR.UI.toast('已是最新 · 云端 rev ' + (info.rev || 0));
+          }
+        } else {
+          var msg = (info.pushed === false)
+            ? ('已合并云端内容 · rev ' + (info.rev || 0))
+            : ('已同步 · 云端 rev ' + (info.rev || 0));
+          if (info.conflicts) { msg += ' · 冲突 ' + info.conflicts + ' 条（已存本机副本）'; }
+          AR.UI.toast(msg);
+        }
       }
     } catch (e) { }
   }
 
   /* ─────────────── 对外动作 ─────────────── */
 
-  function syncNow(onProgress) { return begin('up', onProgress); }
-  function pullOnly(onProgress) { return begin('pull', onProgress); }
-  function overwriteCloud(onProgress) { return begin('force', onProgress); }
+  function syncNow(onProgress) { return begin('up', onProgress, { auto: false }); }
+  function pullOnly(onProgress) { return begin('pull', onProgress, { auto: false }); }
+  function overwriteCloud(onProgress) { return begin('force', onProgress, { auto: false }); }
 
   function status() {
     return {
@@ -523,9 +654,21 @@
     };
   }
 
+  function scheduleDebouncedPush() {
+    if (!isConfigSyncEnabled()) { return; }
+    var mode = cfg.autoMode || 'open';
+    if (mode === 'off') { return; }
+    if (debounceTimer) { clearTimeout(debounceTimer); }
+    debounceTimer = setTimeout(function () {
+      debounceTimer = null;
+      begin('up', null, { auto: true }).catch(function () { /* 静默：本地已保存，下次再说 */ });
+    }, debounceOverride || (mode === 'every' ? DEBOUNCE_FAST_MS : DEBOUNCE_MS));
+  }
+
   /** 本地存过盘 → 标记待推送，起一个去抖计时器 */
   function onLocalSave() {
     if (applying) { return; }          // 合并远端内容引起的保存，不算本地改动
+    saveGen++;
     if (!isConfigured() || cfg.syncConfigEnabled === false) { return; }
     var mode = cfg.autoMode || 'open';
     if (mode === 'off') { return; }
@@ -541,11 +684,7 @@
     }
     run.dirty = true;
     writeJSON(RUN_KEY, run);
-    if (debounceTimer) { clearTimeout(debounceTimer); }
-    debounceTimer = setTimeout(function () {
-      debounceTimer = null;
-      syncNow().catch(function () { /* 静默：本地已保存，下次再说 */ });
-    }, debounceOverride || (mode === 'every' ? DEBOUNCE_FAST_MS : DEBOUNCE_MS));
+    scheduleDebouncedPush();
   }
 
   /** 打开 App / 回到前台：按频率决定要不要拉一次 */
@@ -556,11 +695,47 @@
     var freqMs = mode === 'min' ? Math.max(1, Number(cfg.autoMin) || 5) * 60000 : OPEN_GAP_MS;
     var since = nowMs() - (Number(run.lastSyncAt) || 0);
     if (since < freqMs) { return Promise.resolve(null); }
-    return syncNow().catch(function (err) {
+    return begin('up', null, { auto: true }).catch(function (err) {
       emit('error', { message: err && err.message, code: err && err.code });
       return null;
     });
   }
+
+  function flushPending(keepalive) {
+    if (!isConfigSyncEnabled()) { return Promise.resolve(null); }
+    var mode = cfg.autoMode || 'open';
+    if (mode === 'off') { return Promise.resolve(null); }
+    if (!debounceTimer && !run.dirty) { return Promise.resolve(null); }
+    if (debounceTimer) { clearTimeout(debounceTimer); debounceTimer = null; }
+    return begin('up', null, { auto: true, keepalive: !!keepalive }).catch(function () { return null; });
+  }
+
+  function syncInterval() {
+    if (intervalTimer) { clearInterval(intervalTimer); intervalTimer = null; }
+    if (!isConfigSyncEnabled() || cfg.autoMode !== 'min') { return; }
+    var ms = Math.max(1, Number(cfg.autoMin) || 5) * 60000;
+    intervalTimer = setInterval(function () {
+      if (typeof document !== 'undefined' && document.hidden) { return; }
+      maybeAuto();
+    }, ms);
+    if (intervalTimer && typeof intervalTimer.unref === 'function') {
+      intervalTimer.unref();
+    }
+  }
+
+  if (typeof document !== 'undefined' && document.addEventListener) {
+    document.addEventListener('visibilitychange', function () {
+      if (document.hidden) { flushPending(true); }
+    });
+  }
+  if (typeof window !== 'undefined' && window.addEventListener) {
+    window.addEventListener('pagehide', function () { flushPending(true); });
+    window.addEventListener('online', function () {
+      if (run.dirty) { flushPending(false); }
+      else { maybeAuto(); }
+    });
+  }
+  syncInterval();
 
   /** 历史版本（回滚用） */
   function listHistory(limit) {
@@ -674,10 +849,16 @@
     });
   }
 
-  /** 读命名空间密文：{ rev, data } / null（云端还没有） */
-  function blobPull(ns) {
+  /** 读命名空间密文：{ rev, data } / null（云端还没有） / { unchanged:true, rev }（304） */
+  function blobPull(ns, opts) {
     if (!cfg.baseUrl || !cfg.token) { return Promise.reject(new Error('还没配置同步')); }
-    return apiCall('GET', '/blob/' + encodeURIComponent(ns)).then(function (res) {
+    var reqOpts = (opts && opts.ifNoneMatch !== undefined && opts.ifNoneMatch !== null)
+      ? { ifNoneMatch: opts.ifNoneMatch }
+      : undefined;
+    return apiCall('GET', '/blob/' + encodeURIComponent(ns), undefined, undefined, reqOpts).then(function (res) {
+      if (res.status === 304) {
+        return { unchanged: true, rev: Number(opts && opts.ifNoneMatch) || 0, data: null };
+      }
       if (res.status === 404) { return null; }
       if (res.status !== 200) { throw classify(res); }
       var env = res.json && res.json.envelope;
@@ -685,6 +866,27 @@
       var parsed = parseEnv(env);
       return blobDecrypt(ns, parsed).then(function (data) {
         return { rev: Number(parsed.rev) || 0, data: data };
+      });
+    });
+  }
+
+  function blobHistory(ns, limit) {
+    if (!cfg.baseUrl || !cfg.token) { return Promise.reject(new Error('还没配置同步')); }
+    return apiCall('GET', '/blob/' + encodeURIComponent(ns) + '/history?limit=' + (limit || 5)).then(function (res) {
+      if (res.status !== 200) { throw classify(res); }
+      return (res.json && res.json.items) || [];
+    });
+  }
+
+  function blobPullRev(ns, rev) {
+    if (!cfg.baseUrl || !cfg.token) { return Promise.reject(new Error('还没配置同步')); }
+    return apiCall('GET', '/blob/' + encodeURIComponent(ns) + '/rev/' + encodeURIComponent(rev)).then(function (res) {
+      if (res.status !== 200) { throw classify(res); }
+      var env = res.json && res.json.envelope;
+      if (!env) { throw new Error('这个版本没有内容'); }
+      var parsed = parseEnv(env);
+      return blobDecrypt(ns, parsed).then(function (data) {
+        return { rev: Number(res.json && res.json.rev) || Number(rev), data: data };
       });
     });
   }
@@ -801,7 +1003,8 @@
   }
 
   AR.Sync = {
-    blobPull: blobPull, blobPush: blobPush,
+    blobPull: blobPull, blobPush: blobPush, blobDecrypt: blobDecrypt,
+    blobHistory: blobHistory, blobPullRev: blobPullRev,
     blobMediaList: blobMediaList, blobMediaPull: blobMediaPull, blobMediaPush: blobMediaPush, blobMediaDelete: blobMediaDelete,
     /* 配置 */
     config: config, setConfig: setConfig, clearConfig: clearConfig, isConfigured: isConfigured,
@@ -810,7 +1013,7 @@
     syncNow: syncNow, pullOnly: pullOnly, overwriteCloud: overwriteCloud,
     listHistory: listHistory, restoreRev: restoreRev, ping: ping,
     /* 自动 */
-    maybeAuto: maybeAuto, onLocalSave: onLocalSave,
+    maybeAuto: maybeAuto, onLocalSave: onLocalSave, flushPending: flushPending,
     /* 状态/订阅 */
     status: status, onChange: onChange,
     /* 测试用 */
@@ -818,6 +1021,7 @@
       deriveKey: deriveKey, decryptEnvelope: decryptEnvelope, encryptState: encryptState,
       b64ToBytes: b64ToBytes, bytesToB64: bytesToB64, AAD_PREFIX: AAD_PREFIX, ITER: ITER,
       localDataSig: localDataSig, dataChangedSinceLastSync: dataChangedSinceLastSync,
+      localContentSig: localContentSig, hasLocalChange: hasLocalChange,
       setDebounce: function (ms) { debounceOverride = Math.max(0, Number(ms) || 0); }
     }
   };

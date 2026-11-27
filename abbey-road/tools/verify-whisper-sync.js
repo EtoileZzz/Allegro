@@ -18,6 +18,7 @@ const SCHEMA = fs.readFileSync(path.join(ROOT, 'tools', 'cloudflare', 'schema.sq
 const SYNC_SRC = fs.readFileSync(path.join(ROOT, 'app', 'js', 'sync.js'), 'utf8');
 const WHISPER_SRC = fs.readFileSync(path.join(ROOT, 'app', 'js', 'whisper.js'), 'utf8');
 const { splitSqlStatements } = require('./cloudflare/update-worker.js');
+const { splitSqlStatements: splitSqlDeploy } = require('./cloudflare/deploy-cloudsync.js');
 const TOKEN = 'test-token';
 const NS = 'whisper';
 
@@ -1156,6 +1157,95 @@ function payload(books, entries, at) { return { books: books, entries: entries, 
     ok('W16 未设 PIN 时解锁私密模式强制要求设置 6 位 PIN（不可仅靠生物识别绕过），自定义书脊色完整同步',
       lockTitle.indexOf('设置 6 位 PIN') >= 0 && bioHidden && syncedBook && syncedBook.spine === '#7d6fb3',
       JSON.stringify({ lockTitle, bioHidden, syncedSpine: syncedBook && syncedBook.spine }));
+  }
+
+  /* ── W17–W20：Worker 304 / Whisper 1-RTT 乐观直推 / 媒体指纹跳过 / 日记历史回滚 ── */
+  {
+    const cloud = await makeCloud();
+    const a = makeDevice(cloud, 'OPTW1', true);
+    const b = makeDevice(cloud, 'OPTW2', true);
+    a.setup(); b.setup();
+    await a.openAndSkip();
+    await b.openAndSkip();
+
+    // deploy-cloudsync.js SQL 切分器同样能完整建表
+    const rawDbDeploy = new sqlite.DatabaseSync(':memory:');
+    for (const st of splitSqlDeploy(SCHEMA)) { rawDbDeploy.exec(st); }
+    const deployTbls = rawDbDeploy.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map((x) => x.name);
+
+    // W17: Worker OPTIONS 头放行 If-None-Match，且 /state 与 /blob/whisper 均支持 304
+    const optRes = await cloud.call('OPTIONS', '/health', { Authorization: 'Bearer ' + TOKEN });
+    const allowHdrs = String(optRes.headers.get('Access-Control-Allow-Headers') || '');
+    const st304 = await cloud.call('GET', '/state', { Authorization: 'Bearer ' + TOKEN, 'If-None-Match': '0' });
+    const bl304 = await cloud.call('GET', '/blob/whisper', { Authorization: 'Bearer ' + TOKEN, 'If-None-Match': '0' });
+    ok('W17 Worker CORS 放行 If-None-Match，且 /state 与 /blob/whisper 返回 304（deploy-cloudsync SQL 切分一致）',
+      /If-None-Match/i.test(allowHdrs) && st304.status === 304 && bl304.status === 304
+      && REQUIRED_TABLES_CHECK(deployTbls),
+      JSON.stringify({ allowHdrs, st304: st304.status, bl304: bl304.status, deployTbls }));
+    function REQUIRED_TABLES_CHECK(t) {
+      return ['state', 'history', 'blob_state', 'blob_history', 'whisper_media'].every((x) => t.indexOf(x) >= 0);
+    }
+
+    // 初始化同步（B skip 后可能留有设置脏位并推到 rev 2，A 再同步一次使三方 rev 对齐）
+    a.$('shNew').click();
+    a.$('nbName').value = '优化日记本';
+    a.$('nbOk').click();
+    await a.Whisper.syncNow();
+    await b.Whisper.syncNow();
+    await a.Whisper.syncNow();
+
+    // W18: Whisper 乐观直推（1 RTT，零前置 GET）与 409 直接复用响应密文
+    const stA = a.Whisper.state();
+    stA.entries.push({ id: 'ew_opt1', bid: stA.books[0].id, at: '2026-11-27 10:00:00', x: '第一条乐观直推', updatedMs: Date.now() });
+    a.__whisper.persist();
+    const logLenDirect = cloud.log.length;
+    await a.Whisper.syncNow();
+    const directReqs = cloud.log.slice(logLenDirect).filter((l) => l.path === '/blob/whisper');
+
+    // 触发 409 冲突并验证不额外发 GET /blob/whisper
+    const stA2 = a.Whisper.state();
+    const stB2 = b.Whisper.state();
+    stA2.entries.push({ id: 'ew_c1', bid: stA2.books[0].id, at: '2026-11-27 10:05:00', x: 'A冲突直推', updatedMs: Date.now() + 10 });
+    a.__whisper.persist();
+    stB2.entries.push({ id: 'ew_c2', bid: stA2.books[0].id, at: '2026-11-27 10:06:00', x: 'B冲突直推', updatedMs: Date.now() + 20 });
+    b.__whisper.persist();
+    cloud.beforePut = async function () { await a.Whisper.syncNow(); };
+    const logLen409 = cloud.log.length;
+    await b.Whisper.syncNow();
+    const conflictGets = cloud.log.slice(logLen409).filter((l) => l.path === '/blob/whisper' && l.method === 'GET').length;
+    ok('W18 Whisper 乐观直推零前置 GET（1 RTT）且撞 409 直接复用响应密文合并（0 额外 GET）',
+      directReqs.length === 1 && directReqs[0].method === 'PUT' && conflictGets === 0
+      && b.Whisper.state().entries.some((e) => e.x === 'A冲突直推')
+      && b.Whisper.state().entries.some((e) => e.x === 'B冲突直推'),
+      JSON.stringify({ directReqs, conflictGets }));
+
+    // W19: 配图指纹未变时，自动触发 syncBlob(false) 跳过 /blob/whisper/media GET 扫描
+    const mid = 'm_sig_skip_01';
+    const fakeUrl = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+    await a.Sync.blobMediaPush(mid, { id: mid, dataUrl: fakeUrl, w: 2, h: 2, mime: 'image/png', compressed: true });
+    a.Whisper.state().entries.push({ id: 'ew_pic', bid: stA.books[0].id, at: '2026-11-27 10:10:00', x: '带图', media: [{ id: mid, w: 2, h: 2 }], updatedMs: Date.now() + 30 });
+    a.__whisper.persist();
+    await a.Whisper.syncNow(); // 建立 syncMediaSig
+    // 通过再次打开 Whisper（触发非 explicit syncBlob(false)）验证 304 + 零 /blob/whisper/media 请求
+    const logLenMedia = cloud.log.length;
+    a.Whisper.open();
+    await sleep(40);
+    const mediaListCalls = cloud.log.slice(logLenMedia).filter((l) => l.path.indexOf('/blob/whisper/media') === 0).length;
+    const blobGetCalls = cloud.log.slice(logLenMedia).filter((l) => l.path === '/blob/whisper' && l.method === 'GET');
+    ok('W19 配图指纹未变且无新增改动时，自动检查命中 304 并跳过 /blob/whisper/media 扫描',
+      mediaListCalls === 0 && blobGetCalls.length === 1 && blobGetCalls[0].status === 304,
+      JSON.stringify({ mediaListCalls, blobGetCalls }));
+
+    // W20: Whisper 历史版本列表 + 回滚恢复早先快照
+    const hist = await a.Whisper.listHistory(10);
+    const earlyRev = hist[hist.length - 1] && hist[hist.length - 1].rev;
+    const beforeRollbackCount = a.Whisper.state().entries.length;
+    const restored = await a.Whisper.restoreRev(earlyRev);
+    const hasBackup = Object.keys(a.ls).some((k) => k.indexOf('allegro.whisper.backup.') === 0);
+    ok('W20 能拉取 /blob/whisper/history 并通过 restoreRev 回滚至早期快照（自动保留本机备份）',
+      Array.isArray(hist) && hist.length >= 2 && restored && restored.rev === earlyRev
+      && restored.entries < beforeRollbackCount && hasBackup,
+      JSON.stringify({ histLen: hist && hist.length, earlyRev, beforeRollbackCount, restored, hasBackup }));
   }
 
   /* ── 汇总 ── */

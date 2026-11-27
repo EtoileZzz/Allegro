@@ -23,7 +23,14 @@ const skipFileNames = new Set(['build.local.ps1', '.DS_Store']);
 const skipFileExt = new Set(['.keystore', '.jks', '.idsig', '.log']);
 
 /** 会泄露本机信息的字符串（打包前必须为 0） */
-const privatePatterns = [/abbeyroad123/, /C:\\Users\\Etoile/];
+const privatePatterns = [
+  /abbeyroad123/,
+  /C:\\Users\\Etoile/,
+  /abbeyroad-sync\.pages\.dev/i,
+  /cfat_[A-Za-z0-9_-]{10,}/,
+  /CF_ACCOUNT\s*\|\|\s*['"][0-9a-f]{32}['"]/i,
+  /CF_DB\s*\|\|\s*['"][0-9a-f-]{32,}['"]/i
+];
 
 /** 自身带这些模式串，扫描时跳过自己 */
 const selfFile = 'tools/make-src-zip.js';
