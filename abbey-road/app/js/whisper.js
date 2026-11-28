@@ -3286,7 +3286,7 @@
       Array.prototype.forEach.call(sheet.querySelectorAll('[data-ca]'), function (b) {
         b.onclick = function () {
           var act = b.getAttribute('data-ca');
-          if (act === 'edit') { closeSheet(); openCommentSheet(e, c); }
+          if (act === 'edit') { openCommentSheet(e, c); }
           else if (act === 'del') {
             var cmEid = e.id, cmCid = c.id;
             c.deletedAt = new Date().toISOString(); stampNow(c); addTombstone('comments', c.id);
@@ -3903,13 +3903,12 @@
       Array.prototype.forEach.call(sheet.querySelectorAll('[data-ea]'), function (b) {
         b.onclick = function () {
           var k = b.getAttribute('data-ea');
-          if (k === 'edit') { closeSheet(); editEntry(e); }
-          else if (k === 'comment') { closeSheet(); openCommentSheet(e); }
-          else if (k === 'image') { closeSheet(); openEntryImageSheet(e); }
+          if (k === 'edit') { editEntry(e); }
+          else if (k === 'comment') { openCommentSheet(e); }
+          else if (k === 'image') { openEntryImageSheet(e); }
           else if (k === 'multiImg') { closeSheet(); enterMultiSelect(e.id); }
-          else if (k === 'persona') { closeSheet(); personaForEntry(e); }
+          else if (k === 'persona') { personaForEntry(e); }
           else if (k === 'move') {
-            closeSheet();
             var mh = '<h3>移到日记本</h3>';
             visibleBooks().forEach(function (ob) {
               mh += '<button class="row" data-mv="' + ob.id + '">' + esc(ob.name) + '<span class="r">' + (ob.id === e.bid ? '当前' : '›') + '</span></button>';
@@ -3922,7 +3921,6 @@
               });
             });
           } else if (k === 'retime') {
-            closeSheet();
             var dVal = String(e.at || dkey(0)).slice(0, 10);
             var tVal = String(e.at || '12:00').slice(11, 16) || '12:00';
             openSheet('<h3>修改时间</h3><input class="inp" type="date" id="rtDate" value="' + esc(dVal) + '"><input class="inp" type="time" id="rtTime" style="margin-top:8px" value="' + esc(tVal) + '"><div class="btns"><button id="rtC">取消</button><button class="primary" id="rtO">保存</button></div>', function () {
@@ -4327,7 +4325,7 @@
           return;
         }
         var ent = S.entries.filter(function (x) { return x.id === lp; })[0];
-        if (ent) { entryActionSheet(ent); }
+        if (ent) { lastLongPressMenuAt = Date.now(); entryActionSheet(ent); }
       }, 520);
     });
     body.addEventListener('pointermove', function (e) {
@@ -5085,6 +5083,7 @@
     shelfHold.t = setTimeout(function () {
       var bid = shelfHold.bid;
       clearShelfHold();
+      lastLongPressMenuAt = Date.now();
       bookActionSheet(bookById(bid));
     }, 520);
   });
@@ -5096,6 +5095,7 @@
     var b = e.target.closest('.book'); if (!b) { return; }
     e.preventDefault();
     clearShelfHold();
+    if (sheet.classList.contains('on') && (Date.now() - lastLongPressMenuAt) < 650) { return; }
     bookActionSheet(bookById(b.getAttribute('data-bid')));
   });
   $('wBody').addEventListener('contextmenu', function (e) {
@@ -5103,6 +5103,7 @@
     var cmt = e.target.closest('.cmt-item[data-cid]');
     if (cmt) {
       e.preventDefault();
+      if (sheet.classList.contains('on') && (Date.now() - lastLongPressMenuAt) < 650) { return; }
       var entC = S.entries.filter(function (x) { return x.id === cmt.getAttribute('data-eid'); })[0];
       var cObj = entC && Array.isArray(entC.comments) ? entC.comments.filter(function (x) { return x.id === cmt.getAttribute('data-cid'); })[0] : null;
       if (entC && cObj) { commentActionSheet(entC, cObj); }
@@ -5111,6 +5112,7 @@
     var row = e.target.closest('.entry[data-eid]');
     if (row) {
       e.preventDefault();
+      if (sheet.classList.contains('on') && (Date.now() - lastLongPressMenuAt) < 650) { return; }
       var ent = S.entries.filter(function (x) { return x.id === row.getAttribute('data-eid'); })[0];
       if (ent) { entryActionSheet(ent); }
     }
@@ -5191,7 +5193,7 @@
               });
             });
           } else if (k === 'export') {
-            S.last.bid = b.id; closeSheet(); sheetExport();
+            S.last.bid = b.id; sheetExport();
           } else if (k === 'archive') { b.archived = !b.archived; stampNow(b); save(); closeSheet(); renderShelf(); toast(b.archived ? '已归档' : '已取消归档'); }
           else if (k === 'delete') {
             openSheet('<h3>删除「' + esc(b.name) + '」？</h3><p style="font-size:11.5px;color:var(--w-mid);line-height:1.7">里面的 ' + entriesOf(b.id).length + ' 条日记会一起删掉。</p><div class="btns"><button id="dc">取消</button><button class="primary" id="do" style="background:var(--w-danger)">删除</button></div>', function () {
@@ -5219,6 +5221,22 @@
   var mask = $('mask'), sheet = $('sheet'), sheetExitT = null, sheetOpenedAt = 0;
   var sheetKbTimer = null, sheetFlipRaf = 0, sheetClosing = false, sheetCloseTimer = null;
   var sheetLastRtH = 0, sheetLastTop = null, sheetBeforeClose = null;
+  var sheetSwapAnim = null, sheetChildAnims = [], lastLongPressMenuAt = 0;
+  function cancelSheetSwap() {
+    if (sheetSwapAnim) {
+      try { sheetSwapAnim.cancel(); } catch (e0) { }
+      sheetSwapAnim = null;
+    }
+    if (sheetChildAnims && sheetChildAnims.length) {
+      for (var ci = 0; ci < sheetChildAnims.length; ci++) {
+        try { sheetChildAnims[ci].cancel(); } catch (e1) { }
+      }
+      sheetChildAnims = [];
+    }
+    sheet.style.height = '';
+    sheet.style.overflowY = '';
+    sheet.classList.remove('wh-sheet-swap');
+  }
   function whRtHeight() {
     var rt = $('whRoot');
     if (rt && rt.clientHeight) { return rt.clientHeight; }
@@ -5279,6 +5297,8 @@
     sheet.style.transform = '';
     sheetOpenedAt = Date.now();
     var wasOn = sheet.classList.contains('on');
+    var prevH = wasOn ? sheet.getBoundingClientRect().height : 0;
+    cancelSheetSwap();
     var rt = $('whRoot');
     if (rt && rt.hasAttribute('hidden')) {
       rt.removeAttribute('hidden');
@@ -5302,11 +5322,6 @@
       sheetKbTimer = setTimeout(revealSheetFromKbWait, 150);
     } else {
       sheet.classList.remove('sheet-kb-wait');
-      if (wasOn && !lbReducedMotion()) {
-        sheet.classList.remove('wh-sheet-swap'); void sheet.offsetWidth; sheet.classList.add('wh-sheet-swap');
-      } else {
-        sheet.classList.remove('wh-sheet-swap');
-      }
       if (!wasOn) { void sheet.offsetHeight; }
       sheet.classList.add('on');
       mask.classList.add('on');
@@ -5317,10 +5332,50 @@
           try { fe2.focus({ preventScroll: true }); } catch (e2) { try { fe2.focus(); } catch (e3) { } }
         }
       }
+      if (wasOn && prevH > 0 && !lbReducedMotion() && sheet.animate) {
+        var nextH = sheet.getBoundingClientRect().height;
+        if (Math.abs(nextH - prevH) > 1) {
+          sheet.style.overflowY = 'hidden';
+          var sAnim = sheet.animate(
+            [{ height: prevH + 'px' }, { height: nextH + 'px' }],
+            { duration: 240, easing: 'cubic-bezier(.22,1,.36,1)', fill: 'none' }
+          );
+          sheetSwapAnim = sAnim;
+          var finishSwap = function () {
+            if (sheetSwapAnim !== sAnim) { return; }
+            sheetSwapAnim = null;
+            sheet.style.height = '';
+            sheet.style.overflowY = '';
+            snapshotSheetGeom();
+          };
+          sAnim.onfinish = finishSwap;
+          sAnim.oncancel = finishSwap;
+        }
+        var kids = sheet.children;
+        for (var ki = 0; ki < kids.length; ki++) {
+          var kn = kids[ki];
+          if (!kn || !kn.animate) { continue; }
+          var cAnim = kn.animate(
+            [
+              { opacity: 0, transform: 'translate3d(0,6px,0)' },
+              { opacity: 1, transform: 'translate3d(0,0,0)' }
+            ],
+            { duration: 200, easing: 'cubic-bezier(.22,1,.36,1)', fill: 'backwards' }
+          );
+          sheetChildAnims.push(cAnim);
+          cAnim.onfinish = (function (aRef) {
+            return function () {
+              var idx = sheetChildAnims.indexOf(aRef);
+              if (idx >= 0) { sheetChildAnims.splice(idx, 1); }
+            };
+          })(cAnim);
+        }
+      }
       snapshotSheetGeom();
     }
   }
   function closeSheet() {
+    cancelSheetSwap();
     sheetClosing = true;
     sheetBeforeClose = null;
     if (sheetKbTimer) { clearTimeout(sheetKbTimer); sheetKbTimer = null; }
@@ -5421,20 +5476,13 @@
     });
   }
   function menuAct(k) {
+    if (k === 'switch') { sheetBooks(); return; }
+    if (k === 'filter') { sheetFilter(); return; }
+    if (k === 'import') { openImportSheet(); return; }
+    if (k === 'export') { sheetExport(); return; }
     closeSheet();
     if (k === 'toc') { openToc('right'); return; }
     if (k === 'settings') { openAppSettings(); return; }
-    if (k === 'switch') { sheetBooks(); return; }
-    if (k === 'filter') { sheetFilter(); return; }
-    if (k === 'layout') { S.opts.layout = S.opts.layout === 'A' ? 'C' : 'A'; save(); renderWhisper(); return; }
-    if (k === 'grouped') { S.opts.grouped = !S.opts.grouped; save(); renderWhisper(); return; }
-    if (k === 'sortDir') {
-      var cb = bookById(S.last.bid) || visibleBooks()[0];
-      if (cb) { cb.sortDir = cb.sortDir === 'asc' ? 'desc' : 'asc'; stampNow(cb); save(); renderWhisper(); toast('阅读顺序：' + (cb.sortDir === 'asc' ? '正序（旧→新）' : '倒序（新→旧）')); }
-      return;
-    }
-    if (k === 'import') { openImportSheet(); return; }
-    if (k === 'export') { sheetExport(); return; }
     if (k === 'shelf') { S.last.view = 'shelf'; save(); renderShelf(); show('shelf'); return; }
     if (k === 'search') {
       var scCur = bookById(S.last.bid);
@@ -5951,7 +5999,6 @@
         b.onclick = function () {
           var k = b.getAttribute('data-pa');
           if (k === 'rename') {
-            closeSheet();
             openSheet('<h3>改名</h3><input class="inp" id="pnName" value="' + esc(pp.n) + '"><div class="btns"><button id="pnC">取消</button><button class="primary" id="pnO">保存</button></div>', function () {
               $('pnName').focus();
               $('pnC').onclick = closeSheet;

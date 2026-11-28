@@ -320,17 +320,9 @@ var AR = window.AR || (window.AR = {});
     var from = animate ? (opts.from || currentRects()) : Layout.rects;
     Layout.rects = target;
     if (animate && from && from.week && target.week && from.next && target.next) {
-      return morphRects(from, target, {
-        collapse: !ex,
-        expandKey: ex,
-        prevEx: opts.prevEx,
-        prevPreset: opts.prevPreset,
-        snapshots: opts.snapshots,
-        oldHtmls: opts.oldHtmls
-      });
+      morphRects(from, target, { collapse: !ex, expandKey: ex });
     } else {
       setRects(target);
-      return null;
     }
   }
 
@@ -681,180 +673,17 @@ var AR = window.AR || (window.AR = {});
   }
 
   var ZONE_IDS = { week: 'zoneWeek', today: 'zoneToday', next: 'zoneNext' };
-  var SPECIAL_ZONE_STYLES = {
-    tileFlip: 1, tileMosaic: 1, origami: 1, depth: 1,
-    spotlight: 1, cascade: 1, sharedAxis: 1
-  };
-
-  function zoneBodyMode(k, ex, preset) {
-    if (!ex) { return 'normal'; }
-    if (ex === k) { return 'expanded'; }
-    var cm = compactZones(ex, preset);
-    return cm[k] ? 'compact' : 'normal';
-  }
-
-  function snapshotZoneKeys(zoneEl) {
-    var inner = zoneEl ? zoneEl.querySelector('.zone-inner') : null;
-    var body = zoneEl ? zoneEl.querySelector('.zone-body') : null;
-    if (!inner || !body) { return {}; }
-    var ir = inner.getBoundingClientRect();
-    var els = body.querySelectorAll('[data-fk]');
-    var map = {};
-    for (var i = 0; i < els.length; i++) {
-      var r = els[i].getBoundingClientRect();
-      if (r.width > 0 && r.height > 0) {
-        map[els[i].getAttribute('data-fk')] = {
-          x: r.left - ir.left,
-          y: r.top - ir.top,
-          w: r.width,
-          h: r.height
-        };
-      }
-    }
-    return map;
-  }
-
-  function clearZoneGhosts(root) {
-    var scope = root || Layout.el || document;
-    if (!scope || !scope.querySelectorAll) { return; }
-    var gs = scope.querySelectorAll('.zone-body-ghost');
-    for (var i = 0; i < gs.length; i++) {
-      if (gs[i].__gAnim) { try { gs[i].__gAnim.cancel(); } catch (e) { } }
-      if (gs[i].parentNode) { gs[i].parentNode.removeChild(gs[i]); }
-    }
-  }
-
-  function appendBodyGhost(node, oldHtml, newMode, speed) {
-    if (!oldHtml || !node) { return; }
-    var inner = node.querySelector('.zone-inner');
-    var body = node.querySelector('.zone-body');
-    if (!inner || !body || !body.animate) { return; }
-    var ghost = document.createElement('div');
-    ghost.className = 'zone-body-ghost';
-    ghost.setAttribute('aria-hidden', 'true');
-    ghost.style.left = body.offsetLeft + 'px';
-    ghost.style.top = body.offsetTop + 'px';
-    ghost.style.width = body.offsetWidth + 'px';
-    ghost.style.height = body.offsetHeight + 'px';
-    ghost.innerHTML = oldHtml;
-    inner.appendChild(ghost);
-    if (ghost.animate) {
-      var sc = (newMode === 'expanded') ? 1.02 : 0.97;
-      var anim = ghost.animate(
-        [{ opacity: 1, transform: 'scale(1)' }, { opacity: 0, transform: 'scale(' + sc + ')' }],
-        { duration: Math.max(80, Math.round(135 / (speed || 1))), easing: 'cubic-bezier(.4,0,1,1)', fill: 'forwards' }
-      );
-      ghost.__gAnim = anim;
-      anim.onfinish = function () {
-        ghost.__gAnim = null;
-        if (ghost.parentNode) { ghost.parentNode.removeChild(ghost); }
-      };
-    }
-  }
-
-  function playZoneContentTransition(next, prevEx, prevPreset, oldHtmls, oldSnapshots, dur, ease, speed) {
-    var rm = !!(AR.Motion && AR.Motion.reduceMotion && AR.Motion.reduceMotion());
-    if (rm || !(dur > 0)) { return; }
-    var ap = (S && S.settings && S.settings.appearance) || {};
-    var modeCfg = ap.zoneContentMode === 'flip' ? 'flip' : 'crossfade';
-    var nextPreset = Layout.preset;
-
-    for (var k in ZONE_IDS) {
-      if (!Object.prototype.hasOwnProperty.call(ZONE_IDS, k)) { continue; }
-      var node = $(ZONE_IDS[k]);
-      var body = node ? node.querySelector('.zone-body') : null;
-      var inner = node ? node.querySelector('.zone-inner') : null;
-      if (!node || !body || !inner) { continue; }
-      var oldMode = zoneBodyMode(k, prevEx, prevPreset);
-      var newMode = zoneBodyMode(k, next, nextPreset);
-      if (oldMode === newMode) { continue; }
-
-      if (body.__cAnim) { try { body.__cAnim.cancel(); } catch (e) { } body.__cAnim = null; }
-      var matchedCount = 0;
-
-      if (modeCfg === 'flip' && oldSnapshots && oldSnapshots[k]) {
-        var oldMap = oldSnapshots[k];
-        var ir = inner.getBoundingClientRect();
-        var newEls = body.querySelectorAll('[data-fk]');
-        for (var i = 0; i < newEls.length; i++) {
-          var elNode = newEls[i];
-          var fk = elNode.getAttribute('data-fk');
-          var prevR = oldMap[fk];
-          if (!prevR || !elNode.animate) { continue; }
-          matchedCount++;
-          var nextR = elNode.getBoundingClientRect();
-          if (!nextR.width || !nextR.height) { continue; }
-          var dx = prevR.x - (nextR.left - ir.left);
-          var dy = prevR.y - (nextR.top - ir.top);
-          var sx = prevR.w / nextR.width;
-          var sy = prevR.h / nextR.height;
-          if (Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5 && Math.abs(sx - 1) < 0.02 && Math.abs(sy - 1) < 0.02) { continue; }
-          if (elNode.__fAnim) { try { elNode.__fAnim.cancel(); } catch (e) { } }
-          elNode.style.transformOrigin = '0 0';
-          elNode.__fAnim = elNode.animate(
-            [
-              { transform: 'translate3d(' + dx.toFixed(2) + 'px,' + dy.toFixed(2) + 'px,0) scale(' + sx.toFixed(4) + ',' + sy.toFixed(4) + ')' },
-              { transform: 'none' }
-            ],
-            { duration: dur, easing: ease, fill: 'none' }
-          );
-          elNode.__fAnim.onfinish = (function (target) {
-            return function () { target.__fAnim = null; target.style.transformOrigin = ''; };
-          })(elNode);
-        }
-        if (matchedCount > 0) {
-          var extras = body.querySelectorAll('[data-zone-extra="1"]');
-          for (var j = 0; j < extras.length; j++) {
-            if (!extras[j].animate) { continue; }
-            extras[j].animate(
-              [{ opacity: 0, transform: 'translate3d(0,-6px,0) scale(0.97)' }, { opacity: 1, transform: 'none' }],
-              { duration: Math.round(240 / speed), delay: Math.round(60 / speed), easing: 'cubic-bezier(.18,1,.28,1)', fill: 'backwards' }
-            );
-          }
-          continue;
-        }
-      }
-
-      if (oldHtmls && oldHtmls[k]) {
-        appendBodyGhost(node, oldHtmls[k], newMode, speed);
-      }
-      if (body.animate) {
-        body.__cAnim = body.animate(
-          [
-            { opacity: 0, transform: newMode === 'expanded' ? 'translate3d(0,8px,0) scale(0.985)' : 'translate3d(0,4px,0) scale(0.99)' },
-            { opacity: 1, transform: 'none' }
-          ],
-          { duration: Math.round(250 / speed), delay: Math.round(40 / speed), easing: 'cubic-bezier(.18,1,.28,1)', fill: 'backwards' }
-        );
-        body.__cAnim.onfinish = (function (b) { return function () { b.__cAnim = null; }; })(body);
-      }
-    }
-  }
 
   /**
    * 展开/收起某一栏（'week' | 'today' | 'next' | null）。
    * 展开的栏会放大细化，另外两栏同时缩小简略。
    *
-   * 顺序很重要：在改动任何 DOM 前读旧矩形与旧内容快照 → 换内容 → 从旧矩形补间到新矩形（锁定内层最终尺寸）→ 播内容衔接。
-   * 避免强制同步回流并保证回弹结束 0px 落位。
+   * 顺序很重要：在改动任何 DOM 前读一次当前真实矩形 → 换内容 → 从旧矩形补间到新矩形 → 播内容淡入。
    */
   function setExpanded(zone) {
     if (Layout.expanded === zone) { zone = null; }   // 再点一次同一栏 = 收起
     var prevEx = Layout.expanded;
-    var prevPreset = resolvedPreset();
     var fromRects = currentRects();
-    var ap = (S && S.settings && S.settings.appearance) || {};
-    var isFlip = ap.zoneContentMode === 'flip';
-    var oldHtmls = {}, oldSnapshots = {};
-    for (var zk in ZONE_IDS) {
-      if (!Object.prototype.hasOwnProperty.call(ZONE_IDS, zk)) { continue; }
-      var zNode = $(ZONE_IDS[zk]);
-      var zBody = zNode ? zNode.querySelector('.zone-body') : null;
-      if (zBody) { oldHtmls[zk] = zBody.innerHTML; }
-      if (isFlip && zNode) { oldSnapshots[zk] = snapshotZoneKeys(zNode); }
-    }
-    clearZoneGhosts();
-
     Layout.expanded = zone;
     document.body.setAttribute('data-expand', zone || 'off');
     // 视觉脉冲（scale）会和几何补间抢同一个元素，导致头 140ms 动画被顶掉、随后突然跳一下。
@@ -862,20 +691,9 @@ var AR = window.AR || (window.AR = {});
     AR.Bridge.haptic(zone ? 'medium' : 'light', false);
     updateZoneClasses(zone, Layout.preset);
     renderToday({ fromExpand: true });               // 先把内容换成新状态
-    var timing = applyLayout(true, {
-      from: fromRects,
-      prevEx: prevEx,
-      prevPreset: prevPreset,
-      snapshots: oldSnapshots,
-      oldHtmls: oldHtmls
-    });
-    var zObj = (AR.Motion && AR.Motion.get) ? AR.Motion.get('zoneFocus') : null;
-    if (zObj && SPECIAL_ZONE_STYLES[zObj.k]) {
-      playZoneContent(zone, prevEx);
-    } else if (timing) {
-      playZoneContentTransition(zone, prevEx, prevPreset, oldHtmls, oldSnapshots, timing.dur, timing.ease, timing.speed);
-    }
-    syncDayPillSoon();                // 卡片尺寸变了，日期滑块要重新贴一次
+    applyLayout(true, { from: fromRects });          // 再从旧矩形补间到新矩形
+    playZoneContent(zone, prevEx);                   // 同时把内容轻轻淡入
+    syncDayPillSoon();                               // 卡片尺寸变了，日期滑块要重新贴一次
   }
 
   function sameRect(a, b) {
@@ -890,8 +708,6 @@ var AR = window.AR || (window.AR = {});
    */
   function clearMorph(node) {
     if (!node) { return; }
-    node.classList.remove('zone-morphing');
-    clearZoneGhosts(node);
     if (node.__morph) { try { node.__morph.cancel(); } catch (e) { } node.__morph = null; }
     if (node.__frozenInner) {
       var f = node.__frozenInner;
@@ -962,10 +778,11 @@ var AR = window.AR || (window.AR = {});
   }
 
   /**
-   * 毛玻璃层的"冻结"动画（GPU translate3d）。
+   * 毛玻璃层的"冻结"动画。
    *
-   * 关键点：让玻璃层的**尺寸在整个动画期间保持不变**，只用 GPU translate3d 反向偏移，
-   * 于是 backdrop-filter 只需要算一次模糊，后面每帧只是合成位移 + 父级裁剪，避免掉帧。
+   * 关键点：让玻璃层的**尺寸在整个动画期间保持不变**，只用与外框同线程的 left/top
+   * 反向偏移（不走独立合成线程的 translate3d），于是 backdrop-filter 只需要算一次模糊，
+   * 也不会与父级 .zone 的 left/top/width/height 补间产生 1~2 帧错拍闪烁。
    */
   function morphGlass(node, a, b, dur, ease, delay) {
     var gl = glassOf(node);
@@ -975,16 +792,14 @@ var AR = window.AR || (window.AR = {});
     var uy = Math.min(a.y, b.y) - pad;
     var uw = Math.max(a.x + a.w, b.x + b.w) + pad - ux;
     var uh = Math.max(a.y + a.h, b.y + b.h) + pad - uy;
-    gl.style.left = '0px';
-    gl.style.top = '0px';
     gl.style.width = uw + 'px';
     gl.style.height = uh + 'px';
     gl.style.transform = '';
     if (gl.__glassAnim) { try { gl.__glassAnim.cancel(); } catch (e) { } gl.__glassAnim = null; }
     gl.__glassAnim = gl.animate(
       [
-        { transform: 'translate3d(' + (ux - a.x) + 'px,' + (uy - a.y) + 'px,0)' },
-        { transform: 'translate3d(' + (ux - b.x) + 'px,' + (uy - b.y) + 'px,0)' }
+        { left: (ux - a.x) + 'px', top: (uy - a.y) + 'px' },
+        { left: (ux - b.x) + 'px', top: (uy - b.y) + 'px' }
       ],
       { duration: dur, delay: delay || 0, easing: ease, fill: 'both' }
     );
@@ -993,7 +808,7 @@ var AR = window.AR || (window.AR = {});
   /**
    * 聚焦放大 / 收起：三栏矩形一起补间，保留原有强调/强回弹曲线。
    * 只补间 left/top/width/height —— 不碰 transform，所以文字不会被拉伸；
-   * 玻璃层用 GPU translate3d 冻结，动画期临时挂 contain:strict 隔离重排。
+   * 玻璃层同步反向偏移，不挂 contain:strict 避免合成层重建卡顿。
    */
   function morphRects(from, to, opts) {
     var speed = Number((S.settings.appearance && S.settings.appearance.animationSpeed) || 1) || 1;
@@ -1003,7 +818,7 @@ var AR = window.AR || (window.AR = {});
     var ease = AR.Motion ? AR.Motion.ease(style && style.ease) : 'cubic-bezier(.18,1,.28,1)';
     if (!dur) {                       // 「无动画」样式：直接落位
       setRects(to);
-      return { dur: 0, ease: ease, speed: speed };
+      return;
     }
     var padMetrics = {};
     for (var rk in ZONE_IDS) {
@@ -1031,7 +846,6 @@ var AR = window.AR || (window.AR = {});
       if (sameRect(a, b)) { setRectsOne(node, b); continue; }
       clearMorph(node);
       if (!node.animate) { setRectsOne(node, b); continue; }
-      node.classList.add('zone-morphing');
       if (padMetrics[k]) { freezeInner(node, b, padMetrics[k]); }
       node.__morph = node.animate(
         [
@@ -1049,7 +863,6 @@ var AR = window.AR || (window.AR = {});
         };
       })(node, b);
     }
-    return { dur: dur, ease: ease, speed: speed };
   }
 
   /* ── 外壳：导航 / 视图切换 ───────────────────────────────── */
@@ -6228,12 +6041,84 @@ var AR = window.AR || (window.AR = {});
     return popTiming(kind).dur;
   }
 
+  function hasModalGlass(node) {
+    if (!node || !node.children) { return false; }
+    for (var i = 0; i < node.children.length; i++) {
+      var ch = node.children[i];
+      if (ch && ch.classList && ch.classList.contains('modal-glass')) { return true; }
+    }
+    return false;
+  }
+
+  function cancelModalChildFades(node) {
+    if (!node || !node.__popFades) { return; }
+    for (var i = 0; i < node.__popFades.length; i++) {
+      try { node.__popFades[i].cancel(); } catch (e) { }
+    }
+    node.__popFades = null;
+  }
+
+  /**
+   * 播放弹窗卡片本体动画：
+   *   · 带 .modal-glass 的弹窗在进场时，卡片容器只做 transform（绝不对容器做 opacity 或无意义的 filter:none），
+   *     避免动画期间卡片变成 Backdrop Root 导致 .modal-glass 在最后一帧骤变穿帮；
+   *   · 透明度淡入下放到卡片的直接子层（.modal-glass / .modal-head / .modal-scroll / .modal-actions 等）同步执行。
+   */
+  function animateModalCard(node, from, to, dur, ease, dir) {
+    cancelModalChildFades(node);
+    var decouple = (dir !== 'out') && hasModalGlass(node);
+    var hasFilter = (from.filter && from.filter !== 'none') || (to.filter && to.filter !== 'none');
+    var kfFrom, kfTo;
+    if (decouple) {
+      kfFrom = { transform: from.transform || 'none' };
+      kfTo = { transform: to.transform || 'none' };
+      if (hasFilter) {
+        kfFrom.filter = from.filter || 'none';
+        kfTo.filter = to.filter || 'none';
+      }
+      var opFrom = from.opacity == null ? 0 : from.opacity;
+      var opTo = to.opacity == null ? 1 : to.opacity;
+      var fades = [];
+      for (var i = 0; i < node.children.length; i++) {
+        var ch = node.children[i];
+        if (!ch || !ch.animate) { continue; }
+        try {
+          fades.push(ch.animate(
+            [{ opacity: opFrom }, { opacity: opTo }],
+            { duration: dur, easing: ease, fill: 'backwards' }
+          ));
+        } catch (e) { }
+      }
+      node.__popFades = fades;
+    } else {
+      kfFrom = { opacity: from.opacity == null ? (dir === 'out' ? 1 : 0) : from.opacity, transform: from.transform || 'none' };
+      kfTo = { opacity: to.opacity == null ? (dir === 'out' ? 0 : 1) : to.opacity, transform: to.transform || 'none' };
+      if (hasFilter) {
+        kfFrom.filter = from.filter || 'none';
+        kfTo.filter = to.filter || 'none';
+      }
+    }
+    node.__popAnim = node.animate([kfFrom, kfTo], {
+      duration: dur, easing: ease, fill: dir === 'out' ? 'forwards' : 'backwards'
+    });
+    if (dir !== 'out') {
+      node.__popAnim.onfinish = function () {
+        node.__popAnim = null;
+        node.__popFades = null;
+        node.style.transform = '';
+        node.style.filter = '';
+        node.style.transformOrigin = '';
+      };
+    }
+  }
+
   function stopModalAnim(node) {
     if (!node) { return; }
     if (node.__popAnim) {
       try { node.__popAnim.cancel(); } catch (e) { }
       node.__popAnim = null;
     }
+    cancelModalChildFades(node);
     node.style.opacity = '';
     node.style.transform = '';
   }
@@ -6249,6 +6134,7 @@ var AR = window.AR || (window.AR = {});
     var dur = t.dur;
     var ease = t.ease;
     try { if (node.__popAnim) { node.__popAnim.cancel(); } } catch (e) { }
+    cancelModalChildFades(node);
     node.style.transition = 'none';
     var from, to;
     if (AR.Motion) {
@@ -6263,17 +6149,7 @@ var AR = window.AR || (window.AR = {});
         ? { opacity: 0, transform: 'translate3d(0,6px,0) scale(.975)' }
         : { opacity: 1, transform: 'translate3d(0,0,0) scale(1)' };
     }
-    node.__popAnim = node.animate([from, to], {
-      duration: dur, easing: ease, fill: dir === 'out' ? 'forwards' : 'backwards'
-    });
-    if (dir !== 'out') {
-      node.__popAnim.onfinish = function () {
-        node.__popAnim = null;
-        node.style.transform = '';
-        node.style.filter = '';
-        node.style.transformOrigin = '';
-      };
-    }
+    animateModalCard(node, from, to, dur, ease, dir);
   }
 
   /**
@@ -6343,17 +6219,7 @@ var AR = window.AR || (window.AR = {});
           to = AR.Motion.pose(null);
         }
       }
-      card.__popAnim = card.animate([from, to], {
-        duration: dur, easing: ease, fill: dir === 'out' ? 'forwards' : 'backwards'
-      });
-      if (dir !== 'out') {
-        card.__popAnim.onfinish = function () {
-          card.__popAnim = null;
-          card.style.transform = '';
-          card.style.filter = '';
-          card.style.transformOrigin = '';
-        };
-      }
+      animateModalCard(card, from, to, dur, ease, dir);
       if (dir !== 'out' && m && m.childStagger) {
         playModalChildren(card, m, dur);
       }
@@ -6371,13 +6237,13 @@ var AR = window.AR || (window.AR = {});
 
   /**
    * 弹窗通用玻璃壳与上下栏滚动边界同步：
-   *   1) 底层插入独立 .modal-glass（卡片本身不挂 backdrop-filter，避免子层分段/毛玻璃穿帮）；
+   *   1) 底层插入独立 .modal-glass（卡片本身不挂 backdrop-filter，避免嵌套模糊导致内部元素穿帮）；
    *   2) 量出 .modal-head / .modal-actions 高度写入 --m-head-h / --m-acts-h / --m-pad-top / --m-pad-bottom；
    *   3) 监听滚动容器与尺寸变化，实时切换 is-scrolled-top / is-scrolled-bottom。
    */
   function setupModalChrome(card, head, bodyNode, actions) {
     if (!card || !bodyNode) { return function () { }; }
-    if (!card.querySelector('.modal-glass')) {
+    if (!hasModalGlass(card)) {
       card.insertBefore(el('<div class="modal-glass" aria-hidden="true"></div>'), card.firstChild);
     }
     var syncScroll = function () {
@@ -8750,98 +8616,140 @@ var AR = window.AR || (window.AR = {});
     return box;
   }
 
+  var _gridRowAnimOk = null;
+  function supportsGridRowTransition() {
+    if (_gridRowAnimOk !== null) { return _gridRowAnimOk; }
+    if (typeof CSS === 'undefined' || !CSS.supports || !CSS.supports('grid-template-rows', '0fr')) {
+      _gridRowAnimOk = false;
+      return false;
+    }
+    try {
+      var ua = (typeof navigator !== 'undefined' && navigator.userAgent) ? navigator.userAgent : '';
+      var m = ua.match(/Chrom(?:e|ium)\/(\d+)/);
+      if (m && Number(m[1]) < 107) { _gridRowAnimOk = false; return false; }
+    } catch (e) { }
+    _gridRowAnimOk = true;
+    return true;
+  }
+
   /** 将带 padding 的内层内容包成两层抽屉外框，避免动画期间高度/内边距跳变 */
   function wrapAccordion(inner, open) {
     var acc = document.createElement('div');
-    acc.className = 'ar-acc';
+    acc.className = 'ar-acc' + (open ? ' is-open' : '');
     acc.dataset.open = open ? '1' : '0';
     acc.hidden = !open;
-    if (inner) { acc.appendChild(inner); }
+    var wrap = document.createElement('div');
+    wrap.className = 'ar-acc-in';
+    if (inner) { wrap.appendChild(inner); }
+    acc.appendChild(wrap);
     return acc;
   }
 
   /**
-   * 统一两层顺滑抽屉（今日日程 · 作业 / 任务 / 速记 / 日程 / 聚焦共用）。
-   * 外层 `.ar-acc` 只动高度（无 padding/border），内层只做 1 层轻柔淡入，不叠加三重动画。
+   * 统一顺滑抽屉（今日日程 · 作业 / 任务 / 速记 / 日程 / 聚焦共用）。
+   * 优先走 CSS Grid `0fr ⇄ 1fr` + `flow-root`（零测量误差、连点自然反向、无二次滚屏跳动）；
+   * 旧内核自动回退到精准亚像素高度补间。
    */
   function animateAccordion(acc, open, opts) {
     if (!acc) { return; }
     var inner = acc.firstElementChild;
-    if (acc.__hAnim) { try { acc.__hAnim.cancel(); } catch (e) { } acc.__hAnim = null; }
-    if (inner && inner.__fadeAnim) { try { inner.__fadeAnim.cancel(); } catch (e) { } inner.__fadeAnim = null; }
-    if (acc.__foldTimer) { clearTimeout(acc.__foldTimer); acc.__foldTimer = 0; }
+    dropFoldAnim(acc);
     acc.dataset.open = open ? '1' : '0';
-    if (!acc.animate || !inner) { finishFold(acc); return; }
+    if (!inner) { finishFold(acc); return; }
     var rm = !!(AR.Motion && AR.Motion.reduceMotion && AR.Motion.reduceMotion());
     var perf = (AR.Motion && AR.Motion.perfLevel) ? AR.Motion.perfLevel() : 'full';
     var m = AR.Motion ? AR.Motion.get('contentIn') : null;
-    if (m && !m.dur && !rm) { finishFold(acc); return; }
+    if (m && !m.dur && !rm) {
+      acc.classList.remove('ar-acc-legacy');
+      acc.classList.toggle('is-open', !!open);
+      finishFold(acc);
+      return;
+    }
+    if (rm) {
+      acc.classList.remove('ar-acc-legacy');
+      acc.style.overflow = '';
+      acc.style.height = '';
+      acc.classList.toggle('is-open', !!open);
+      acc.hidden = !open;
+      if (open && inner.animate) {
+        inner.__fadeAnim = inner.animate(
+          [{ opacity: 0 }, { opacity: 1 }],
+          { duration: Math.min(110, Math.round(110 / motionSpeed())), easing: 'ease', fill: 'none' }
+        );
+      }
+      return;
+    }
+    if (supportsGridRowTransition()) {
+      acc.classList.remove('ar-acc-legacy');
+      acc.style.overflow = '';
+      acc.style.height = '';
+      if (open) {
+        if (acc.hidden) {
+          acc.classList.remove('is-open');
+          acc.hidden = false;
+          void acc.offsetHeight;
+        }
+        acc.classList.add('is-open');
+        return;
+      }
+      if (acc.hidden) {
+        acc.classList.remove('is-open');
+        return;
+      }
+      acc.classList.remove('is-open');
+      var hideIfClosed = function () {
+        if (acc.__foldTimer) { clearTimeout(acc.__foldTimer); acc.__foldTimer = 0; }
+        if (acc.__endFn && acc.removeEventListener) {
+          try { acc.removeEventListener('transitionend', acc.__endFn); } catch (e0) { }
+          acc.__endFn = null;
+        }
+        if (acc.dataset.open !== '1') { acc.hidden = true; }
+      };
+      acc.__endFn = function (ev) {
+        if (ev && (ev.target !== acc || ev.propertyName !== 'grid-template-rows')) { return; }
+        hideIfClosed();
+      };
+      if (acc.addEventListener) { acc.addEventListener('transitionend', acc.__endFn); }
+      acc.__foldTimer = setTimeout(hideIfClosed, Math.round((perf === 'min' ? 200 : 280) / motionSpeed()) + 80);
+      return;
+    }
+    acc.classList.add('ar-acc-legacy');
+    acc.classList.toggle('is-open', !!open);
+    if (!acc.animate) { finishFold(acc); return; }
     var spd = motionSpeed();
-    var dur = rm ? Math.min(120, Math.round(120 / spd)) : Math.max(140, Math.round(((m && m.dur) || 260) / spd));
-    if (!rm && perf === 'min') { dur = Math.min(dur, 200); }
-    var ease = rm ? 'cubic-bezier(.22,1,.36,1)' : (AR.Motion ? AR.Motion.ease(m && m.ease) : 'cubic-bezier(.16,1,.3,1)');
-    var fromH = acc.hidden ? 0 : Math.round(acc.getBoundingClientRect().height);
+    var dur = Math.max(140, Math.round(280 / spd));
+    if (perf === 'min') { dur = Math.min(dur, 200); }
+    var ease = 'cubic-bezier(.22,1,.36,1)';
+    var fromH = acc.hidden ? 0 : acc.getBoundingClientRect().height;
     var curOp = 1;
     try { curOp = parseFloat(getComputedStyle(inner).opacity); } catch (e) { curOp = 1; }
     if (!isFinite(curOp)) { curOp = 1; }
     acc.hidden = false;
     acc.style.overflow = 'hidden';
-    if (!rm) {
-      acc.style.height = fromH + 'px';
-      void acc.offsetHeight;
-    } else {
-      acc.style.height = '';
-    }
-    var toH = rm ? 0 : (open ? Math.round(inner.offsetHeight || acc.scrollHeight) : 0);
-    if (!rm) {
-      var anim = acc.animate(
-        [{ height: fromH + 'px' }, { height: toH + 'px' }],
-        { duration: dur, easing: ease, fill: 'forwards' }
+    acc.style.height = fromH + 'px';
+    void acc.offsetHeight;
+    var toH = open ? (inner.getBoundingClientRect().height || acc.scrollHeight) : 0;
+    var anim = acc.animate(
+      [{ height: fromH.toFixed(2) + 'px' }, { height: toH.toFixed(2) + 'px' }],
+      { duration: dur, easing: ease, fill: 'forwards' }
+    );
+    acc.__hAnim = anim;
+    if (inner.animate) {
+      inner.__fadeAnim = inner.animate(
+        open
+          ? [{ opacity: fromH === 0 ? 0 : curOp, transform: 'translate3d(0,-4px,0)' }, { opacity: 1, transform: 'translate3d(0,0,0)' }]
+          : [{ opacity: curOp, transform: 'translate3d(0,0,0)' }, { opacity: 0, transform: 'translate3d(0,-3px,0)' }],
+        { duration: dur, easing: ease, fill: open ? 'none' : 'forwards' }
       );
-      acc.__hAnim = anim;
-      if (inner.animate) {
-        if (open) {
-          inner.__fadeAnim = inner.animate(
-            [
-              { opacity: fromH === 0 ? 0 : curOp, transform: 'translate3d(0,-4px,0)' },
-              { opacity: 1, transform: 'translate3d(0,0,0)' }
-            ],
-            { duration: dur, easing: ease, fill: 'none' }
-          );
-        } else {
-          inner.__fadeAnim = inner.animate(
-            [
-              { opacity: curOp, transform: 'translate3d(0,0,0)' },
-              { opacity: 0, transform: 'translate3d(0,-3px,0)' }
-            ],
-            { duration: Math.max(90, Math.round(dur * 0.8)), easing: 'cubic-bezier(.22,1,.36,1)', fill: 'forwards' }
-          );
-        }
-      }
-      acc.__reveal = !!(opts && opts.reveal);
-      anim.onfinish = function () {
-        if (acc.__hAnim !== anim) { return; }
-        finishFold(acc);
-      };
-      acc.__foldTimer = setTimeout(function () {
-        acc.__foldTimer = 0;
-        if (acc.__hAnim === anim) { finishFold(acc); }
-      }, dur + 240);
-    } else {
-      // 减弱动态效果：无高度抽拉或位移，仅简洁切换并在打开时轻淡入 <=120ms
-      acc.style.overflow = '';
-      acc.style.height = '';
-      acc.hidden = !open;
-      if (open && inner.animate) {
-        inner.__fadeAnim = inner.animate(
-          [{ opacity: 0 }, { opacity: 1 }],
-          { duration: dur, easing: 'cubic-bezier(.22,1,.36,1)', fill: 'none' }
-        );
-      }
-      if (open && opts && opts.reveal) {
-        setTimeout(function () { revealInScroll(acc); }, 20);
-      }
     }
+    anim.onfinish = function () {
+      if (acc.__hAnim !== anim) { return; }
+      finishFold(acc);
+    };
+    acc.__foldTimer = setTimeout(function () {
+      acc.__foldTimer = 0;
+      if (acc.__hAnim === anim) { finishFold(acc); }
+    }, dur + 240);
   }
 
   /**
@@ -8849,14 +8757,14 @@ var AR = window.AR || (window.AR = {});
    */
   function toggleHwBox(box, open) {
     if (!box) { return; }
-    var target = (box.classList && box.classList.contains('ar-acc')) ? box : (box.parentElement && box.parentElement.classList && box.parentElement.classList.contains('ar-acc') ? box.parentElement : box);
-    if (target.classList && target.classList.contains('ar-acc')) {
-      animateAccordion(target, open, { reveal: true });
+    var target = (box.classList && box.classList.contains('ar-acc')) ? box : (box.closest ? box.closest('.ar-acc') : null);
+    if (target) {
+      animateAccordion(target, open);
       return;
     }
     var acc = wrapAccordion(box, !box.hidden);
-    if (box.parentNode) { box.parentNode.insertBefore(acc, box); acc.appendChild(box); box.hidden = false; }
-    animateAccordion(acc, open, { reveal: true });
+    if (box.parentNode) { box.parentNode.insertBefore(acc, box); acc.firstElementChild.appendChild(box); box.hidden = false; }
+    animateAccordion(acc, open);
   }
 
   /** 卸掉折叠动画：一定要 cancel —— 光清内联 height 是没用的，动画还在给高度供值 */
@@ -8864,6 +8772,11 @@ var AR = window.AR || (window.AR = {});
     var a = box && box.__hAnim;
     var inner = box && box.firstElementChild;
     var fa = inner && inner.__fadeAnim;
+    if (box && box.__foldTimer) { clearTimeout(box.__foldTimer); box.__foldTimer = 0; }
+    if (box && box.__endFn && box.removeEventListener) {
+      try { box.removeEventListener('transitionend', box.__endFn); } catch (e0) { }
+      box.__endFn = null;
+    }
     if (box) { box.__hAnim = null; }
     if (inner) { inner.__fadeAnim = null; }
     if (a && a.cancel) { try { a.cancel(); } catch (e) { /* 已经卸掉了 */ } }
@@ -8894,10 +8807,6 @@ var AR = window.AR || (window.AR = {});
     box.style.overflow = '';
     box.style.height = '';
     box.hidden = box.dataset.open !== '1';
-    if (box.dataset.open === '1' && box.__reveal) {
-      box.__reveal = false;
-      setTimeout(function () { revealInScroll(box); }, 30);
-    }
   }
 
   function hwVisibleInNext() {
@@ -11304,7 +11213,7 @@ var AR = window.AR || (window.AR = {});
 
   /**
    * v0.4.1c：弹窗玻璃的可调参数（长按底部「设置」→ 开发者模式 → 弹窗玻璃）。
-   * 默认：内容层 88% / 覆盖层 深色 48% 浅色 52% / 覆盖层模糊 18px。写在 body 行内变量上，CSS 直接吃。
+   * 默认：内容层 88% / 覆盖层 深色 34% 浅色 36% / 覆盖层模糊 14px。写在 body 行内变量上，CSS 直接吃。
    */
   function applyModalTuning() {
     if (typeof document === 'undefined' || !document.body) { return; }
@@ -11314,8 +11223,8 @@ var AR = window.AR || (window.AR = {});
     else { document.body.removeAttribute('data-modal-bar'); }
     var dark = effectiveDark();
     bs.setProperty('--modal-card-a', String(ap.modalCardA == null ? 0.88 : ap.modalCardA));
-    bs.setProperty('--modal-bar-a', String(ap.modalBarA == null ? (dark ? 0.48 : 0.52) : ap.modalBarA));
-    bs.setProperty('--modal-bar-blur', (ap.modalBarBlur == null ? 18 : Number(ap.modalBarBlur)) + 'px');
+    bs.setProperty('--modal-bar-a', String(ap.modalBarA == null ? (dark ? 0.34 : 0.36) : ap.modalBarA));
+    bs.setProperty('--modal-bar-blur', (ap.modalBarBlur == null ? 14 : Number(ap.modalBarBlur)) + 'px');
   }
 
   function applyTheme() {

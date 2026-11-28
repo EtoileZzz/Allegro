@@ -9,7 +9,7 @@ var AR = window.AR || (window.AR = {});
 (function () {
   'use strict';
 
-var APP_VERSION = '0.5.8';
+var APP_VERSION = '0.5.8a';
   var SCHEMA_VERSION = 1;
   var STORAGE_KEY = 'abbeyroad.state.v1';
   var LAYOUT_KEY = 'abbeyroad.layout.v1';
@@ -277,8 +277,6 @@ var APP_VERSION = '0.5.8';
         tabPillStyle: 'glass',
         /** 弹窗上下栏样式：frost 默认实时磨砂 / feather 边缘渐变羽化 */
         modalBarStyle: 'frost',
-        /** 今日页三模块内容切换过渡：crossfade 默认轻残影交叉淡化 / flip 同内容直连 FLIP */
-        zoneContentMode: 'crossfade',
         /**
          * 背景（v0.5.2）：
          *   blobs    = 柔光色块
@@ -2194,9 +2192,6 @@ function todoLongList() { return todoDailyList(); }
       }
       if (s.settings.appearance.modalBarStyle !== 'feather') {
         s.settings.appearance.modalBarStyle = 'frost';
-      }
-      if (s.settings.appearance.zoneContentMode !== 'flip') {
-        s.settings.appearance.zoneContentMode = 'crossfade';
       }
       if (!s.settings.appearance.modalTuningCustom
         && s.settings.appearance.modalBarA === 0.2

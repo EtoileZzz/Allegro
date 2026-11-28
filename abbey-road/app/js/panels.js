@@ -1418,23 +1418,10 @@ var AR = window.AR || (window.AR = {});
     if (subEl) { subEl.textContent = '设置 / ' + cat.label; }
   }
 
-  /** 首页 ⇄ 二级页：按进入(push)/返回(pop)方向播放推拉入场，减弱动态时仅淡入 */
-  function playSettingsEnter(dir) {
+  /** 首页 ⇄ 二级页：走统一的整块入场（viewIn / listIn），和切页同一套动画 */
+  function playSettingsEnter() {
     var grid = $('settingsGrid');
     if (!grid) { return; }
-    var rm = !!(AR.Motion && AR.Motion.reduceMotion && AR.Motion.reduceMotion());
-    if (!rm && grid.animate && (dir === 'push' || dir === 'pop')) {
-      var dx = dir === 'push' ? 18 : -16;
-      if (grid.__navAnim) { try { grid.__navAnim.cancel(); } catch (e) { } }
-      grid.__navAnim = grid.animate(
-        [
-          { opacity: 0.45, transform: 'translate3d(' + dx + 'px,0,0)' },
-          { opacity: 1, transform: 'translate3d(0,0,0)' }
-        ],
-        { duration: 220, easing: AR.Motion ? AR.Motion.ease('smooth') : 'cubic-bezier(.22,.61,.36,1)', fill: 'none' }
-      );
-      return;
-    }
     if (AR.UI.enterRise) { AR.UI.enterRise(grid); }
     else if (AR.UI.fadeInList) { AR.UI.fadeInList(grid, '.set-cat, .set-section'); }
   }
@@ -1466,7 +1453,7 @@ var AR = window.AR || (window.AR = {});
     renderSettings();
     var b = $('settingsBody');
     if (b) { b.scrollTop = 0; }
-    playSettingsEnter('push');
+    playSettingsEnter();
     if (key === 'whisper') { maybePromptWhisperUnlock(); }
   }
 
@@ -1480,7 +1467,7 @@ var AR = window.AR || (window.AR = {});
     renderSettings();
     var b = $('settingsBody');
     if (b) { b.scrollTop = 0; }
-    playSettingsEnter('pop');
+    playSettingsEnter();
   }
 
   /**
@@ -1494,7 +1481,7 @@ var AR = window.AR || (window.AR = {});
       renderSettings();
       var b = $('settingsBody');
       if (b) { b.scrollTop = 0; }
-      playSettingsEnter('pop');
+      playSettingsEnter();
       return true;
     }
     settingsGoHome();
@@ -2205,17 +2192,6 @@ var AR = window.AR || (window.AR = {});
       ap.glassLevel = v; AR.Store.save(true); AR.UI.applyGlass();
       AR.Bridge.haptic('medium', $('settingsGrid'));
     }));
-    box.appendChild(el('<div class="field-label" style="margin-top:14px">弹窗上下栏样式</div>'));
-    box.appendChild(segmented([
-      { label: '实时磨砂（默认）', value: 'frost' },
-      { label: '边缘羽化', value: 'feather' }
-    ], ap.modalBarStyle === 'feather' ? 'feather' : 'frost', function (v) {
-      ap.modalBarStyle = v;
-      AR.Store.save(true);
-      if (AR.UI.applyModalTuning) { AR.UI.applyModalTuning(); }
-      AR.Bridge.haptic('medium', $('settingsGrid'));
-      AR.UI.toast(v === 'feather' ? '弹窗上下栏：边缘羽化' : '弹窗上下栏：实时磨砂（默认）');
-    }));
     /**
      * 背景样式（v0.5.2）：色块 / 纯色 / 主题色渐变。
      * 色块 = 一直以来的柔光斑；另外两档会把色块藏掉，纯色最省，渐变给深色界面留点层次。
@@ -2393,8 +2369,19 @@ var AR = window.AR || (window.AR = {});
     var gs = S.settings.appearance;
     var isDarkNow = !!(document.body && document.body.getAttribute('data-theme') === 'dark');
     var curCardA = gs.modalCardA != null ? gs.modalCardA : 0.88;
-    var curBarA = gs.modalBarA != null ? gs.modalBarA : (isDarkNow ? 0.48 : 0.52);
-    var curBarBlur = gs.modalBarBlur != null ? Number(gs.modalBarBlur) : 18;
+    var curBarA = gs.modalBarA != null ? gs.modalBarA : (isDarkNow ? 0.34 : 0.36);
+    var curBarBlur = gs.modalBarBlur != null ? Number(gs.modalBarBlur) : 14;
+    box.appendChild(el('<div class="dev-sub" style="margin-top:6px">弹窗上下栏样式</div>'));
+    box.appendChild(segmented([
+      { label: '常驻磨砂（默认）', value: 'frost' },
+      { label: '边缘羽化', value: 'feather' }
+    ], gs.modalBarStyle === 'feather' ? 'feather' : 'frost', function (v) {
+      S.settings.appearance.modalBarStyle = v;
+      AR.Store.save(true);
+      if (AR.UI.applyModalTuning) { AR.UI.applyModalTuning(); }
+      AR.Bridge.haptic('medium', $('settingsGrid'));
+      AR.UI.toast(v === 'feather' ? '弹窗上下栏：边缘羽化' : '弹窗上下栏：常驻磨砂（默认）');
+    }));
     box.appendChild(el('<p class="muted" style="margin:0 0 6px;font-size:12px">'
       + '内容层 / 覆盖层不透明度与覆盖层高斯模糊，改完立刻生效；'
       + '流畅模式·标准 / 深度 下覆盖层自动改为不透明（不模糊）。</p>'));
@@ -2416,6 +2403,7 @@ var AR = window.AR || (window.AR = {});
     var modalResetRow = el('<div class="row gap" style="margin:4px 0 8px"></div>');
     var modalResetBtn = el('<button class="chip-btn" type="button">恢复默认</button>');
     modalResetBtn.addEventListener('click', function () {
+      S.settings.appearance.modalBarStyle = 'frost';
       delete S.settings.appearance.modalCardA;
       delete S.settings.appearance.modalBarA;
       delete S.settings.appearance.modalBarBlur;
@@ -2438,16 +2426,6 @@ var AR = window.AR || (window.AR = {});
       AR.Store.save(true);
       AR.UI.applyMotion();
       AR.UI.toast(v === 'outline' ? '底栏胶囊：极简纯描边' : '底栏胶囊：纯净毛玻璃（默认）');
-    }));
-
-    box.appendChild(el('<div class="dev-sub">今日页模块内容衔接</div>'));
-    box.appendChild(segmented([
-      { label: '轻残影交叉淡化（默认）', value: 'crossfade' },
-      { label: '同内容直连 FLIP', value: 'flip' }
-    ], (S.settings.appearance && S.settings.appearance.zoneContentMode === 'flip') ? 'flip' : 'crossfade', function (v) {
-      S.settings.appearance.zoneContentMode = v;
-      AR.Store.save(true);
-      AR.UI.toast(v === 'flip' ? '模块内容衔接：同内容直连 FLIP' : '模块内容衔接：轻残影交叉淡化（默认）');
     }));
 
     /* ── 开发者工具：随时开关，关掉立刻恢复原样 ─────────────── */

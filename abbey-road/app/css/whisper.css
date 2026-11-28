@@ -357,8 +357,6 @@ body[data-perf="min"] .wh-root.wh-root-in{animation:whRootInLite .2s cubic-bezie
 .wh-root.wh-sheet-only.wh-root-in,.wh-root.wh-sheet-only.wh-root-out{animation:none!important}
 .wh-root[hidden]{display:none!important}
 body.wh-open{overflow:hidden}
-.wh-root .sheet.wh-sheet-swap{animation:whSheetSwap .18s cubic-bezier(.22,1,.36,1) both}
-@keyframes whSheetSwap{0%{opacity:.55;transform:translate3d(var(--sh-x),10px,0)}100%{opacity:1;transform:translate3d(var(--sh-x),0,0)}}
 
 /* ── 抵消 app.css 同名组件的串味（card/row/btn 等） ── */
 .wh-root .card{background:transparent!important;box-shadow:none!important;-webkit-backdrop-filter:none!important;backdrop-filter:none!important;border:1px solid var(--w-subtle)!important;color:var(--w-fg)}
