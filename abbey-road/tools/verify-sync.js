@@ -14,6 +14,41 @@ const vm = require('vm');
 
 const APP = path.join(__dirname, '..', 'app', 'js');
 const SRC = fs.readFileSync(path.join(APP, 'sync.js'), 'utf8');
+const REAL_KDF = process.env.AR_REAL_KDF === '1';
+
+function makeTestCrypto() {
+  const realCrypto = globalThis.crypto;
+  if (REAL_KDF) { return realCrypto; }
+  return {
+    getRandomValues: (arr) => realCrypto.getRandomValues(arr),
+    subtle: {
+      importKey: (...args) => realCrypto.subtle.importKey(...args),
+      encrypt: (...args) => realCrypto.subtle.encrypt(...args),
+      decrypt: (...args) => realCrypto.subtle.decrypt(...args),
+      deriveKey(alg, base, derivedAlg, extractable, usages) {
+        const testAlg = (alg && alg.name === 'PBKDF2' && alg.iterations > 1000)
+          ? Object.assign({}, alg, { iterations: 1000 })
+          : alg;
+        return realCrypto.subtle.deriveKey(testAlg, base, derivedAlg, extractable, usages);
+      }
+    }
+  };
+}
+const TEST_CRYPTO = makeTestCrypto();
+const sandboxTimers = new Set();
+function sbSetTimeout(fn, ms) {
+  const h = setTimeout(() => { sandboxTimers.delete(h); fn(); }, ms);
+  sandboxTimers.add(h);
+  return h;
+}
+function sbClearTimeout(h) {
+  sandboxTimers.delete(h);
+  clearTimeout(h);
+}
+function clearSandboxTimers() {
+  for (const h of sandboxTimers) { clearTimeout(h); }
+  sandboxTimers.clear();
+}
 
 let pass = 0, fail = 0;
 const bad = [];
@@ -138,9 +173,9 @@ function makeDevice(name, store, server, opts) {
   };
   const sandbox = {
     console, Date, JSON, Math, Number, String, Object, Array, Promise, Error, encodeURIComponent,
-    setTimeout, clearTimeout, btoa, atob,
+    setTimeout: sbSetTimeout, clearTimeout: sbClearTimeout, btoa, atob,
     TextEncoder, TextDecoder, Uint8Array, AbortController,
-    crypto: globalThis.crypto,
+    crypto: (opts && opts.realKdf) ? globalThis.crypto : TEST_CRYPTO,
     fetch: server.fetch,
     localStorage,
     window: {}
@@ -211,6 +246,13 @@ function configure(dev, opts) {
     const ivA = new Uint8Array(12); globalThis.crypto.getRandomValues(ivA);
     const ivB = new Uint8Array(12); globalThis.crypto.getRandomValues(ivB);
     ok('S5 每次加密生成不同 IV', Buffer.compare(Buffer.from(ivA), Buffer.from(ivB)) !== 0);
+
+    // 真实生产级 310,000 次 PBKDF2-SHA256 实测一次，确保高迭代密钥派生与 GCM 往返无异常
+    const realDev = makeDevice('REAL-KDF', makeStore(), server, { realKdf: true });
+    const kReal = await realDev.Sync._internal.deriveKey('real pass 310k', I.b64ToBytes(salt), 310000);
+    const ctReal = await sb.encrypt({ name: 'AES-GCM', iv, additionalData: aad }, kReal, new TextEncoder().encode(JSON.stringify(obj)));
+    const ptReal = await sb.decrypt({ name: 'AES-GCM', iv, additionalData: aad }, kReal, ctReal);
+    ok('S5b 真实 310,000 次 PBKDF2 派生与 AES-256-GCM 加解密正常', JSON.parse(new TextDecoder().decode(ptReal)).n === 42);
   }
 
   /* ── 2. 首次同步：云端空 → 推上去 ── */
@@ -461,9 +503,9 @@ function configure(dev, opts) {
       };
       const sandbox = {
         console, Date, JSON, Math, Number, String, Object, Array, Promise, Error, isFinite, parseInt, parseFloat, RegExp, encodeURIComponent,
-        setTimeout, clearTimeout, btoa, atob,
+        setTimeout: sbSetTimeout, clearTimeout: sbClearTimeout, btoa, atob,
         TextEncoder, TextDecoder, Uint8Array, AbortController,
-        crypto: globalThis.crypto,
+        crypto: TEST_CRYPTO,
         fetch: server.fetch,
         localStorage,
         window: {}
@@ -530,9 +572,9 @@ function configure(dev, opts) {
     devD.Sync.onLocalSave();
     await devD.Sync.maybeAuto();
     await new Promise(r => setTimeout(r, 40));
-    ok('S45 关闭 syncConfigEnabled 后，onLocalSave 与 maybeAuto 不触发任何 /state 请求',
-      srvD.getCount === 0 && srvD.putCount === 0,
-      'get=' + srvD.getCount + ' put=' + srvD.putCount);
+    ok('S45 关闭 syncConfigEnabled 后，onLocalSave 与 maybeAuto 不触发任何 /state 请求且不标脏',
+      srvD.getCount === 0 && srvD.putCount === 0 && !devD.Sync.status().dirty,
+      'get=' + srvD.getCount + ' put=' + srvD.putCount + ' dirty=' + devD.Sync.status().dirty);
 
     devD.Sync.setConfig({ syncConfigEnabled: true });
     const stages = [];
@@ -554,8 +596,8 @@ function configure(dev, opts) {
       };
       const sandbox = {
         console, Date, JSON, Math, Number, String, Object, Array, Promise, Error, isFinite, parseInt, parseFloat, RegExp, encodeURIComponent,
-        setTimeout, clearTimeout, btoa, atob, TextEncoder, TextDecoder, Uint8Array, AbortController,
-        crypto: globalThis.crypto, fetch: srv.fetch, localStorage, window: {}
+        setTimeout: sbSetTimeout, clearTimeout: sbClearTimeout, btoa, atob, TextEncoder, TextDecoder, Uint8Array, AbortController,
+        crypto: TEST_CRYPTO, fetch: srv.fetch, localStorage, window: {}
       };
       sandbox.window = sandbox; sandbox.globalThis = sandbox;
       vm.createContext(sandbox);
@@ -700,6 +742,7 @@ function configure(dev, opts) {
       JSON.stringify({ getDelta: getsDeltaData, bTheme: devB.Store.get().settings.appearance.theme, aTheme: devA.Store.get().settings.appearance.theme }));
   }
 
+  clearSandboxTimers();
   console.log('');
   console.log('合计：' + pass + ' 通过 / ' + fail + ' 失败');
   bad.forEach(b => console.log('  ✗ ' + b));

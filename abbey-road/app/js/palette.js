@@ -165,6 +165,7 @@ var AR = window.AR || (window.AR = {});
     var counters = {};
     for (var c = 0; c < st.courses.length; c++) {
       var course = st.courses[c];
+      if (!course || course.deletedAt) { continue; }
       var track = trackOf(course);
       counters[track] = (counters[track] || 0);
       var hex = colorFor(schemeKey, course, counters[track]);

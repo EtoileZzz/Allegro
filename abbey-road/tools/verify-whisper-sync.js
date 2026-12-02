@@ -21,6 +21,48 @@ const { splitSqlStatements } = require('./cloudflare/update-worker.js');
 const { splitSqlStatements: splitSqlDeploy } = require('./cloudflare/deploy-cloudsync.js');
 const TOKEN = 'test-token';
 const NS = 'whisper';
+const REAL_KDF = process.env.AR_REAL_KDF === '1';
+
+function makeTestCrypto() {
+  const realCrypto = globalThis.crypto;
+  if (REAL_KDF) { return realCrypto; }
+  return {
+    getRandomValues: (arr) => realCrypto.getRandomValues(arr),
+    subtle: {
+      importKey: (...args) => realCrypto.subtle.importKey(...args),
+      encrypt: (...args) => realCrypto.subtle.encrypt(...args),
+      decrypt: (...args) => realCrypto.subtle.decrypt(...args),
+      deriveKey(alg, base, derivedAlg, extractable, usages) {
+        const testAlg = (alg && alg.name === 'PBKDF2' && alg.iterations > 1000)
+          ? Object.assign({}, alg, { iterations: 1000 })
+          : alg;
+        return realCrypto.subtle.deriveKey(testAlg, base, derivedAlg, extractable, usages);
+      }
+    }
+  };
+}
+const TEST_CRYPTO = makeTestCrypto();
+const sandboxTimers = new Set();
+function sbSetTimeout(fn, ms) {
+  const h = setTimeout(() => { sandboxTimers.delete(h); fn(); }, ms);
+  sandboxTimers.add(h);
+  return h;
+}
+function sbClearTimeout(h) {
+  sandboxTimers.delete(h);
+  clearTimeout(h);
+}
+function clearSandboxTimers() {
+  for (const h of sandboxTimers) { clearTimeout(h); }
+  sandboxTimers.clear();
+}
+const workerModCache = new Map();
+function getWorkerMod() {
+  if (!workerModCache.has(WORKER_SRC)) {
+    workerModCache.set(WORKER_SRC, import('data:text/javascript;base64,' + Buffer.from(WORKER_SRC).toString('base64')));
+  }
+  return workerModCache.get(WORKER_SRC);
+}
 
 let pass = 0, fail = 0;
 const bad = [];
@@ -66,7 +108,7 @@ function makeDB(opts) {
 /* ─────────── 起一个「云端」：真 Worker + 真 schema + sqlite ─────────── */
 function makeCloud(opts) {
   opts = opts || {};
-  return import('data:text/javascript;base64,' + Buffer.from(WORKER_SRC).toString('base64'))
+  return getWorkerMod()
     .then(function (mod) {
       const cloud = {
         worker: mod.default,
@@ -287,17 +329,17 @@ function makeDevice(cloud, name, withWhisper) {
     Object: Object, Array: Array, Promise: Promise, Error: Error, RegExp: RegExp,
     isFinite: isFinite, isNaN: isNaN, parseInt: parseInt, parseFloat: parseFloat,
     encodeURIComponent: encodeURIComponent, decodeURIComponent: decodeURIComponent,
-    setTimeout: setTimeout, clearTimeout: clearTimeout,
+    setTimeout: sbSetTimeout, clearTimeout: sbClearTimeout,
     btoa: btoa, atob: atob, TextEncoder: TextEncoder, TextDecoder: TextDecoder,
     Uint8Array: Uint8Array, AbortController: AbortController,
-    crypto: globalThis.crypto, fetch: fetchShim, localStorage: localStorage, window: null
+    crypto: TEST_CRYPTO, fetch: fetchShim, localStorage: localStorage, window: null
   };
   if (withWhisper) {
     sandbox.document = dom.document;
     sandbox.navigator = { clipboard: { writeText: () => Promise.resolve() } };
     sandbox.matchMedia = () => ({ matches: false, addEventListener() { }, removeEventListener() { } });
     sandbox.MutationObserver = function () { this.observe = () => { }; this.disconnect = () => { }; };
-    sandbox.requestAnimationFrame = (fn) => setTimeout(fn, 0);
+    sandbox.requestAnimationFrame = (fn) => sbSetTimeout(fn, 0);
   }
   sandbox.window = sandbox;
   sandbox.globalThis = sandbox;
@@ -1249,6 +1291,7 @@ function payload(books, entries, at) { return { books: books, entries: entries, 
   }
 
   /* ── 汇总 ── */
+  clearSandboxTimers();
   console.log('Whisper 云同步：' + pass + ' 通过 / ' + fail + ' 失败');
   if (fail) {
     bad.forEach(function (b) { console.log('  ✗ ' + b); });

@@ -1,15 +1,18 @@
 /**
  * verify-mutations.js —— 把修过的错「放回去」，确认测试真的会红
  *
- *   node tools/verify-mutations.js          # 只跑快的（客户端/服务端/Whisper合并/静态/SQL切分）
+ *   node tools/verify-mutations.js          # 只跑快的（隔离副本并发，默认最多 6 并发）
  *   node tools/verify-mutations.js --e2e    # 再加上真浏览器 E2E 变异（返回栈/锁门禁/卡片流/层级）
+ *   node tools/verify-mutations.js --jobs=4 # 指定并发数
+ *   node tools/verify-mutations.js --no-final # 跳过末尾复原全量重跑（外层已跑过全绿时用）
  *
  * 一个从没红过的检查等于没加。这个脚本就是用来证明它红得起来。
- * 所有变异都包在 try/finally + 进程信号兜底里，任何异常/中断都会还原原文件。
+ * 所有变异都在 /tmp 独立隔离副本中执行，绝不修改工作区源文件。
  */
 const fs = require('fs');
 const cp = require('child_process');
 const path = require('path');
+const os = require('os');
 
 const ROOT = path.join(__dirname, '..');
 const SYNC = path.join(ROOT, 'app/js/sync.js');
@@ -25,48 +28,34 @@ const PANELS = path.join(ROOT, 'app/js/panels.js');
 const WIDGET = path.join(ROOT, 'app/js/widgetdata.js');
 const MAIN_JAVA = path.join(ROOT, 'android/src/com/etoilezzz/allegro/MainActivity.java');
 const withE2E = process.argv.indexOf('--e2e') >= 0;
+const skipFinal = process.argv.indexOf('--no-final') >= 0;
+const jobsArg = process.argv.find((a) => a.indexOf('--jobs=') === 0);
+const DEFAULT_JOBS = Math.min(6, Math.max(2, (os.cpus && os.cpus().length) || 4));
+const JOBS = jobsArg ? Math.max(1, parseInt(jobsArg.slice(7), 10) || DEFAULT_JOBS) : DEFAULT_JOBS;
 
-/* 进程级还原兜底：防止 Ctrl+C 或异常中断把变异代码留在工作区 */
-const activeBackups = new Map();
-function restoreAllBackups() {
-  for (const [file, orig] of activeBackups.entries()) {
-    try { fs.writeFileSync(file, orig); } catch (e) { }
-  }
-  activeBackups.clear();
-}
-process.on('SIGINT', () => { restoreAllBackups(); process.exit(130); });
-process.on('SIGTERM', () => { restoreAllBackups(); process.exit(143); });
-process.on('uncaughtException', (err) => { restoreAllBackups(); console.error(err); process.exit(1); });
-
-function run(script) {
-  const r = cp.spawnSync(process.execPath, ['tools/' + script], { cwd: ROOT, encoding: 'utf8' });
-  return { out: (r.stdout || '') + (r.stderr || ''), code: r.status };
+function runAsync(script, cwd) {
+  return new Promise((resolve) => {
+    const child = cp.spawn(process.execPath, ['tools/' + script], {
+      cwd: cwd || ROOT,
+      stdio: ['ignore', 'pipe', 'pipe']
+    });
+    let out = '';
+    child.stdout.on('data', (d) => { out += d; });
+    child.stderr.on('data', (d) => { out += d; });
+    child.on('error', (err) => { resolve({ out: out + '\n' + err.message, code: 1 }); });
+    child.on('close', (code) => { resolve({ out: out, code: code == null ? 1 : code }); });
+  });
 }
 function summarize(out) {
   const lines = out.split(/\r?\n/);
   return (lines.filter((l) => /通过 \/ .*失败|通过\s+\d+\s+项，失败\s+\d+\s+项/.test(l))[0] || lines[0] || '（没有输出）').trim();
 }
 
-let allGood = true;
+const cases = [];
 function expect(label, file, broken, script) {
   const orig = fs.readFileSync(file, 'utf8');
-  if (broken === orig) {
-    console.log('RED?  ' + label + ' → 变异没打上（找不到要改的片段）');
-    allGood = false;
-    return;
-  }
-  activeBackups.set(file, orig);
-  let r;
-  try {
-    fs.writeFileSync(file, broken);
-    r = run(script);
-  } finally {
-    fs.writeFileSync(file, orig);
-    activeBackups.delete(file);
-  }
-  const red = r.code !== 0;
-  console.log((red ? 'RED   ' : 'GREEN ') + label + ' → ' + summarize(r.out) + (red ? '' : '  ← 没红，检查是假的'));
-  if (!red) { allGood = false; }
+  const rel = path.relative(ROOT, file);
+  cases.push({ label, rel, orig, broken, script, untouched: broken === orig });
 }
 
 const syncOrig = fs.readFileSync(SYNC, 'utf8');
@@ -122,7 +111,7 @@ expect('M5  whisper.js stampNow 不再写 updatedMs / updatedAt',
 expect('M6  whisper.css 重新引入 color-mix()',
   WHISPER_CSS,
   whisperCssOrig.replace(
-    'var(--w-a1-22,rgba(217,119,87,.22))',
+    'var(--w-a1-22,rgba(141,198,205,.22))',
     'color-mix(in srgb,var(--w-a1) 22%,transparent)'
   ),
   'verify-compat-static.js');
@@ -375,11 +364,105 @@ if (withE2E) {
     'verify-whisper-e2e.js');
 }
 
-/* 复原后必须全绿 */
-for (const chk of ['verify-compat-static.js', 'verify-sync.js', 'verify-whisper-sync.js', 'verify-report.js', 'verify-reminders.js', 'verify-tasks-compat.js', 'test-logic.js', 'verify-panels-dom.js']) {
-  const back = run(chk);
-  const green = back.code === 0;
-  console.log((green ? 'GREEN ' : 'RED   ') + '复原后 (' + chk + ') → ' + summarize(back.out));
-  if (!green) { allGood = false; }
+/* ─────────── 隔离副本并发调度器 ─────────── */
+function createSandboxes(baseDir, count) {
+  const includeDirs = ['app', 'tools', 'windows', 'android'];
+  const includeFiles = ['README.md', 'CHANGELOG.md', 'LICENSE'];
+  const macSrc = path.resolve(ROOT, '..', 'macos');
+  const hasMac = fs.existsSync(macSrc);
+  const dirs = [];
+  for (let w = 0; w < count; w++) {
+    const slotDir = path.join(baseDir, 'w' + w);
+    const workRoot = path.join(slotDir, 'abbey-road');
+    fs.mkdirSync(workRoot, { recursive: true });
+    if (hasMac) {
+      fs.symlinkSync(macSrc, path.join(slotDir, 'macos'), 'dir');
+    }
+    for (const d of includeDirs) {
+      const srcDir = path.join(ROOT, d);
+      if (!fs.existsSync(srcDir)) { continue; }
+      fs.cpSync(srcDir, path.join(workRoot, d), {
+        recursive: true,
+        filter: (p) => {
+          const base = path.basename(p);
+          if (base === '.DS_Store' || base === '_build' || base === '.gradle' || base === 'bin' || base === 'obj') { return false; }
+          if (d === 'android' && base === 'build') { return false; }
+          return true;
+        }
+      });
+    }
+    for (const f of includeFiles) {
+      const srcF = path.join(ROOT, f);
+      if (fs.existsSync(srcF)) { fs.copyFileSync(srcF, path.join(workRoot, f)); }
+    }
+    dirs.push(workRoot);
+  }
+  return dirs;
 }
-process.exitCode = allGood ? 0 : 1;
+
+(async () => {
+  const tStart = Date.now();
+  const workerCount = Math.min(JOBS, Math.max(1, cases.length));
+  const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), 'ar-mut-'));
+  const cleanupTmp = () => { try { fs.rmSync(tmpBase, { recursive: true, force: true }); } catch (e) { } };
+  process.on('SIGINT', () => { cleanupTmp(); process.exit(130); });
+  process.on('SIGTERM', () => { cleanupTmp(); process.exit(143); });
+
+  let allGood = true;
+  try {
+    const sandboxes = createSandboxes(tmpBase, workerCount);
+    const results = new Array(cases.length);
+    let cursor = 0;
+
+    async function workerLoop(sbRoot) {
+      while (true) {
+        const idx = cursor++;
+        if (idx >= cases.length) { break; }
+        const c = cases[idx];
+        if (c.untouched) {
+          results[idx] = { ok: false, line: 'RED?  ' + c.label + ' → 变异没打上（找不到要改的片段）' };
+          continue;
+        }
+        const targetFile = path.join(sbRoot, c.rel);
+        let r;
+        try {
+          fs.writeFileSync(targetFile, c.broken);
+          r = await runAsync(c.script, sbRoot);
+        } finally {
+          fs.writeFileSync(targetFile, c.orig);
+        }
+        const red = r.code !== 0;
+        results[idx] = {
+          ok: red,
+          line: (red ? 'RED   ' : 'GREEN ') + c.label + ' → ' + summarize(r.out) + (red ? '' : '  ← 没红，检查是假的')
+        };
+      }
+    }
+
+    await Promise.all(sandboxes.map((sb) => workerLoop(sb)));
+
+    for (const item of results) {
+      console.log(item.line);
+      if (!item.ok) { allGood = false; }
+    }
+
+    if (!skipFinal) {
+      const checks = ['verify-compat-static.js', 'verify-sync.js', 'verify-whisper-sync.js', 'verify-report.js', 'verify-reminders.js', 'verify-tasks-compat.js', 'test-logic.js', 'verify-panels-dom.js'];
+      const finalRes = await Promise.all(checks.map(async (chk) => {
+        const back = await runAsync(chk, ROOT);
+        return { chk, green: back.code === 0, sum: summarize(back.out) };
+      }));
+      for (const fr of finalRes) {
+        console.log((fr.green ? 'GREEN ' : 'RED   ') + '复原后 (' + fr.chk + ') → ' + fr.sum);
+        if (!fr.green) { allGood = false; }
+      }
+    }
+    console.log('总耗时：' + ((Date.now() - tStart) / 1000).toFixed(2) + 's（并发度 ' + workerCount + '）');
+    process.exitCode = allGood ? 0 : 1;
+  } finally {
+    cleanupTmp();
+  }
+})().catch((err) => {
+  console.error(err);
+  process.exitCode = 1;
+});

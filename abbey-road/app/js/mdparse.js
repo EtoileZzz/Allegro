@@ -1396,20 +1396,24 @@ var AR = window.AR || (window.AR = {});
         locIds.push(locationMap[placeRaw].id);
       }
 
-      // 课程（同名复用）
+      // 课程（仅同学期且未删除的同名课复用 id；跨学期只复用配色，绝不共享 course.id）
+      var targetSemId = out.semester ? out.semester.id : (sem ? sem.id : null);
       var key = r.courseName;
       if (!courseMap[key]) {
-        var exist = null;
-        if (existingState) {
+        var exist = null, colorRef = null;
+        if (existingState && Array.isArray(existingState.courses)) {
           for (var ci = 0; ci < existingState.courses.length; ci++) {
-            if (existingState.courses[ci].name === r.courseName) { exist = existingState.courses[ci]; break; }
+            var ec = existingState.courses[ci];
+            if (!ec || ec.deletedAt || ec.name !== r.courseName) { continue; }
+            if (!colorRef) { colorRef = ec; }
+            if (String(ec.semesterId || '') === String(targetSemId || '')) { exist = ec; break; }
           }
         }
-        // 颜色优先级：AI 从原图认出来的颜色 > 已有同名课的颜色 > 按名字自动分配
-        var colorKey = r.color || (exist ? exist.colorKey : nameColorKey(r.courseName));
+        // 颜色优先级：AI 从原图认出来的颜色 > 已有活同名课的颜色 > 按名字自动分配
+        var colorKey = r.color || (exist ? exist.colorKey : (colorRef ? colorRef.colorKey : nameColorKey(r.courseName)));
         courseMap[key] = {
           id: exist ? exist.id : U.uid(),
-          semesterId: out.semester ? out.semester.id : (sem ? sem.id : null),
+          semesterId: targetSemId,
           name: r.courseName,
           teacherIds: tIds.slice(),
           defaultLocationId: locIds.length ? locIds[0] : null,
@@ -1426,7 +1430,7 @@ var AR = window.AR || (window.AR = {});
         if (!courseMap[key].defaultLocationId && locIds.length) { courseMap[key].defaultLocationId = locIds[0]; }
       }
 
-      // 一个课程行可能含多段（如 1,3）
+      // 一个课程行可能含多段（如 1,3）；课程级备注只落 course.note，不再写入 block.note（避免每周重复成本次备注）
       for (j = 0; j < r.periodSegments.segments.length; j++) {
         var seg = r.periodSegments.segments[j];
         blocks.push({
@@ -1510,6 +1514,10 @@ var AR = window.AR || (window.AR = {});
       out.events.push({
         id: U.uid(), title: e.title, type: e.type || 'other', date: e.date,
         start: e.start || '', end: e.end || '', place: e.place || '', note: e.note || '',
+        star: (e.type || 'other') === 'exam',
+        showOnTimetable: true,
+        archived: false,
+        createdAt: nowIso,
         updatedAt: nowIso
       });
     }
@@ -1599,6 +1607,7 @@ var AR = window.AR || (window.AR = {});
       var byKey = {};
       for (i = 0; i < state[name].length; i++) {
         var rec = state[name][i];
+        if (!rec || rec.deletedAt) { continue; }
         var rk = keyFns[name](rec);
         if (rk && byKey[rk] === undefined) { byKey[rk] = rec; }
       }
@@ -1608,6 +1617,7 @@ var AR = window.AR || (window.AR = {});
         var hit = ik ? byKey[ik] : null;
         if (hit) {
           idMap[single][incoming.id] = hit.id;
+          if (name === 'courses' && incoming.note) { hit.note = incoming.note; hit.updatedAt = incoming.updatedAt; }
         } else {
           state[name].push(incoming);
           if (ik) { byKey[ik] = incoming; }
@@ -1622,10 +1632,11 @@ var AR = window.AR || (window.AR = {});
         (b.weeks || []).slice().sort(function (x, y) { return x - y; }).join('.')].join('|');
     }
 
-    // 时段：重复导入同一门课时不再加一条，而是把地点 / 老师 / 备注更新过去
+    // 时段：重复导入同一门课时不再加一条，而是把地点 / 老师更新过去（跳过回收站中已删除时段）
     if (!Array.isArray(state.blocks)) { state.blocks = []; }
     var haveBlocks = {};
     for (i = 0; i < state.blocks.length; i++) {
+      if (!state.blocks[i] || state.blocks[i].deletedAt) { continue; }
       haveBlocks[blockFingerprint(state.blocks[i])] = state.blocks[i];
     }
     for (i = 0; i < entities.blocks.length; i++) {
@@ -1643,7 +1654,7 @@ var AR = window.AR || (window.AR = {});
       var fp = blockFingerprint(mapped);
       var exists = haveBlocks[fp];
       if (exists) {
-        if (mapped.locationIds.length) { exists.locationIds = mapped.locationIds; }
+        if (mapped.locationIds.length) { exists.locationIds = mapped.locationIds; exists.locationCleared = false; }
         if (mapped.teacherIds.length) { exists.teacherIds = mapped.teacherIds; }
         if (mapped.note) { exists.note = mapped.note; }
         exists.updatedAt = mapped.updatedAt;
@@ -1653,11 +1664,12 @@ var AR = window.AR || (window.AR = {});
       state.blocks.push(mapped);
     }
 
-    // 变动记录（调课 / 停课 …）：同课程同日期同类型只留一条
+    // 变动记录（调课 / 停课 …）：同课程同日期同类型只留一条（跳过已删）
     if (!Array.isArray(state.overrides)) { state.overrides = []; }
     var haveOv = {};
     for (i = 0; i < state.overrides.length; i++) {
       var o0 = state.overrides[i];
+      if (!o0 || o0.deletedAt) { continue; }
       haveOv[[o0.courseId, o0.date, o0.type].join('|')] = true;
     }
     for (i = 0; i < entities.overrides.length; i++) {
@@ -1670,16 +1682,17 @@ var AR = window.AR || (window.AR = {});
       state.overrides.push(ovCopy);
     }
 
-    // 特殊事件（考试 / 讲座）：同日期同标题同类型只留一条
+    // 特殊事件（考试 / 讲座）：同日期同时间同标题同类型只留一条（跳过已删）
     if (!Array.isArray(state.events)) { state.events = []; }
     var haveEv = {};
     for (i = 0; i < state.events.length; i++) {
       var e0 = state.events[i];
-      haveEv[[e0.date, e0.type || '', e0.title || ''].join('|')] = true;
+      if (!e0 || e0.deletedAt) { continue; }
+      haveEv[[e0.date, e0.start || '', e0.type || '', e0.title || ''].join('|')] = true;
     }
     for (i = 0; i < entities.events.length; i++) {
       var ev = entities.events[i];
-      var evKey = [ev.date, ev.type || '', ev.title || ''].join('|');
+      var evKey = [ev.date, ev.start || '', ev.type || '', ev.title || ''].join('|');
       if (haveEv[evKey]) { continue; }
       haveEv[evKey] = true;
       state.events.push(ev);
@@ -1688,7 +1701,7 @@ var AR = window.AR || (window.AR = {});
      * v0.2.2：课表里有第 13 节甚至更晚的课，但节次表只到第 12 节 ——
      * 这些课会变成「没有时间」，周表左栏也是空的。这里按实际用到的最大节次自动补齐。
      */
-    var added = AR.Store.syncPeriodsToUsage();
+    var added = AR.Store.syncPeriodsToUsage(entities.semester ? entities.semester.id : null);
     // 导入的课挂在别的学期上（比如刚清空过数据）：把当前学期切过去，别让界面空着
     AR.Store.ensureCurrentSemesterHasData(entities.semester ? entities.semester.id : null);
     AR.Store.save(true);

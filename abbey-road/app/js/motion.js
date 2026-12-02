@@ -54,7 +54,7 @@ var AR = window.AR || (window.AR = {});
         {
           k: 'rippleSpring', name: '点击处扩散 + 回弹放大（默认）',
           in: { dur: 460, ease: 'back', fx: 'ripple', fxDur: 500, content: 'none' },
-          out: { dur: 300, ease: 'soft', fx: 'depthOut', fxDur: 300, content: 'settle' }
+          out: { dur: 260, ease: 'expo', content: 'settle' }
         },
         {
           // 磁贴翻转：以"你点的位置"那条边为轴翻进来（点右半屏 → 从右往左翻）
@@ -143,21 +143,21 @@ var AR = window.AR || (window.AR = {});
       name: '弹窗 · 进入 / 退出',
       // 默认改成磁贴翻转：所有弹窗（位置 / 时间 / 老师 / 备注 / 课程详情 …）
       // 都从点击处翻入、原路翻回，和卡片、页面切换是同一套语言。
-      default: 'tileFlip',
+      default: 'cascade',
       styles: [
         {
-          k: 'cascade', name: '内容逐条拼合',
-          in: { dur: 320, ease: 'quint', from: { o: 0, y: 18, s: .985 }, childStagger: 45 },
-          out: { dur: 200, ease: 'soft', to: { o: 0, y: 8, s: .98 } }
+          k: 'cascade', name: '内容逐条拼合（默认）',
+          in: { dur: 250, ease: 'quint', from: { o: 0, y: 12, s: .985 }, childStagger: 28 },
+          out: { dur: 170, ease: 'soft', to: { o: 0, y: 6, s: .985 } }
         },
         {
           k: 'pop', name: '弹起',
-          in: { dur: 300, ease: 'expo', from: { o: 0, y: 14, s: .94 } },
-          out: { dur: 190, ease: 'soft', to: { o: 0, y: 6, s: .975 } }
+          in: { dur: 240, ease: 'expo', from: { o: 0, y: 12, s: .97 } },
+          out: { dur: 170, ease: 'soft', to: { o: 0, y: 6, s: .98 } }
         },
         {
-          k: 'tileFlip', name: '磁贴翻转（默认）',
-          in: { dur: 460, ease: 'tile', from: { o: 0, ry: 94, s: .94 }, origin: 'click', childStagger: 40 },
+          k: 'tileFlip', name: '磁贴翻转',
+          in: { dur: 460, ease: 'tile', from: { o: 0, ry: 94, s: .94 }, origin: 'click', childStagger: 32 },
           out: { dur: 320, ease: 'tile', to: { o: 0, ry: 88, s: .96 }, origin: 'click' },
           tile: true
         },

@@ -760,7 +760,8 @@ const incomingMerge = {
   blocks: [], overrides: [], events: [], reminders: [], tombstones: [],
   settings: {
     notifications: { overrides: { courses: { 'C_REMOTE_DUP': { leadMin: 40 }, 'C_ORPHAN_OLD': { leadMin: 25 } } } }
-  }
+  },
+  settingsMeta: { 'notifications.overrides': Date.now() + 1000 }
 };
 AR.Store.applyMerge(incomingMerge, {});
 const finalOverrides = AR.Store.notifOverrides().courses || {};

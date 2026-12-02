@@ -168,7 +168,7 @@ class Page {
 async function launch(port) {
   const browserBin = findBrowser();
   const dbg = await getFreePort();
-  const profile = path.join(os.tmpdir(), 'wh-e2e-' + Date.now());
+  const profile = path.join(os.tmpdir(), 'wh-e2e-' + Date.now() + '-' + Math.random().toString(36).slice(2, 7));
   const proc = spawn(browserBin, [
     '--headless=new', '--remote-debugging-port=' + dbg, '--user-data-dir=' + profile,
     '--no-first-run', '--no-default-browser-check', '--disable-gpu', '--hide-scrollbars',
@@ -195,7 +195,7 @@ async function launch(port) {
 }
 
 /* ───────────────── 页面里的小工具（字符串注入） ───────────────── */
-const READY = "!!(window.AR && window.AR.Store && window.AR.Store.get && window.AR.Whisper && window.AR.Whisper.state())";
+const READY = "!!(window.AR && window.AR.Store && window.AR.Store.get && window.AR.Whisper && typeof window.AR.Whisper.open === 'function')";
 const CONFIGURE = `(function(){
   window.AR.Sync.setConfig({ baseUrl: 'http://127.0.0.1:__PORT__/api', token: '__TOKEN__',
     passphrase: '__PASS__', autoMode: 'open', rememberPass: true });
@@ -470,7 +470,7 @@ const TOAST_INFO = `(function(){
     })()`);
     await sleep(100);
     await page.ev("var del = document.querySelector('#sheet [data-ea=\"delete\"]'); if (del) { del.click(); } true");
-    await sleep(150);
+    await sleep(320);
     const toastUndo = await page.ev(TOAST_INFO);
     const countAfterDel = await page.ev("document.querySelectorAll('#wBody .entry[data-eid]').length");
     ok('卡片流长按删除成功且撤销 toast 可见',
@@ -1350,11 +1350,11 @@ const TOAST_INFO = `(function(){
       var pastHead = card ? card.querySelector('.cm-group-head-past') : null;
       if (!pastHead) { return { collapsed: false }; }
       pastHead.click();
-      await new Promise(function(r){ setTimeout(r, 120); });
+      await new Promise(function(r){ setTimeout(r, 360); });
       var card2 = document.querySelector('[data-hwnode="mod-events"]');
       var pastHead2 = card2 ? card2.querySelector('.cm-group-head-past') : null;
       var grp2 = pastHead2 ? pastHead2.nextElementSibling : null;
-      var collapsed = !!(grp2 && grp2.hidden);
+      var collapsed = !!(grp2 && (grp2.hidden || grp2.dataset.open === '0'));
       if (pastHead2) { pastHead2.click(); }
       return { collapsed: collapsed };
     })()`);
@@ -1475,13 +1475,15 @@ const TOAST_INFO = `(function(){
       var hwRowsAfter = hwSec2 ? hwSec2.querySelectorAll('.hw-row').length : 0;
 
       var otherListBefore = cardAfterMore.querySelector('.fc-other-list');
-      var otherHiddenBefore = !!(otherListBefore && otherListBefore.hidden);
+      var otherAccBefore = otherListBefore ? otherListBefore.closest('.ar-acc') : null;
+      var otherHiddenBefore = !!(otherListBefore && (otherListBefore.hidden || (otherAccBefore && (otherAccBefore.hidden || otherAccBefore.dataset.open === '0'))));
       var otherBtn = cardAfterMore.querySelector('.fc-other-head');
-      if (otherBtn) { otherBtn.click(); await new Promise(function(r){ setTimeout(r, 120); }); }
+      if (otherBtn) { otherBtn.click(); await new Promise(function(r){ setTimeout(r, 320); }); }
 
       var cardAfterOther = document.querySelector('[data-hwnode="mod-focus"]');
       var otherListAfter = cardAfterOther.querySelector('.fc-other-list');
-      var otherOpenAfter = !!(otherListAfter && !otherListAfter.hidden && otherListAfter.textContent.indexOf('设计心理学') >= 0);
+      var otherAccAfter = otherListAfter ? otherListAfter.closest('.ar-acc') : null;
+      var otherOpenAfter = !!(otherListAfter && !otherListAfter.hidden && (!otherAccAfter || !otherAccAfter.hidden) && otherListAfter.textContent.indexOf('设计心理学') >= 0);
 
       /* 核对卡底三快捷按钮 */
       var footBtns = Array.prototype.slice.call(cardAfterOther.querySelectorAll('.fc-foot button')).map(function(b){ return b.textContent; });
@@ -1515,7 +1517,7 @@ const TOAST_INFO = `(function(){
         && focusRes.hwRowsBefore === 5 && focusRes.hwRowsAfter >= 6
         && focusRes.overdueFirst && focusRes.hasCourseBadge
         && focusRes.otherHiddenBefore && focusRes.otherOpenAfter
-        && focusRes.footBtns.join('|') === '＋ 日程|＋ 作业|＋ 任务'
+        && focusRes.footBtns.join('|') === '＋ 任务|＋ 作业|＋ 日程'
         && focusRes.hwRowsAfterDone === focusRes.hwRowsAfter - 1),
       JSON.stringify(focusRes));
 

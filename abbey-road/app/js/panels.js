@@ -136,12 +136,12 @@ var AR = window.AR || (window.AR = {});
     renderEventList();
   }
 
-  /** 已经添加过的事件（按日期排序，可删除） */
+  /** 已经添加过的事件（按日期排序，过滤已删除与已归档，可删除） */
   function renderEventList() {
     var box = $('eventList');
     if (!box) { return; }
     var st = AR.Store.get();
-    var list = (st.events || []).slice().sort(function (a, b) {
+    var list = (st.events || []).filter(function (e) { return e && !e.deletedAt && !e.archived; }).sort(function (a, b) {
       return String(a.date).localeCompare(String(b.date));
     });
     box.innerHTML = '';
@@ -154,8 +154,8 @@ var AR = window.AR || (window.AR = {});
       (function (ev) {
         var t = AR.Store.eventType(ev.type);
         var when = ev.date + (ev.start ? (' ' + ev.start + (ev.end ? '-' + ev.end : '')) : '');
-        var row = el('<div class="list-item"><span class="code-badge" style="background:' + t.hex
-          + ';color:#fff">' + t.label + '</span><span class="msg"><b>' + esc(ev.title) + '</b> · '
+        var row = el('<div class="list-item"><span class="code-badge" style="background:' + esc(t.hex || '#5B8DEF')
+          + ';color:#fff">' + esc(t.label || '其他') + '</span><span class="msg"><b>' + esc(ev.title) + '</b> · '
           + esc(when) + (ev.place ? (' · ' + esc(ev.place)) : '') + '</span>'
           + '<button class="chip-btn" type="button">删除</button></div>');
         row.querySelector('button').addEventListener('click', function () {
@@ -170,9 +170,21 @@ var AR = window.AR || (window.AR = {});
     }
   }
 
-  /** 手动添加一门课：拼成 AR-TXT 一行，走和粘贴导入完全相同的解析/写入流程 */
+  function cleanPipeField(v) {
+    return String(v == null ? '' : v).replace(/[\r\n]+/g, ' ').replace(/[|｜]/g, '/').trim();
+  }
+  function currentSemesterParseOpts(sem) {
+    var wk = Math.max(1, Math.min(30, Number(sem && sem.weekCount) || 20));
+    return {
+      weekCount: wk,
+      defaultParity: 'all',
+      semester: sem ? { name: sem.name || '我的学期', startDate: sem.startDate || '', weekCount: wk } : null
+    };
+  }
+
+  /** 手动添加一门课：按当前学期上下文走解析/写入流程（不串读隐藏导入页状态） */
   function addManualCourse() {
-    var name = ($('manName').value || '').trim();
+    var name = cleanPipeField($('manName').value || '');
     var issues = $('manIssues');
     if (issues) { issues.innerHTML = ''; }
     if (!name) {
@@ -184,12 +196,13 @@ var AR = window.AR || (window.AR = {});
     var end = $('manPeriodEnd').value || start;
     if (Number(end) < Number(start)) { var tmp = start; start = end; end = tmp; }
     var sem = AR.Store.currentSemester();
-    var lines = ['Allegro 课表 v1', '开学日期：' + ((sem && sem.startDate) || '?')];
+    var wkCnt = Math.max(1, Math.min(30, Number(sem && sem.weekCount) || 20));
+    var lines = ['Allegro 课表 v1', '开学日期：' + ((sem && sem.startDate) || '?'), '总周数：' + wkCnt];
     lines.push([name, $('manWeekday').value || '周一', start + '-' + end,
-      ($('manWeeks').value || '全周'), ($('manPlace').value || ''), ($('manTeacher').value || ''),
-      ($('manNote').value || ''), ($('manColor').value || '')].join('｜'));
-    var opts = importOptions();
-    var parsed = AR.MdParse.parse(lines.join('\n'), opts);
+      cleanPipeField($('manWeeks').value || '全周'), cleanPipeField($('manPlace').value || ''),
+      cleanPipeField($('manTeacher').value || ''), cleanPipeField($('manNote').value || ''),
+      cleanPipeField($('manColor').value || '')].join('｜'));
+    var parsed = AR.MdParse.parse(lines.join('\n'), currentSemesterParseOpts(sem));
     if (parsed.summary.errors) {
       var shown = 0;
       for (var i = 0; i < parsed.issues.length && shown < 5; i++) {
@@ -218,13 +231,19 @@ var AR = window.AR || (window.AR = {});
   function addManualEvent() {
     var title = ($('evTitle').value || '').trim();
     var date = $('evDate').value || '';
+    var start = ($('evStart').value || '').trim();
+    var end = ($('evEnd').value || '').trim();
     if (!title) { AR.UI.toast('请先填事件标题'); return; }
     if (!date) { AR.UI.toast('请选择事件日期'); return; }
+    if (!start && end) { AR.UI.toast('填了结束时间，请同时填开始时间'); return; }
+    if (start && end && start >= end) { AR.UI.toast('结束时间要晚于开始时间'); return; }
     AR.Store.saveEvent({
       title: title, type: $('evType').value || 'other', date: date,
-      start: $('evStart').value || '', end: $('evEnd').value || '',
-      place: ($('evPlace').value || '').trim(), note: ($('evNote').value || '').trim()
+      start: start, end: end,
+      place: ($('evPlace').value || '').trim(), note: ($('evNote').value || '').trim(),
+      showOnTimetable: !!start
     });
+    try { if (AR.Reminders && AR.Reminders.sync) { AR.Reminders.sync(); } } catch (e) { }
     AR.Bridge.haptic('medium', $('btnAddEvent'));
     AR.UI.toast('已添加事件：' + title);
     $('evTitle').value = '';
@@ -235,19 +254,19 @@ var AR = window.AR || (window.AR = {});
   }
 
   /**
-   * 快速新增（周表长按空白处用）：字段对象进来，走和"粘贴导入 / 手动添加"
-   * 完全相同的一条链路（AR-TXT 解析 → toEntities → applyEntities），
-   * 所以连堂合并、节次自动补全、同名同色这些规则一个都不会漏。
+   * 快速新增（周表长按空白处用）：按当前学期上下文走解析/写入流程（不串读隐藏导入页状态）
    */
   function quickAddCourse(f) {
     ensure();
     var sem = AR.Store.currentSemester();
+    var wkCnt = Math.max(1, Math.min(30, Number(sem && sem.weekCount) || 20));
     var p1 = Math.max(1, Number(f.p1) || 1);
     var p2 = Math.max(p1, Number(f.p2) || p1);
-    var lines = ['Allegro 课表 v1', '开学日期：' + ((sem && sem.startDate) || '?')];
-    lines.push([String(f.name || '').trim(), U.WEEKDAY_NAMES[f.weekday] || '周一', p1 + '-' + p2,
-      (f.weeks || '全周'), f.place || '', f.teacher || '', f.note || '', f.color || ''].join('｜'));
-    var parsed = AR.MdParse.parse(lines.join('\n'), importOptions());
+    var lines = ['Allegro 课表 v1', '开学日期：' + ((sem && sem.startDate) || '?'), '总周数：' + wkCnt];
+    lines.push([cleanPipeField(f.name || ''), U.WEEKDAY_NAMES[f.weekday] || '周一', p1 + '-' + p2,
+      cleanPipeField(f.weeks || '全周'), cleanPipeField(f.place || ''), cleanPipeField(f.teacher || ''),
+      cleanPipeField(f.note || ''), cleanPipeField(f.color || '')].join('｜'));
+    var parsed = AR.MdParse.parse(lines.join('\n'), currentSemesterParseOpts(sem));
     // 解析结果里课程在 rows / summary.courses（不是 courses 数组）
     if (!parsed || !parsed.summary || !parsed.summary.courses) {
       return { ok: false, message: '没解析出课程，检查一下课程名' };
@@ -727,7 +746,8 @@ var AR = window.AR || (window.AR = {});
             var semX = AR.Store.currentSemester();
             semX.name = $('setSemName').value || semX.name;
             semX.startDate = $('setSemStart').value || semX.startDate;
-            semX.weekCount = Number($('setSemWeeks').value) || semX.weekCount;
+            var rawWkX = Number($('setSemWeeks').value);
+            semX.weekCount = (isFinite(rawWkX) && rawWkX > 0) ? Math.max(1, Math.min(30, Math.round(rawWkX))) : semX.weekCount;
             semX.updatedAt = new Date().toISOString();
             var rowNodes = document.querySelectorAll('[data-period]');
             for (var i2 = 0; i2 < rowNodes.length; i2++) {
@@ -802,6 +822,8 @@ var AR = window.AR || (window.AR = {});
 
   var settingsCat = null;      // null = 首页；否则是当前分类 key
   var whisperSettingsSub = null; // null = Whisper 设置总览；否则是子分组 key
+  var syncdataSub = null;        // null = 数据与同步总览；'archive' = 归档二级页；'trash' = 回收站二级页
+  var archiveFilterCat = 'all';  // 归档二级页分类筛选：all | events | homework | tasks | todos
   var syncTab = 'sync';        // 「数据与同步」二级页的页内标签
   var settingsSearchQ = '';
   var pendingHighlight = '';
@@ -810,6 +832,10 @@ var AR = window.AR || (window.AR = {});
   var settingsBackBound = false;
 
   var SETTINGS_ROOT_SUB = '外观、布局、课表、提醒、导入、系统集成、数据、关于';
+  var SYNCDATA_SUB_TITLES = {
+    archive: '归档',
+    trash: '回收站'
+  };
   var WHISPER_SUB_TITLES = {
     appearance: '外观与配色',
     reading: '阅读与写作',
@@ -935,8 +961,8 @@ var AR = window.AR || (window.AR = {});
         quick: quickWork, panels: [panelWork, panelTasks] },
       { key: 'mine', icon: 'mine', label: '我的页面', desc: '模块自由组合',
         quick: quickMine, panels: [panelMine] },
-      { key: 'syncdata', icon: 'syncdata', label: '数据与同步', desc: '导入、云同步、系统集成、备份与回收站',
-        quick: quickData, panels: [panelSync, panelCloudSync, panelIntegration, panelData, panelTrash] },
+      { key: 'syncdata', icon: 'syncdata', label: '数据与同步', desc: '导入、云同步、系统集成、归档与回收站',
+        quick: quickData, panels: [panelSync, panelCloudSync, panelIntegration, panelData, panelArchiveTrashEntry] },
       { key: 'whisper', icon: 'whisper', label: 'Whisper', desc: '笔记本 / 日记（长按底栏进入）',
         panels: [panelWhisper] },
       { key: 'about', icon: 'about', label: '关于与帮助', desc: '版本、引导、反馈',
@@ -1322,11 +1348,21 @@ var AR = window.AR || (window.AR = {});
             matchText: pTitleTxt, mode: 'item'
           });
         }
-        if (secKey === 'trash' && '回收站 软删除 恢复 自动清理 清空回收站'.indexOf(q) >= 0) {
-          pushHit({
-            cat: cat, item: '回收站（软删除与恢复）',
-            anchorId: '#set-trash', matchText: '回收站', mode: 'item'
-          });
+        if (secKey === 'archive-trash') {
+          if ('归档 已归档 已完成 日程归档 作业归档 任务归档 速记归档 归档文件夹'.indexOf(q) >= 0) {
+            pushHit({
+              cat: cat, subLabel: '归档', sdSub: 'archive',
+              item: '归档（日程 / 作业 / 任务 / 速记）',
+              anchorId: '', matchText: '归档', mode: 'item'
+            });
+          }
+          if ('回收站 软删除 恢复 自动清理 清空回收站'.indexOf(q) >= 0) {
+            pushHit({
+              cat: cat, subLabel: '回收站', sdSub: 'trash',
+              item: '回收站（软删除与恢复）',
+              anchorId: '', matchText: '回收站', mode: 'item'
+            });
+          }
         }
         var rows = node.querySelectorAll('.setting-row, .field, .field-label, .slider-row, .widget-card, .lt-set-row, .row.gap');
         for (var r = 0; r < rows.length && hits.length < MAX_HITS; r++) {
@@ -1352,6 +1388,7 @@ var AR = window.AR || (window.AR = {});
           settingsSearchQ = '';
           settingsCat = hit.cat.key;
           whisperSettingsSub = (hit.cat.key === 'whisper' && hit.whSub) ? hit.whSub : null;
+          syncdataSub = (hit.cat.key === 'syncdata' && hit.sdSub) ? hit.sdSub : null;
           AR.Bridge.haptic('light', b);
           /**
            * 先把旧页面的滚动位置清零，再渲染 —— 顺序不能反。
@@ -1395,7 +1432,7 @@ var AR = window.AR || (window.AR = {});
       for (var i = 0; i < cats.length; i++) {
         if (cats[i].key === settingsCat) { cat = cats[i]; break; }
       }
-      if (!cat) { settingsCat = null; whisperSettingsSub = null; }
+      if (!cat) { settingsCat = null; whisperSettingsSub = null; syncdataSub = null; }
     }
     if (!cat) {
       if (backBtn) { backBtn.hidden = true; }
@@ -1410,6 +1447,14 @@ var AR = window.AR || (window.AR = {});
       if (head) { head.classList.add('is-sub'); }
       if (titleEl) { titleEl.textContent = subTitle; }
       if (subEl) { subEl.textContent = '设置 / Whisper / ' + subTitle; }
+      return;
+    }
+    if (cat.key === 'syncdata' && syncdataSub && SYNCDATA_SUB_TITLES[syncdataSub]) {
+      var sdTitle = SYNCDATA_SUB_TITLES[syncdataSub];
+      if (backBtn) { backBtn.hidden = false; }
+      if (head) { head.classList.add('is-sub'); }
+      if (titleEl) { titleEl.textContent = sdTitle; }
+      if (subEl) { subEl.textContent = '设置 / 数据与同步 / ' + sdTitle; }
       return;
     }
     if (backBtn) { backBtn.hidden = false; }
@@ -1449,6 +1494,7 @@ var AR = window.AR || (window.AR = {});
       try { AR.Whisper.relock(); } catch (e) { }
     }
     whisperSettingsSub = null;
+    syncdataSub = null;
     settingsCat = key;
     renderSettings();
     var b = $('settingsBody');
@@ -1457,12 +1503,22 @@ var AR = window.AR || (window.AR = {});
     if (key === 'whisper') { maybePromptWhisperUnlock(); }
   }
 
+  function openSyncdataSub(subKey) {
+    settingsCat = 'syncdata';
+    syncdataSub = subKey || null;
+    renderSettings();
+    var b = $('settingsBody');
+    if (b) { b.scrollTop = 0; }
+    playSettingsEnter();
+  }
+
   /** 从二级页回设置首页（返回条 / 返回键 / 侧滑都用它） */
   function settingsGoHome() {
     if (settingsCat === 'whisper' && AR.Whisper && AR.Whisper.relock) {
       try { AR.Whisper.relock(); } catch (e) { }
     }
     whisperSettingsSub = null;
+    syncdataSub = null;
     settingsCat = null;
     renderSettings();
     var b = $('settingsBody');
@@ -1484,6 +1540,14 @@ var AR = window.AR || (window.AR = {});
       playSettingsEnter();
       return true;
     }
+    if (settingsCat === 'syncdata' && syncdataSub) {
+      syncdataSub = null;
+      renderSettings();
+      var b2 = $('settingsBody');
+      if (b2) { b2.scrollTop = 0; }
+      playSettingsEnter();
+      return true;
+    }
     settingsGoHome();
     return true;
   }
@@ -1494,6 +1558,7 @@ var AR = window.AR || (window.AR = {});
       try { AR.Whisper.relock(); } catch (e) { }
     }
     whisperSettingsSub = null;
+    syncdataSub = null;
     settingsCat = null;
     settingsSearchQ = '';
   }
@@ -1535,18 +1600,28 @@ var AR = window.AR || (window.AR = {});
      * 现在改成显式清单，加面板只改这一行（与 cat.panels 保持同步，含「回收站」）。
      */
     if (cat.key === 'syncdata') {
-      var host0 = el('<div class="set-detail" id="set-' + cat.key + '"></div>');
-      var SYNC_PANELS = [panelSync, panelCloudSync, panelIntegration, panelData, panelTrash];
-      for (var q = 0; q < SYNC_PANELS.length; q++) {
-        try {
-          host0.appendChild(SYNC_PANELS[q]());
-        } catch (e) {
-          // 单个面板炸了不能让整页空白：写一行提示，把错误也带出来（便于用户回报）
-          host0.appendChild(el('<p class="muted" style="color:var(--danger)">面板 ' + q + ' 渲染失败：'
-            + esc(String(e && e.message ? e.message : e)) + '</p>'));
+      if (syncdataSub === 'archive') {
+        var hostArc = el('<div class="set-detail is-single" id="set-archive"></div>');
+        hostArc.appendChild(panelArchiveDetail());
+        grid.appendChild(hostArc);
+      } else if (syncdataSub === 'trash') {
+        var hostTr = el('<div class="set-detail is-single" id="set-trash"></div>');
+        hostTr.appendChild(panelTrash());
+        grid.appendChild(hostTr);
+      } else {
+        var host0 = el('<div class="set-detail" id="set-' + cat.key + '"></div>');
+        var SYNC_PANELS = [panelSync, panelCloudSync, panelIntegration, panelData, panelArchiveTrashEntry];
+        for (var q = 0; q < SYNC_PANELS.length; q++) {
+          try {
+            host0.appendChild(SYNC_PANELS[q]());
+          } catch (e) {
+            // 单个面板炸了不能让整页空白：写一行提示，把错误也带出来（便于用户回报）
+            host0.appendChild(el('<p class="muted" style="color:var(--danger)">面板 ' + q + ' 渲染失败：'
+              + esc(String(e && e.message ? e.message : e)) + '</p>'));
+          }
         }
+        grid.appendChild(host0);
       }
-      grid.appendChild(host0);
     } else {
       var host = el('<div class="set-detail' + (cat.panels.length === 1 ? ' is-single' : '') + '" id="set-' + cat.key + '"></div>');
       for (var p = 0; p < cat.panels.length; p++) { host.appendChild(cat.panels[p]()); }
@@ -3177,9 +3252,14 @@ var AR = window.AR || (window.AR = {});
           });
         }
         node.querySelector('.icon-btn').addEventListener('click', function () {
+          if (AR.Store.claimPeriodsFor) { AR.Store.claimPeriodsFor(sem.id); }
+          var ownPeriods = S.periods.filter(function (x) { return x && x.semesterId === sem.id; });
+          if (ownPeriods.length <= 1) { AR.UI.toast('至少保留一节作息'); return; }
           S.periods = S.periods.filter(function (x) { return x.id !== p.id; });
           AR.Store.save(true);
           renderSettings();
+          AR.UI.renderToday();
+          AR.UI.renderWeek();
           AR.Bridge.haptic('warn', node);
         });
         list.appendChild(node);
@@ -3188,14 +3268,18 @@ var AR = window.AR || (window.AR = {});
     box.appendChild(list);
     var addBtn = el('<button class="btn" type="button">＋ 增加一节</button>');
     addBtn.addEventListener('click', function () {
+      if (AR.Store.claimPeriodsFor) { AR.Store.claimPeriodsFor(sem.id); }
+      var curPs = AR.Store.periodsOf(sem.id);
       var maxIdx = 0;
-      for (var i = 0; i < S.periods.length; i++) { if (S.periods[i].index > maxIdx) { maxIdx = S.periods[i].index; } }
+      for (var i = 0; i < curPs.length; i++) { if (curPs[i].index > maxIdx) { maxIdx = curPs[i].index; } }
       S.periods.push({
         id: U.uid(), semesterId: sem.id, index: maxIdx + 1, label: '第' + (maxIdx + 1) + '节',
         start: '08:00', end: '08:45', updatedAt: new Date().toISOString()
       });
       AR.Store.save(true);
       renderSettings();
+      AR.UI.renderToday();
+      AR.UI.renderWeek();
       AR.Bridge.haptic('medium', addBtn);
     });
     box.appendChild(el('<div style="margin-top:10px"></div>')).appendChild(addBtn);
@@ -3204,7 +3288,8 @@ var AR = window.AR || (window.AR = {});
     save.querySelector('button').addEventListener('click', function () {
       sem.name = $('semName').value || sem.name;
       sem.startDate = $('semStart').value || sem.startDate;
-      sem.weekCount = Number($('semWeeks').value) || sem.weekCount;
+      var rawWkS = Number($('semWeeks').value);
+      sem.weekCount = (isFinite(rawWkS) && rawWkS > 0) ? Math.max(1, Math.min(30, Math.round(rawWkS))) : sem.weekCount;
       sem.updatedAt = new Date().toISOString();
       AR.Store.save(true);
       AR.Bridge.haptic('medium', save);
@@ -3580,7 +3665,7 @@ function renderTaskList(host) {
   var box = host || document.getElementById('tkSetList');
   if (!box) { return; }
   var S = AR.Store;
-  var list = S.todoList ? S.todoList() : [];
+  var list = (S.todoList ? S.todoList() : []).filter(function (x) { return x && !x.archived; });
   box.innerHTML = '';
   if (!list.length) {
     box.appendChild(el('<div class="muted">还没有任务。比如「背单词 · 每天 3 次」或「志愿时长 · 目标 20 小时」。</div>'));
@@ -3630,7 +3715,7 @@ function renderTaskList(host) {
       del.addEventListener('click', function () {
         if (!AR.UI.confirmDanger) { return; }
         AR.UI.confirmDanger({
-          title: '删除这条任务？', sub: esc(t.text || ''),
+          title: '删除这条任务？', sub: t.text || '',
           text: '任务会进回收站（可恢复），记录也一并保留。',
           okLabel: '删除',
           onOk: function () {
@@ -5007,8 +5092,233 @@ function renderLongTaskList(host) {
   }
 
   /* 7 · 数据与备份 */
+  /** 汇总归档条目（日程 / 作业 / 任务 / 待办速记，不包含 Whisper 数据） */
+  function collectArchiveData() {
+    var evs = (AR.Store.archivedEvents ? AR.Store.archivedEvents() : []).slice().sort(function (a, b) {
+      return String(b.date || '').localeCompare(String(a.date || ''));
+    });
+    var hwRaw = AR.Store.taskRaw ? AR.Store.taskRaw() : (S.tasks || []);
+    var hws = [];
+    for (var i = 0; i < hwRaw.length; i++) {
+      if (hwRaw[i] && hwRaw[i].done && !hwRaw[i].deletedAt) { hws.push(hwRaw[i]); }
+    }
+    hws.sort(function (a, b) {
+      return String(b.doneAt || b.updatedAt || b.date || '').localeCompare(String(a.doneAt || a.updatedAt || a.date || ''));
+    });
+    var t2Raw = S.tasks2 || [];
+    var t2s = [];
+    for (var j = 0; j < t2Raw.length; j++) {
+      if (t2Raw[j] && t2Raw[j].archived && !t2Raw[j].deletedAt) { t2s.push(t2Raw[j]); }
+    }
+    t2s.sort(function (a, b) {
+      return String(b.updatedAt || b.createdAt || '').localeCompare(String(a.updatedAt || a.createdAt || ''));
+    });
+    var qtRaw = AR.Store.quickTodoRaw ? AR.Store.quickTodoRaw() : (S.quickTodos || []);
+    var qts = [];
+    for (var k = 0; k < qtRaw.length; k++) {
+      if (qtRaw[k] && qtRaw[k].done && !qtRaw[k].deletedAt) { qts.push(qtRaw[k]); }
+    }
+    qts.sort(function (a, b) {
+      return String(b.updatedAt || b.at || '').localeCompare(String(a.updatedAt || a.at || ''));
+    });
+    return {
+      events: evs,
+      homework: hws,
+      tasks: t2s,
+      todos: qts,
+      total: evs.length + hws.length + t2s.length + qts.length
+    };
+  }
+
+  /** 数据与同步外层精简入口：归档 + 回收站分别进独立二级页 */
+  function panelArchiveTrashEntry() {
+    var box = el('<div class="sd-entry-list"></div>');
+    var arc = collectArchiveData();
+    var arcSub = arc.total
+      ? ('共 ' + arc.total + ' 项 · 日程 ' + arc.events.length + ' · 作业 ' + arc.homework.length
+        + ' · 任务 ' + arc.tasks.length + ' · 速记 ' + arc.todos.length)
+      : '暂无归档条目（日程 / 作业 / 任务 / 速记）';
+    var arcBtn = el('<button class="sd-entry-btn" type="button">'
+      + '<span class="sd-entry-ico" aria-hidden="true"><svg class="ar-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="21 8 21 21 3 21 3 8"/><rect x="1" y="3" width="22" height="5" rx="1"/><line x1="10" y1="12" x2="14" y2="12"/></svg></span>'
+      + '<span class="sd-entry-main"><b>归档文件夹</b><i>' + esc(arcSub) + '</i></span>'
+      + '<span class="sd-entry-cnt">' + arc.total + '</span>'
+      + '<span class="set-cat-go">›</span></button>');
+    arcBtn.addEventListener('click', function () {
+      AR.Bridge.haptic('light', arcBtn);
+      openSyncdataSub('archive');
+    });
+    box.appendChild(arcBtn);
+
+    if (AR.Store.pruneTrash) { AR.Store.pruneTrash(); }
+    var trList = AR.Store.trashList ? AR.Store.trashList() : [];
+    var keepDays = (S.settings && S.settings.trash && S.settings.trash.keepDays != null) ? Number(S.settings.trash.keepDays) : 90;
+    var trSub = (trList.length ? ('共 ' + trList.length + ' 项待恢复') : '回收站是空的')
+      + ' · ' + (keepDays ? ('超过 ' + keepDays + ' 天自动清理') : '手动清理');
+    var trBtn = el('<button class="sd-entry-btn" type="button">'
+      + '<span class="sd-entry-ico" aria-hidden="true"><svg class="ar-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/></svg></span>'
+      + '<span class="sd-entry-main"><b>回收站</b><i>' + esc(trSub) + '</i></span>'
+      + '<span class="sd-entry-cnt">' + trList.length + '</span>'
+      + '<span class="set-cat-go">›</span></button>');
+    trBtn.addEventListener('click', function () {
+      AR.Bridge.haptic('light', trBtn);
+      openSyncdataSub('trash');
+    });
+    box.appendChild(trBtn);
+    return panel('归档与回收站', box, 'archive-trash');
+  }
+
+  function fmtLocalDayIso(iso) {
+    if (!iso) { return ''; }
+    var d = new Date(iso);
+    if (!isNaN(d.getTime())) { return U.dateKey(d); }
+    return String(iso).slice(0, 10);
+  }
+  function fmtLocalShortDt(iso) {
+    if (!iso) { return ''; }
+    var d = new Date(iso);
+    if (!isNaN(d.getTime())) {
+      return U.pad2(d.getMonth() + 1) + '-' + U.pad2(d.getDate()) + ' ' + U.pad2(d.getHours()) + ':' + U.pad2(d.getMinutes());
+    }
+    return String(iso).slice(5, 16).replace('T', ' ');
+  }
+
+  /** 归档二级页：分类统计 + 筛选 + 条目恢复/删除（不包含 Whisper） */
+  function panelArchiveDetail() {
+    var box = el('<div></div>');
+    var data = collectArchiveData();
+    box.appendChild(el('<p class="muted">汇总已归档的日程与任务、已完成的作业与待办速记（不含 Whisper 日记）。点卡片可按分类筛选。</p>'));
+
+    var cats = [
+      { k: 'all', label: '全部', count: data.total },
+      { k: 'events', label: '日程', count: data.events.length },
+      { k: 'homework', label: '作业', count: data.homework.length },
+      { k: 'tasks', label: '任务', count: data.tasks.length },
+      { k: 'todos', label: '速记', count: data.todos.length }
+    ];
+    var kpiWrap = el('<div class="arc-kpis"></div>');
+    for (var ci = 0; ci < cats.length; ci++) {
+      (function (c) {
+        var btn = el('<button class="arc-kpi' + (archiveFilterCat === c.k ? ' on' : '') + '" type="button">'
+          + '<span class="arc-kpi-n">' + c.count + '</span>'
+          + '<span class="arc-kpi-l">' + esc(c.label) + '</span></button>');
+        btn.addEventListener('click', function () {
+          archiveFilterCat = c.k;
+          AR.Bridge.haptic('light', btn);
+          renderSettings();
+        });
+        kpiWrap.appendChild(btn);
+      })(cats[ci]);
+    }
+    box.appendChild(kpiWrap);
+
+    var items = [];
+    if (archiveFilterCat === 'all' || archiveFilterCat === 'events') {
+      for (var ei = 0; ei < data.events.length; ei++) {
+        var ev = data.events[ei];
+        var et = AR.Store.eventType ? AR.Store.eventType(ev.type) : { label: '日程', hex: '#5B8DEF' };
+        items.push({
+          cat: 'events', tag: '日程', hex: et.hex || '#5B8DEF',
+          title: ev.title || '未命名日程',
+          sub: (ev.date || '') + (ev.start ? (' ' + ev.start) : '') + (ev.star ? ' · ★' : ''),
+          rec: ev
+        });
+      }
+    }
+    if (archiveFilterCat === 'all' || archiveFilterCat === 'homework') {
+      for (var hi = 0; hi < data.homework.length; hi++) {
+        var hw = data.homework[hi];
+        var crs = hw.courseId && AR.Store.courseById ? AR.Store.courseById(hw.courseId) : null;
+        var doneDay = (AR.Store.taskDoneDay && hw.doneAt) ? AR.Store.taskDoneDay(hw) : (hw.doneAt ? fmtLocalDayIso(hw.doneAt) : (hw.date || ''));
+        items.push({
+          cat: 'homework', tag: '作业', hex: '#1FA8A0',
+          title: hw.text || '未命名作业',
+          sub: (crs ? (crs.name + ' · ') : '') + (doneDay ? ('完成于 ' + doneDay) : '已完成'),
+          rec: hw
+        });
+      }
+    }
+    if (archiveFilterCat === 'all' || archiveFilterCat === 'tasks') {
+      for (var ti = 0; ti < data.tasks.length; ti++) {
+        var tk = data.tasks[ti];
+        var totalDone = AR.Store.todoTotal ? AR.Store.todoTotal(tk) : 0;
+        items.push({
+          cat: 'tasks', tag: '任务', hex: '#7C6EE6',
+          title: tk.text || '未命名任务',
+          sub: '累计打卡 ' + totalDone + ((tk.goal && tk.goal.unit) ? tk.goal.unit : ' 次'),
+          rec: tk
+        });
+      }
+    }
+    if (archiveFilterCat === 'all' || archiveFilterCat === 'todos') {
+      for (var qi = 0; qi < data.todos.length; qi++) {
+        var qt = data.todos[qi];
+        items.push({
+          cat: 'todos', tag: '速记', hex: '#D9A22B',
+          title: qt.text || '待办速记',
+          sub: qt.at ? ('记于 ' + fmtLocalDayIso(qt.at)) : '已完成',
+          rec: qt
+        });
+      }
+    }
+
+    if (!items.length) {
+      box.appendChild(el('<p class="muted" style="margin-top:12px">这个分类下还没有归档条目。</p>'));
+      return panel('归档文件夹', box, 'archive');
+    }
+
+    var host = el('<div class="trash-list"></div>');
+    for (var idx = 0; idx < items.length; idx++) {
+      (function (it) {
+        var restoreLbl = (it.cat === 'homework' || it.cat === 'todos') ? '标为未完成' : '取消归档';
+        var row = el('<div class="cm-line">'
+          + '<span class="cm-tag" style="background:' + esc(it.hex) + '">' + esc(it.tag) + '</span>'
+          + '<span class="cm-name">' + esc(it.title)
+          + (it.sub ? ('<span class="cm-sub">' + esc(it.sub) + '</span>') : '') + '</span>'
+          + '<button class="chip-btn arc-restore" type="button">' + restoreLbl + '</button>'
+          + '<button class="chip-btn cm-type-act cm-type-del arc-del" type="button" title="移入回收站" aria-label="移入回收站">'
+          + '<svg class="ar-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/></svg></button></div>');
+        row.querySelector('.arc-restore').addEventListener('click', function () {
+          if (it.cat === 'events') {
+            var evCopy = Object.assign({}, it.rec, { archived: false });
+            AR.Store.saveEvent(evCopy);
+          } else if (it.cat === 'homework') {
+            AR.Store.setTaskDone(it.rec.id, false);
+          } else if (it.cat === 'tasks') {
+            AR.Store.todoUpsert({ id: it.rec.id, archived: false });
+          } else if (it.cat === 'todos') {
+            AR.Store.quickTodoToggle(it.rec.id, false);
+          }
+          AR.Bridge.haptic('medium', row);
+          AR.UI.toast('已恢复：' + it.title);
+          refreshAll();
+          renderSettings();
+        });
+        row.querySelector('.arc-del').addEventListener('click', function () {
+          AR.UI.confirmDanger({
+            title: '移入回收站？', sub: it.title,
+            text: '删除后会移入回收站，仍可在回收站里恢复。',
+            okLabel: '移入回收站',
+            onOk: function () {
+              if (it.cat === 'events') { AR.Store.removeEvent(it.rec.id); }
+              else if (it.cat === 'homework') { AR.Store.removeTask(it.rec.id); }
+              else if (it.cat === 'tasks') { AR.Store.todoRemove(it.rec.id); }
+              else if (it.cat === 'todos') { AR.Store.quickTodoRemove(it.rec.id); }
+              AR.Bridge.haptic('warn', row);
+              AR.UI.toast('已移入回收站：' + it.title);
+              refreshAll();
+              renderSettings();
+            }
+          });
+        });
+        host.appendChild(row);
+      })(items[idx]);
+    }
+    box.appendChild(host);
+    return panel('归档文件夹', box, 'archive');
+  }
+
   /**
-   * 回收站（v0.4.1）：所有软删除的东西都在这里，任何一项都能恢复原样。
+   * 回收站（v0.4.1 / 二级页）：所有软删除的东西都在这里，任何一项都能恢复原样。
    * 「清空回收站」才是真删（墓碑保留，所以旧存档导入回来也不会复活）。
    */
   function panelTrash() {
@@ -5040,14 +5350,15 @@ function renderLongTaskList(host) {
     var host = el('<div class="trash-list"></div>');
     for (var i = 0; i < list.length; i++) {
       (function (it) {
-        var when = String(it.deletedAt || '').slice(5, 16).replace('T', ' ');
+        var when = fmtLocalShortDt(it.deletedAt);
         var row = el('<div class="cm-line">'
           + '<span class="cm-tag trash-tag">' + esc(it.label) + '</span>'
           + '<span class="cm-name">' + esc(it.title || '')
           + '<span class="cm-sub">' + esc(it.sub || '') + (when ? (it.sub ? ' · ' : '') + '删于 ' + when : '') + '</span></span>'
           + '<button class="chip-btn trash-back" type="button">恢复</button></div>');
         row.querySelector('.trash-back').addEventListener('click', function () {
-          AR.Store.restore(it.entity, it.id, it.parentId);
+          var ok = AR.Store.restore(it.entity, it.id, it.parentId);
+          if (!ok) { AR.UI.toast('无法恢复：关联记录不存在或已删除'); return; }
           AR.Bridge.haptic('medium', row);
           AR.UI.toast('已恢复：' + (it.title || ''));
           refreshAll();

@@ -2,7 +2,7 @@
 (function () {
   'use strict';
   if (document.getElementById('whRoot')) { return; }
-  var tpl = "<div class=\"wh-root\" id=\"whRoot\" hidden>\n\n  <section class=\"screen lock\" id=\"s-lock\" hidden>\n    <button type=\"button\" class=\"lock-cancel\" id=\"lockCancel\">取消</button>\n    <div class=\"icn\">✦</div>\n    <div style=\"text-align:center\"><h2 id=\"lockTitle\">输入 PIN</h2><p id=\"lockSub\">Whisper 已上锁</p></div>\n    <div class=\"pin\" id=\"pinDots\"></div>\n    <div class=\"pad\" id=\"pad\"></div>\n    <button class=\"linkrow\" id=\"bioBtn\">使用生物识别</button>\n    <button class=\"linkrow\" id=\"skipBtn\" style=\"color:var(--w-mid)\">先不设锁，直接进入</button>\n  </section>\n\n  <section class=\"screen\" id=\"s-shelf\" hidden>\n    <div class=\"topbar\">\n      <button class=\"btn\" id=\"shBack\">‹</button>\n      <span style=\"width:68px;flex:0 0 auto\"></span>\n      <div class=\"title\"><b id=\"shTitle\" style=\"font-family:var(--font-serif);font-size:17px;letter-spacing:.6px\">Whisper</b><span id=\"shSub\"></span></div>\n      <button class=\"btn\" id=\"shSearch\">⌕</button>\n      <button class=\"btn\" id=\"shRecall\" title=\"回顾\">◷</button>\n      <button class=\"btn\" id=\"shNew\">＋</button>\n    </div>\n    <div class=\"pullhint\" id=\"shPullHint\">下拉同步日记</div>\n    <div class=\"scroll\" id=\"shBody\"><div class=\"shelf\" id=\"shelfList\"></div></div>\n  </section>\n\n  <section class=\"screen\" id=\"s-whisper\" hidden>\n    <div class=\"topbar\">\n      <button class=\"btn\" id=\"wBack\">‹</button>\n      <div class=\"title\"><b id=\"wTitle\" style=\"font-family:var(--font-serif);font-size:21px;letter-spacing:.5px;max-width:250px\">—</b><span id=\"wSub\" style=\"display:none\"></span></div>\n      <button class=\"btn\" id=\"wMenu\">⋯</button>\n    </div>\n    <div class=\"wh-filter-bar\" id=\"wFilterBar\" hidden></div>\n    <div class=\"pullhint\" id=\"pullHint\">下拉写一条</div>\n    <div class=\"scroll\" id=\"wBody\"></div>\n    <button class=\"fab\" id=\"wWrite\">✎</button>\n    <div class=\"wh-sel-bar\" id=\"wSelBar\" hidden><button type=\"button\" class=\"sel-btn\" id=\"wSelCancel\">取消</button><span class=\"sel-count\" id=\"wSelCount\">已选 0 条</span><button type=\"button\" class=\"sel-btn\" id=\"wSelAll\">全选</button><button type=\"button\" class=\"sel-go\" id=\"wSelGo\" disabled>生成图片</button></div>\n  </section>\n\n  <section class=\"screen composer\" id=\"s-composer\" hidden>\n    <div class=\"topbar\">\n      <button class=\"btn\" id=\"cCancel\">✕</button>\n      <div class=\"title\"><b>写一条</b><span id=\"cWhen\"></span></div>\n      <button class=\"btn\" id=\"cSave\">✓</button>\n    </div>\n    <div class=\"body\">\n      <textarea id=\"cText\"></textarea>\n      <div class=\"md-preview md-body\" id=\"cMdPrev\" hidden></div>\n      <div class=\"md-bar\" id=\"cMdBar\"></div>\n      <div class=\"media-bar\"><button class=\"media-pick\" type=\"button\" id=\"cImgBtn\">添加图片</button><input type=\"file\" id=\"cImgIn\" accept=\"image/*\" multiple style=\"display:none\"></div>\n      <div class=\"media-draft\" id=\"cMediaList\"></div>\n      <div class=\"meta\">\n        <div class=\"field\" style=\"margin-top:0\">Persona</div>\n        <div class=\"personachips\" id=\"cPersona\"></div>\n        <div class=\"field\">写进</div>\n        <div class=\"personachips\" id=\"cBook\"></div>\n        <button class=\"save\" id=\"cSave2\">保存</button>\n      </div>\n    </div>\n  </section>\n\n  <section class=\"screen\" id=\"s-search\" hidden>\n    <div class=\"topbar\"><button class=\"btn\" id=\"srBack\">‹</button><div class=\"title\"><b>搜索</b><span id=\"srSub\">当前本</span></div><button class=\"btn\" id=\"srScope\" style=\"width:auto;padding:0 8px;font-size:11.5px;color:var(--w-a2)\">当前本</button></div>\n    <div class=\"searchbar\"><input id=\"srInput\" placeholder=\"搜标题或正文…\" autocomplete=\"off\"><button class=\"x\" id=\"srClear\">✕</button></div>\n    <div class=\"scroll\"><div class=\"sres\" id=\"srBody\"></div></div>\n  </section>\n\n  <section class=\"screen\" id=\"s-trash\" hidden>\n    <div class=\"topbar\"><button class=\"btn\" id=\"trBack\">‹</button><div class=\"title\"><b>回收站</b><span id=\"trSub\"></span></div><button class=\"btn\" id=\"trClear\">清空</button></div>\n    <div class=\"scroll\"><div class=\"trash\" id=\"trBody\"></div></div>\n  </section>\n\n  <section class=\"screen\" id=\"s-recall\" hidden>\n    <div class=\"topbar\"><button class=\"btn\" id=\"rcBack\">‹</button><div class=\"title\"><b style=\"font-size:24px;letter-spacing:.6px\">回顾</b><span style=\"display:none\"></span></div><span style=\"width:30px\"></span></div>\n    <div class=\"scroll\"><div class=\"recall\" id=\"rcBody\"></div></div>\n  </section>\n\n  <div class=\"toc-mask\" id=\"tocMask\"></div>\n  <div class=\"toc from-right\" id=\"toc\"><div class=\"th\"><div class=\"tt\"><b>目录</b><span id=\"tocSub\"></span></div><button class=\"tc\" id=\"tocClose\">✕</button></div><div class=\"tl\" id=\"tocList\"></div></div>\n\n  <div class=\"sheet-mask\" id=\"mask\"></div>\n  <div class=\"sheet\" id=\"sheet\"></div>\n  <div class=\"wh-lightbox\" id=\"whLightbox\" hidden><div class=\"wh-lb-bg\" id=\"lbBg\"></div><div class=\"wh-lb-top\"><span id=\"lbTitle\"></span><button type=\"button\" id=\"lbSave\">保存原图</button><button type=\"button\" id=\"lbClose\">关闭</button></div><div class=\"wh-lb-stage\" id=\"lbStage\"><img id=\"lbImg\" alt=\"\"></div><div class=\"wh-lb-nav\"><button type=\"button\" id=\"lbPrev\">‹ 上一张</button><button type=\"button\" id=\"lbNext\">下一张 ›</button></div></div>\n  <div class=\"toast\" id=\"toast\"></div></div>";
+  var tpl = "<div class=\"wh-root\" id=\"whRoot\" hidden>\n\n  <section class=\"screen lock\" id=\"s-lock\" hidden>\n    <button type=\"button\" class=\"lock-cancel\" id=\"lockCancel\">取消</button>\n    <div class=\"icn\">✦</div>\n    <div style=\"text-align:center\"><h2 id=\"lockTitle\">输入 PIN</h2><p id=\"lockSub\">Whisper 已上锁</p></div>\n    <div class=\"pin\" id=\"pinDots\"></div>\n    <div class=\"pad\" id=\"pad\"></div>\n    <button class=\"linkrow\" id=\"bioBtn\">使用生物识别</button>\n    <button class=\"linkrow\" id=\"skipBtn\" style=\"color:var(--w-mid)\">先不设锁，直接进入</button>\n  </section>\n\n  <section class=\"screen\" id=\"s-shelf\" hidden>\n    <div class=\"topbar\">\n      <button class=\"btn\" id=\"shBack\">‹</button>\n      <span style=\"width:68px;flex:0 0 auto\"></span>\n      <div class=\"title\"><b id=\"shTitle\" style=\"font-family:var(--font-serif);font-size:17px;letter-spacing:.6px\">Whisper</b><span id=\"shSub\"></span></div>\n      <button class=\"btn\" id=\"shSearch\">⌕</button>\n      <button class=\"btn\" id=\"shRecall\" title=\"回顾\">◷</button>\n      <button class=\"btn\" id=\"shNew\">＋</button>\n    </div>\n    <div class=\"pullhint\" id=\"shPullHint\">下拉同步日记</div>\n    <div class=\"scroll\" id=\"shBody\"><div class=\"shelf\" id=\"shelfList\"></div></div>\n  </section>\n\n  <section class=\"screen\" id=\"s-whisper\" hidden>\n    <div class=\"topbar\">\n      <button class=\"btn\" id=\"wBack\">‹</button>\n      <div class=\"title\"><b id=\"wTitle\" style=\"font-family:var(--font-serif);font-size:21px;letter-spacing:.5px;max-width:250px\">—</b><span id=\"wSub\" style=\"display:none\"></span></div>\n      <button class=\"btn\" id=\"wMenu\">⋯</button>\n    </div>\n    <div class=\"wh-filter-bar\" id=\"wFilterBar\" hidden></div>\n    <div class=\"pullhint\" id=\"pullHint\">下拉写一条</div>\n    <div class=\"scroll\" id=\"wBody\"></div>\n    <button class=\"fab\" id=\"wWrite\">✎</button>\n    <div class=\"wh-sel-bar\" id=\"wSelBar\" hidden><button type=\"button\" class=\"sel-btn\" id=\"wSelCancel\">取消</button><span class=\"sel-count\" id=\"wSelCount\">已选 0 条</span><button type=\"button\" class=\"sel-btn\" id=\"wSelAll\">全选</button><button type=\"button\" class=\"sel-go\" id=\"wSelGo\" disabled>生成图片</button></div>\n  </section>\n\n  <section class=\"screen composer\" id=\"s-composer\" hidden>\n    <div class=\"topbar\">\n      <button class=\"btn\" id=\"cCancel\">✕</button>\n      <div class=\"title\"><b>写一条</b><span id=\"cWhen\"></span></div>\n      <button class=\"btn\" id=\"cSave\">✓</button>\n    </div>\n    <div class=\"body\">\n      <textarea id=\"cText\"></textarea>\n      <div class=\"md-preview md-body\" id=\"cMdPrev\" hidden></div>\n      <div class=\"md-bar\" id=\"cMdBar\"></div>\n      <div class=\"media-bar\"><button class=\"media-pick\" type=\"button\" id=\"cImgBtn\">添加图片</button><input type=\"file\" id=\"cImgIn\" accept=\"image/*\" multiple style=\"display:none\"></div>\n      <div class=\"media-draft\" id=\"cMediaList\"></div>\n      <div class=\"meta\">\n        <div class=\"field\" style=\"margin-top:0\">Persona</div>\n        <div class=\"personachips\" id=\"cPersona\"></div>\n        <div class=\"field\">写进</div>\n        <div class=\"personachips\" id=\"cBook\"></div>\n        <button class=\"save\" id=\"cSave2\">保存</button>\n      </div>\n    </div>\n  </section>\n\n  <section class=\"screen\" id=\"s-search\" hidden>\n    <div class=\"topbar\"><button class=\"btn\" id=\"srBack\">‹</button><div class=\"title\"><b>搜索</b><span id=\"srSub\">当前本</span></div><button class=\"btn\" id=\"srScope\" style=\"width:auto;padding:0 8px;font-size:11.5px;color:var(--w-a2)\">当前本</button></div>\n    <div class=\"searchbar\"><input id=\"srInput\" placeholder=\"搜标题或正文…\" autocomplete=\"off\"><button class=\"x\" id=\"srClear\">✕</button></div>\n    <div class=\"scroll\"><div class=\"sres\" id=\"srBody\"></div></div>\n  </section>\n\n  <section class=\"screen\" id=\"s-trash\" hidden>\n    <div class=\"topbar\"><button class=\"btn\" id=\"trBack\">‹</button><div class=\"title\"><b>回收站</b><span id=\"trSub\"></span></div><button class=\"btn\" id=\"trClear\">清空</button></div>\n    <div class=\"scroll\"><div class=\"trash\" id=\"trBody\"></div></div>\n  </section>\n\n  <section class=\"screen\" id=\"s-recall\" hidden>\n    <div class=\"topbar\"><button class=\"btn\" id=\"rcBack\">‹</button><div class=\"title\"><b style=\"font-size:24px;letter-spacing:.6px\">回顾</b><span style=\"display:none\"></span></div><span style=\"width:30px\"></span></div>\n    <div class=\"scroll\"><div class=\"recall\" id=\"rcBody\"></div></div>\n  </section>\n\n  <div class=\"toc-mask\" id=\"tocMask\"></div>\n  <div class=\"toc from-right\" id=\"toc\"><div class=\"th\"><div class=\"tt\"><b>目录</b><span id=\"tocSub\"></span></div><div class=\"toc-acts\"><button type=\"button\" class=\"tc toc-mode\" id=\"tocModeBtn\" title=\"切到月历视图\" aria-label=\"切到月历视图\"><svg class=\"toc-svg ico-cal\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.85\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><rect x=\"3\" y=\"4.5\" width=\"18\" height=\"16.5\" rx=\"2.5\"/><path d=\"M8 2.5v3.5M16 2.5v3.5M3 9.5h18\"/><circle cx=\"8.5\" cy=\"14\" r=\"1\" fill=\"currentColor\" stroke=\"none\"/><circle cx=\"12\" cy=\"14\" r=\"1\" fill=\"currentColor\" stroke=\"none\"/><circle cx=\"15.5\" cy=\"14\" r=\"1\" fill=\"currentColor\" stroke=\"none\"/><circle cx=\"8.5\" cy=\"17.5\" r=\"1\" fill=\"currentColor\" stroke=\"none\"/><circle cx=\"12\" cy=\"17.5\" r=\"1\" fill=\"currentColor\" stroke=\"none\"/></svg><svg class=\"toc-svg ico-list\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.85\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M9 6.5h11M9 12h11M9 17.5h11\"/><circle cx=\"4.5\" cy=\"6.5\" r=\"1.2\" fill=\"currentColor\" stroke=\"none\"/><circle cx=\"4.5\" cy=\"12\" r=\"1.2\" fill=\"currentColor\" stroke=\"none\"/><circle cx=\"4.5\" cy=\"17.5\" r=\"1.2\" fill=\"currentColor\" stroke=\"none\"/></svg></button><button type=\"button\" class=\"tc\" id=\"tocClose\" title=\"关闭目录\" aria-label=\"关闭目录\">✕</button></div></div><div class=\"tl\" id=\"tocList\"></div></div>\n\n  <div class=\"sheet-mask\" id=\"mask\"></div>\n  <div class=\"sheet\" id=\"sheet\"></div>\n  <div class=\"wh-lightbox\" id=\"whLightbox\" hidden><div class=\"wh-lb-bg\" id=\"lbBg\"></div><div class=\"wh-lb-top\"><span id=\"lbTitle\"></span><button type=\"button\" id=\"lbSave\">保存原图</button><button type=\"button\" id=\"lbClose\">关闭</button></div><div class=\"wh-lb-stage\" id=\"lbStage\"><img id=\"lbImg\" alt=\"\"></div><div class=\"wh-lb-nav\"><button type=\"button\" id=\"lbPrev\">‹ 上一张</button><button type=\"button\" id=\"lbNext\">下一张 ›</button></div></div>\n  <div class=\"toast\" id=\"toast\"></div></div>";
   var holder = document.createElement('div');
   holder.innerHTML = tpl;
   var node = holder.firstChild;
@@ -765,7 +765,7 @@
       fr.onload = function () {
         var dataUrl = String(fr.result || '');
         if (dataUrl.indexOf('data:image/') !== 0) {
-          reject(new Error('不是有效的图片格式'));
+          reject(new Error('不是有效的图片格式:/'));
           return;
         }
         measureDataUrl(dataUrl).then(function (dim) {
@@ -925,6 +925,12 @@
     move: '<path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>',
     clock: '<circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/>',
     'export': '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/>',
+    'import': '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/>',
+    toc: '<path d="M4 6h16M4 12h10M4 18h14"/>',
+    search: '<circle cx="11" cy="11" r="7"/><path d="M21 21l-4.35-4.35"/>',
+    sort: '<path d="M7 4v16M7 20l-3-3M7 20l3-3M17 20V4M17 4l-3 3M17 4l3 3"/>',
+    settings: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>',
+    book: '<path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/>',
     trash: '<polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/>',
     palette: '<circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 0 0 18z" fill="currentColor" fill-opacity=".28"/>',
     lock: '<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>'
@@ -1415,6 +1421,9 @@
     if ($('pinDots')) { $('pinDots').classList.remove('shake'); }
     var ui = refreshLockUI();
     renderPin();
+    try {
+      if (document.activeElement && document.activeElement.blur) { document.activeElement.blur(); }
+    } catch (eBlur) { }
     show('lock');
     if (!ui.isSetting && S.lock.enabled && ui.bioAvail && !bioTried) {
       bioTried = true;
@@ -1422,6 +1431,17 @@
     }
   }
   function renderPin() { var h = ''; for (var i = 0; i < 6; i++) { h += '<i' + (i < pin.length ? ' class="on"' : '') + '></i>'; } $('pinDots').innerHTML = h; }
+  function flashPadKey(k) {
+    var pad = $('pad');
+    if (!pad) { return; }
+    var btn = pad.querySelector('button[data-k="' + k + '"]');
+    if (!btn) { return; }
+    btn.classList.remove('kb-hit');
+    void btn.offsetWidth;
+    btn.classList.add('kb-hit');
+    if (btn.__kbT) { clearTimeout(btn.__kbT); }
+    btn.__kbT = setTimeout(function () { btn.classList.remove('kb-hit'); btn.__kbT = null; }, 130);
+  }
   function pushPinDigit(k) {
     if (pinBusy || pin.length >= 6) { return; }
     pin += k;
@@ -1466,24 +1486,39 @@
   if ($('lockCancel')) {
     $('lockCancel').addEventListener('click', function () { backStep(); });
   }
+  function pinDigitFromKeyEvent(ev) {
+    var key = ev.key || '';
+    if (key.length === 1) {
+      if (key >= '0' && key <= '9') { return key; }
+      var cc = key.charCodeAt(0);
+      if (cc >= 0xFF10 && cc <= 0xFF19) { return String(cc - 0xFF10); }
+    }
+    var code = ev.code || '';
+    if (!ev.shiftKey && /^Digit([0-9])$/.test(code)) { return code.charAt(5); }
+    if (/^Numpad([0-9])$/.test(code)) { return code.charAt(6); }
+    return '';
+  }
   if (typeof document !== 'undefined' && document.addEventListener) {
     document.addEventListener('keydown', function (ev) {
-      if (currentScreen() !== 'lock') { return; }
+      if (!whRoot || whRoot.hidden || currentScreen() !== 'lock') { return; }
       if (mask && mask.classList.contains('on')) { return; }
       if (ev.ctrlKey || ev.metaKey || ev.altKey) { return; }
       var tag = ev.target && ev.target.tagName ? String(ev.target.tagName).toUpperCase() : '';
       if (tag === 'INPUT' || tag === 'TEXTAREA') { return; }
-      if (ev.key >= '0' && ev.key <= '9' && ev.key.length === 1) {
+      var digit = pinDigitFromKeyEvent(ev);
+      if (digit) {
         ev.preventDefault();
-        pushPinDigit(ev.key);
+        flashPadKey(digit);
+        pushPinDigit(digit);
         return;
       }
-      if (ev.key === 'Backspace' || ev.key === 'Delete') {
+      if (ev.key === 'Backspace' || ev.key === 'Delete' || ev.code === 'Backspace' || ev.code === 'Delete') {
         ev.preventDefault();
+        flashPadKey('del');
         if (!pinBusy && pin.length > 0) { pin = pin.slice(0, -1); renderPin(); }
         return;
       }
-      if (ev.key === 'Escape') {
+      if (ev.key === 'Escape' || ev.code === 'Escape') {
         ev.preventDefault();
         if (ev.stopImmediatePropagation) { ev.stopImmediatePropagation(); }
         ev.stopPropagation();
@@ -2170,37 +2205,212 @@
   function getPath(path) { var p = path.split('.'), v = S.theme; for (var i = 0; i < p.length; i++) { v = v[p[i]]; } return v; }
   function setPath(path, val) { var p = path.split('.'), v = S.theme; for (var i = 0; i < p.length - 1; i++) { v = v[p[i]]; } v[p[p.length - 1]] = val; }
 
-  /* ── 目录抽屉 ── */
-  var tocState = { open: false, dir: 'right', day: '' };
-  function tocList() {
+  /* ── 目录抽屉（双视图：原版时间轴 ⇄ 迷你月历网格 + 旋钮图标 / 内容区纯淡入） ── */
+  var tocState = { open: false, dir: 'right', day: '', bookId: '', collapsedYm: {}, calYm: '', calPick: false };
+  var tocViewAnim = null;
+
+  function getTocMode() {
+    return (S && S.opts && S.opts.tocMode === 'calendar') ? 'calendar' : 'timeline';
+  }
+  function updateTocModeBtn() {
+    var btn = $('tocModeBtn');
+    if (!btn) { return; }
+    var isCal = getTocMode() === 'calendar';
+    btn.classList.toggle('is-cal', isCal);
+    var tip = isCal ? '切回时间轴列表' : '切到月历视图';
+    btn.title = tip;
+    btn.setAttribute('aria-label', tip);
+  }
+  function playTocViewAnim(dirHint) {
+    if (!dirHint || lbReducedMotion()) { return; }
+    var tl = $('tocList');
+    if (!tl || !tl.animate) { return; }
+    if (tocViewAnim) { try { tocViewAnim.cancel(); } catch (e) { } tocViewAnim = null; }
+    tocViewAnim = tl.animate(
+      [{ opacity: 0 }, { opacity: 1 }],
+      { duration: 175, easing: 'ease-out' }
+    );
+    tocViewAnim.onfinish = function () { tocViewAnim = null; };
+  }
+  function tocData() {
     var curB = bookById(S.last.bid);
     var b = (curB && isBookVisible(curB)) ? curB : visibleBooks()[0];
-    if (!b) {
+    if (!b) { return { book: null, list: [], gs: [], byDay: {}, byYm: {}, yms: [], years: [] }; }
+    var list = entriesOf(b.id).filter(function (e) { return S.opts.filter === 'all' || e.pid === S.opts.filter; });
+    var gs = groupByDay(list);
+    var byDay = {}, byYm = {}, yms = [], years = [], ymSeen = {}, ySeen = {};
+    for (var i = 0; i < gs.length; i++) {
+      var g = gs[i];
+      var ym = g.d.slice(0, 7);
+      var yr = g.d.slice(0, 4);
+      byDay[g.d] = g;
+      if (!byYm[ym]) { byYm[ym] = []; }
+      byYm[ym].push(g);
+      if (!ymSeen[ym]) { ymSeen[ym] = 1; yms.push(ym); }
+      if (!ySeen[yr]) { ySeen[yr] = 1; years.push(yr); }
+    }
+    return { book: b, list: list, gs: gs, byDay: byDay, byYm: byYm, yms: yms, years: years };
+  }
+  function tocList() {
+    var data = tocData();
+    if (!data.book) {
       $('tocSub').textContent = '0 本';
       return '<div class="m">还没有日记本</div>';
     }
-    var list = entriesOf(b.id).filter(function (e) { return S.opts.filter === 'all' || e.pid === S.opts.filter; });
-    var gs = groupByDay(list), h = '', lastM = '';
-    $('tocSub').textContent = b.name + ' · ' + gs.length + ' 天 · ' + list.length + ' 条';
+    $('tocSub').textContent = data.book.name + ' · ' + data.gs.length + ' 天 · ' + data.list.length + ' 条';
+    if (!data.gs.length) { return '<div class="m">这本还没有内容</div>'; }
+
     var todayKey = new Date().getFullYear() + '-' + p2(new Date().getMonth() + 1) + '-' + p2(new Date().getDate());
-    gs.forEach(function (g) {
-      var m = g.d.slice(0, 7);
-      if (m !== lastM) {
-        lastM = m;
-        h += '<div class="m">' + m.slice(0, 4) + ' 年 ' + Number(m.slice(5, 7)) + ' 月</div>';
+    var mode = getTocMode();
+
+    if (mode === 'calendar') {
+      var calYm = (tocState.calYm && data.byYm[tocState.calYm]) ? tocState.calYm : data.yms[0];
+      tocState.calYm = calYm;
+      var idx = data.yms.indexOf(calYm);
+      var hasNewer = idx > 0;
+      var hasOlder = idx >= 0 && idx < data.yms.length - 1;
+      var y = Number(calYm.slice(0, 4));
+      var m = Number(calYm.slice(5, 7));
+
+      var ch = '<div class="toc-cal">';
+      ch += '<div class="toc-cal-nav">'
+        + '<button type="button" class="toc-cnav" data-cnav="prev"' + (hasOlder ? '' : ' disabled') + ' title="上个月">‹</button>'
+        + '<button type="button" class="toc-ctitle" data-ctitle="1">' + y + ' 年 ' + m + ' 月 ▾</button>'
+        + '<button type="button" class="toc-cnav" data-cnav="next"' + (hasNewer ? '' : ' disabled') + ' title="下个月">›</button>'
+        + '</div>';
+
+      if (tocState.calPick) {
+        ch += '<div class="toc-ym-pick">';
+        for (var yi = 0; yi < data.years.length; yi++) {
+          var yr = data.years[yi];
+          ch += '<div class="toc-ym-yr">' + yr + ' 年</div><div class="toc-ym-grid">';
+          for (var mo = 1; mo <= 12; mo++) {
+            var k = yr + '-' + p2(mo);
+            var cnt = data.byYm[k] ? data.byYm[k].length : 0;
+            var on = k === calYm;
+            ch += '<button type="button" class="toc-ym-btn' + (on ? ' on' : '') + (cnt ? '' : ' off') + '" data-pickym="' + k + '"' + (cnt ? '' : ' disabled') + '>' + mo + '月</button>';
+          }
+          ch += '</div>';
+        }
+        ch += '</div></div>';
+        return ch;
       }
-      var dd = Number(g.d.slice(8, 10));
-      var cls = 'day' + (tocState.day === g.d ? ' cur' : '') + (g.d === todayKey ? ' today' : '');
-      h += '<button class="' + cls + '" data-day="' + g.d + '">'
-        + '<span class="dd">' + dd + ' 日</span><span class="w">' + weekday(g.d) + '</span>'
-        + '<span class="n">' + g.items.length + ' 条</span></button>';
+
+      ch += '<div class="toc-cal-wk"><i>一</i><i>二</i><i>三</i><i>四</i><i>五</i><i>六</i><i>日</i></div>';
+      var firstDow = (new Date(y, m - 1, 1).getDay() + 6) % 7;
+      var dim = new Date(y, m, 0).getDate();
+      ch += '<div class="toc-cal-grid">';
+      for (var pad = 0; pad < firstDow; pad++) { ch += '<span class="toc-cal-empty"></span>'; }
+      for (var d = 1; d <= dim; d++) {
+        var dk = calYm + '-' + p2(d);
+        var rec = data.byDay[dk];
+        var isCur = dk === tocState.day;
+        var isTd = dk === todayKey;
+        var dots = rec ? Math.min(3, rec.items.length) : 0;
+        var dotH = '<span class="toc-cal-dots">';
+        for (var di = 0; di < dots; di++) { dotH += '<i></i>'; }
+        dotH += '</span>';
+        ch += '<button type="button" class="toc-cal-cell' + (rec ? ' has' : ' off') + (isCur ? ' cur' : '') + (isTd ? ' today' : '') + '"'
+          + (rec ? (' data-day="' + dk + '"') : ' disabled') + '>'
+          + '<span class="toc-cd-n">' + d + '</span>' + dotH + '</button>';
+      }
+      ch += '</div>';
+      var mList = data.byYm[calYm] || [];
+      var mEntries = 0;
+      for (var mi = 0; mi < mList.length; mi++) { mEntries += mList[mi].items.length; }
+      ch += '<div class="toc-cal-foot"><span>本月 ' + mList.length + ' 天 · ' + mEntries + ' 条</span>'
+        + '<button type="button" class="toc-cal-latest" data-day="' + data.gs[0].d + '">回最新</button></div>';
+      ch += '</div>';
+      return ch;
+    }
+
+    /* 时间轴视图：完整保留原版无框书卷样式（月份细分割线 + 原生 .day 行），点月份线原地平滑折叠/展开 */
+    var h = '';
+    for (var ymI = 0; ymI < data.yms.length; ymI++) {
+      var ymKey = data.yms[ymI];
+      var mDays = data.byYm[ymKey] || [];
+      var isFolded = !!tocState.collapsedYm[ymKey];
+      h += '<button type="button" class="m m-toggle' + (isFolded ? ' folded' : '') + '" data-toc-ym="' + ymKey + '" aria-expanded="' + (isFolded ? 'false' : 'true') + '">'
+        + '<span>' + ymKey.slice(0, 4) + ' 年 ' + Number(ymKey.slice(5, 7)) + ' 月</span>'
+        + '<em class="m-cnt">' + mDays.length + ' 天</em>'
+        + '</button>';
+      h += '<div class="toc-macc' + (isFolded ? ' folded' : '') + '" data-toc-acc="' + ymKey + '"><div class="toc-macc-in">';
+      for (var md = 0; md < mDays.length; md++) {
+        var g = mDays[md];
+        var dd = Number(g.d.slice(8, 10));
+        var cls = 'day' + (tocState.day === g.d ? ' cur' : '') + (g.d === todayKey ? ' today' : '');
+        h += '<button type="button" class="' + cls + '" data-day="' + g.d + '">'
+          + '<span class="dd">' + dd + ' 日</span><span class="w">' + weekday(g.d) + '</span>'
+          + '<span class="n">' + g.items.length + ' 条</span></button>';
+      }
+      h += '</div></div>';
+    }
+    return h;
+  }
+  function renderTocBody(scrollToCur, animDir) {
+    updateTocModeBtn();
+    var tl = $('tocList');
+    if (!tl) { return; }
+    tl.innerHTML = tocList();
+    if (scrollToCur) {
+      var cur = tl.querySelector('.day.cur');
+      if (cur) {
+        var cr = cur.getBoundingClientRect();
+        var tr = tl.getBoundingClientRect();
+        tl.scrollTop += (cr.top - tr.top) - (tl.clientHeight - cr.height) / 2;
+      }
+    }
+    Array.prototype.forEach.call(tl.querySelectorAll('[data-day]'), function (b) {
+      b.onclick = function () { if (tocDragSuppressClick) { return; } gotoDay(b.getAttribute('data-day')); };
     });
-    return h || '<div class="m">这本还没有内容</div>';
+    Array.prototype.forEach.call(tl.querySelectorAll('[data-toc-ym]'), function (b) {
+      b.onclick = function () {
+        if (tocDragSuppressClick) { return; }
+        var k = b.getAttribute('data-toc-ym');
+        var nextFolded = !tocState.collapsedYm[k];
+        tocState.collapsedYm[k] = nextFolded;
+        b.classList.toggle('folded', nextFolded);
+        b.setAttribute('aria-expanded', nextFolded ? 'false' : 'true');
+        var acc = tl.querySelector('[data-toc-acc="' + k + '"]');
+        if (acc) { acc.classList.toggle('folded', nextFolded); }
+      };
+    });
+    Array.prototype.forEach.call(tl.querySelectorAll('[data-cnav]'), function (b) {
+      b.onclick = function () {
+        if (tocDragSuppressClick) { return; }
+        var d = tocData();
+        var idx = d.yms.indexOf(tocState.calYm);
+        if (idx < 0) { return; }
+        var dir = b.getAttribute('data-cnav');
+        if (dir === 'prev' && idx < d.yms.length - 1) { tocState.calYm = d.yms[idx + 1]; }
+        else if (dir === 'next' && idx > 0) { tocState.calYm = d.yms[idx - 1]; }
+        else { return; }
+        tocState.calPick = false;
+        renderTocBody(false, dir === 'prev' ? 'out' : 'in');
+      };
+    });
+    var ct = tl.querySelector('[data-ctitle]');
+    if (ct) {
+      ct.onclick = function () {
+        if (tocDragSuppressClick) { return; }
+        tocState.calPick = !tocState.calPick;
+        renderTocBody(false, tocState.calPick ? 'in' : 'out');
+      };
+    }
+    Array.prototype.forEach.call(tl.querySelectorAll('[data-pickym]'), function (b) {
+      b.onclick = function () {
+        if (tocDragSuppressClick) { return; }
+        tocState.calYm = b.getAttribute('data-pickym');
+        tocState.calPick = false;
+        renderTocBody(false, 'out');
+      };
+    });
+    if (animDir) { playTocViewAnim(animDir); }
   }
   function tocWidth() {
     var el = $('toc');
     var w = el ? el.offsetWidth : 0;
-    return w > 40 ? w : Math.min(214, Math.round(window.innerWidth * 0.52));
+    return w > 40 ? w : Math.min(252, Math.round(window.innerWidth * 0.64));
   }
   var tocRaf = 0, tocPending = null, tocDragSuppressClick = false;
   function cancelTocRaf() {
@@ -2232,17 +2442,20 @@
       var r = days[i].getBoundingClientRect();
       if (r.height > 0 && r.bottom > 120) { tocState.day = days[i].getAttribute('data-day'); break; }
     }
-    $('tocList').innerHTML = tocList();
-    var cur = $('tocList').querySelector('.day.cur');
-    if (cur) {
-      var tl = $('tocList');
-      var cr = cur.getBoundingClientRect();
-      var tr = tl.getBoundingClientRect();
-      tl.scrollTop += (cr.top - tr.top) - (tl.clientHeight - cr.height) / 2;
+    tocState.calPick = false;
+    var curBook = tocData().book;
+    var curBid = curBook ? curBook.id : '';
+    if (tocState.bookId !== curBid) {
+      tocState.bookId = curBid;
+      tocState.collapsedYm = {};
+      tocState.calYm = '';
     }
-    Array.prototype.forEach.call($('tocList').querySelectorAll('[data-day]'), function (b) {
-      b.onclick = function () { if (tocDragSuppressClick) { return; } gotoDay(b.getAttribute('data-day')); };
-    });
+    if (tocState.day) {
+      var ymCur = tocState.day.slice(0, 7);
+      tocState.collapsedYm[ymCur] = false;
+      tocState.calYm = ymCur;
+    }
+    renderTocBody(true);
     el.classList.add('noanim');
     el.classList.remove('from-left', 'from-right');
     el.classList.add(d === 'left' ? 'from-left' : 'from-right');
@@ -2323,6 +2536,15 @@
     closeToc();
   });
   $('tocClose').addEventListener('click', closeToc);
+  if ($('tocModeBtn')) {
+    $('tocModeBtn').addEventListener('click', function () {
+      var toCal = getTocMode() !== 'calendar';
+      S.opts.tocMode = toCal ? 'calendar' : 'timeline';
+      tocState.calPick = false;
+      save();
+      renderTocBody(!toCal, toCal ? 'in' : 'out');
+    });
+  }
 
   /* 横滑：跟手拖（触摸 + 指针），往哪滑就从哪侧出来；打开后支持反向滑关 */
   (function () {
@@ -5446,30 +5668,41 @@
     var curB = bookById(S.last.bid);
     var b = (curB && isBookVisible(curB)) ? curB : visibleBooks()[0];
     if (!b) {
-      openSheet('<h3>Whisper</h3><button class="row" data-act="search">搜索<span class="r">›</span></button><button class="row" data-act="recall">回顾<span class="r">›</span></button><button class="row" data-act="import">导入日记本<span class="r">›</span></button><button class="row" data-act="settings">设置<span class="r">›</span></button>', function () {
+      openSheet('<h3>Whisper</h3>'
+        + '<button class="row" data-act="search"><span class="ico">' + svgIco('search') + '</span>搜索<span class="r">›</span></button>'
+        + '<button class="row" data-act="recall"><span class="ico">' + svgIco('clock') + '</span>回顾<span class="r">›</span></button>'
+        + '<button class="row" data-act="import"><span class="ico">' + svgIco('import') + '</span>导入日记本<span class="r">›</span></button>'
+        + '<button class="row" data-act="settings"><span class="ico">' + svgIco('settings') + '</span>设置<span class="r">›</span></button>', function () {
         Array.prototype.forEach.call(sheet.querySelectorAll('[data-act]'), function (el) { el.onclick = function () { menuAct(el.getAttribute('data-act')); }; });
       });
       return;
     }
     var acts = [
-      { k: 'toc', t: '目录', d: '按日期跳转' },
-      { k: 'search', t: '搜索', d: '全文 · 当前本或全部' },
-      { k: 'recall', t: '回顾', d: '片刻 / 随机漫步' },
-      { k: 'multiImg', t: '多选生成图片', d: '勾选多条拼成长图' },
-      { k: 'sortDir', t: '阅读顺序', d: b.sortDir === 'asc' ? '正序（旧→新）' : '倒序（新→旧）' },
-      { k: 'settings', t: '设置', d: '外观 / 列表 / 阅读 / 安全' },
-      { k: 'switch', t: '切换日记本', d: b.name },
-      { k: 'filter', t: '只看 Persona', d: S.opts.filter === 'all' ? '全部' : personaById(S.opts.filter).n },
-      { k: 'export', t: '导出', d: 'Markdown / 备份' },
-      { k: 'import', t: '导入日记', d: '.md / .json' }
+      { k: 'toc', ico: 'toc', t: '目录', d: '按日期跳转' },
+      { k: 'search', ico: 'search', t: '搜索', d: '全文 · 当前本或全部' },
+      { k: 'recall', ico: 'clock', t: '回顾', d: '片刻 / 随机漫步' },
+      { k: 'multiImg', ico: 'image', t: '多选生成图片', d: '勾选多条拼成长图' },
+      { k: 'sortDir', ico: 'sort', t: '阅读顺序', d: b.sortDir === 'asc' ? '正序（旧→新）' : '倒序（新→旧）' },
+      { k: 'settings', ico: 'settings', t: '设置', d: '外观 / 列表 / 阅读 / 安全' },
+      { k: 'switch', ico: 'book', t: '切换日记本', d: b.name },
+      { k: 'filter', ico: 'persona', t: '只看 Persona', d: S.opts.filter === 'all' ? '全部' : personaById(S.opts.filter).n },
+      { k: 'export', ico: 'export', t: '导出', d: 'Markdown / 备份' },
+      { k: 'import', ico: 'import', t: '导入日记', d: '.md / .json' }
     ];
     var h = '';
     if (S.opts.menu === 'grid') {
       h += '<div class="gridacts">';
-      acts.forEach(function (a) { h += '<button data-act="' + a.k + '">' + a.t + '<span>' + esc(a.d || '') + '</span></button>'; });
+      acts.forEach(function (a) {
+        h += '<button data-act="' + a.k + '">'
+          + '<span class="ga-top"><span class="ico">' + svgIco(a.ico) + '</span><b>' + a.t + '</b></span>'
+          + '<span class="ga-desc">' + esc(a.d || '') + '</span></button>';
+      });
       h += '</div>';
     } else {
-      acts.forEach(function (a) { h += '<button class="row" data-act="' + a.k + '">' + a.t + '<span class="r">' + esc(a.d || '') + ' ›</span></button>'; });
+      acts.forEach(function (a) {
+        h += '<button class="row" data-act="' + a.k + '"><span class="ico">' + svgIco(a.ico) + '</span>'
+          + a.t + '<span class="r">' + esc(a.d || '') + ' ›</span></button>';
+      });
     }
     openSheet('<h3>' + esc(b.name) + '</h3>' + h, function () {
       Array.prototype.forEach.call(sheet.querySelectorAll('[data-act]'), function (el) { el.onclick = function () { menuAct(el.getAttribute('data-act')); }; });
@@ -5491,6 +5724,17 @@
     }
     if (k === 'recall') { openRecall(); return; }
     if (k === 'multiImg') { enterMultiSelect(''); return; }
+    if (k === 'sortDir') {
+      var curBk = bookById(S.last.bid);
+      if (curBk) {
+        curBk.sortDir = curBk.sortDir === 'asc' ? 'desc' : 'asc';
+        stampNow(curBk);
+        save();
+        renderWhisper();
+        toast('阅读顺序：' + (curBk.sortDir === 'asc' ? '正序（旧→新）' : '倒序（新→旧）'));
+      }
+      return;
+    }
     if (k === 'sort') { var order = ['recent', 'name', 'count']; var cur = S.opts.sort || 'recent'; S.opts.sort = order[(order.indexOf(cur) + 1) % 3]; save(); renderShelf(); toast('排序：' + ({ recent: '最近', name: '名称', count: '条数' })[S.opts.sort]); return; }
   }
   function sheetBooks() {

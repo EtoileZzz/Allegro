@@ -9,7 +9,7 @@ var AR = window.AR || (window.AR = {});
 (function () {
   'use strict';
 
-var APP_VERSION = '0.5.8a';
+var APP_VERSION = '0.5.8b';
   var SCHEMA_VERSION = 1;
   var STORAGE_KEY = 'abbeyroad.state.v1';
   var LAYOUT_KEY = 'abbeyroad.layout.v1';
@@ -141,15 +141,40 @@ var APP_VERSION = '0.5.8a';
    * state.types 每条与 EVENT_TYPES 同构 { key, label, hex, mark }，
    * 所以老代码里 eventType(x).label / .hex 一行不用改。
    */
+  var BUILTIN_TYPE_EPOCH = '1970-01-01T00:00:00.000Z';
+  function isBuiltInTypeKey(key) {
+    for (var i = 0; i < EVENT_TYPES.length; i++) { if (EVENT_TYPES[i].key === key) { return true; } }
+    return false;
+  }
+  function isDeletedTypeKey(key) {
+    var list = (state && Array.isArray(state.types)) ? state.types : [];
+    for (var i = 0; i < list.length; i++) {
+      if ((list[i].key === key || list[i].id === key) && list[i].deletedAt) { return true; }
+    }
+    return false;
+  }
+
   function typeEnsure() {
     if (!state) { return []; }
     if (Object.prototype.toString.call(state.types) !== '[object Array]') { state.types = []; }
+    for (var k = 0; k < state.types.length; k++) {
+      var cur = state.types[k];
+      if (!cur) { continue; }
+      if (!cur.key && cur.id) { cur.key = cur.id; }
+      if (!cur.id && cur.key) { cur.id = cur.key; }
+      if (!cur.updatedAt) { cur.updatedAt = (cur.builtIn || isBuiltInTypeKey(cur.key)) ? BUILTIN_TYPE_EPOCH : '2020-01-01T00:00:00.000Z'; }
+    }
     for (var i = 0; i < EVENT_TYPES.length; i++) {
       var b = EVENT_TYPES[i], found = false;
       for (var j = 0; j < state.types.length; j++) {
-        if (state.types[j].key === b.key) { found = true; break; }
+        if (state.types[j] && state.types[j].key === b.key) { found = true; break; }
       }
-      if (!found) { state.types.push({ key: b.key, label: b.label, hex: b.hex, mark: b.mark, builtIn: true }); }
+      if (!found) {
+        state.types.push({
+          id: b.key, key: b.key, label: b.label, hex: b.hex, mark: b.mark,
+          builtIn: true, updatedAt: BUILTIN_TYPE_EPOCH
+        });
+      }
     }
     return state.types;
   }
@@ -160,15 +185,25 @@ var APP_VERSION = '0.5.8a';
   function typeUpsert(patch) {
     typeEnsure();
     patch = patch || {};
+    var now = new Date().toISOString();
     var rec = null;
     if (patch.key) {
       for (var i = 0; i < state.types.length; i++) {
-        if (state.types[i].key === patch.key) { rec = state.types[i]; break; }
+        if (state.types[i] && (state.types[i].key === patch.key || state.types[i].id === patch.key)) { rec = state.types[i]; break; }
       }
     }
     if (!rec) {
-      rec = { key: patch.key || uid(), label: '', hex: '#5B8DEF', mark: '事', custom: true };
+      var newKey = patch.key || uid();
+      rec = { id: newKey, key: newKey, label: '', hex: '#5B8DEF', mark: '事', custom: true, createdAt: now, updatedAt: now };
       state.types.push(rec);
+    } else {
+      rec.id = rec.key || rec.id;
+      rec.key = rec.id;
+      if (rec.deletedAt) {
+        delete rec.deletedAt;
+        clearTomb('types', rec.id);
+      }
+      rec.updatedAt = stampAfter(rec.updatedAt);
     }
     if (patch.label != null) { rec.label = String(patch.label).slice(0, 12); rec.mark = rec.label.charAt(0) || '事'; }
     if (patch.hex != null) { rec.hex = patch.hex; }
@@ -186,9 +221,11 @@ var APP_VERSION = '0.5.8a';
     for (var i = 0; i < EVENT_TYPES.length; i++) { if (EVENT_TYPES[i].key === key) { return false; } }
     var rec = null;
     for (var j = 0; j < state.types.length; j++) {
-      if (state.types[j].key === key && !state.types[j].deletedAt) { rec = state.types[j]; }
+      if (state.types[j] && (state.types[j].key === key || state.types[j].id === key) && !state.types[j].deletedAt) { rec = state.types[j]; }
     }
     if (!rec) { return false; }
+    rec.id = rec.id || rec.key;
+    rec.key = rec.key || rec.id;
     softDelete('types', rec);
     save(true);
     return true;
@@ -705,6 +742,7 @@ var APP_VERSION = '0.5.8a';
         raw.push(rec);
       } else if (p.done && !rec.done) {
         rec.done = true; rec.doneAt = new Date().toISOString();
+        rec.updatedAt = stampAfter(rec.updatedAt || rec.createdAt);
       }
       out.push(rec);
     }
@@ -732,9 +770,10 @@ var APP_VERSION = '0.5.8a';
     var scanned = 0, before = taskList().length;
     for (var i = 0; i < ovs.length; i++) {
       var ov = ovs[i];
-      if (ov.deletedAt || !ov.newNote) { continue; }
+      if (ov.deletedAt) { continue; }
+      if (!ov.newNote && !ov.newNoteCleared) { continue; }
       scanned++;
-      syncTasksFor(ov.blockId, ov.courseId, ov.date, ov.newNote, true);   // quiet：循环后再统一存
+      syncTasksFor(ov.blockId, ov.courseId, ov.date, ov.newNote || '', true);   // quiet：循环后再统一存
     }
     save(true);
     var after = taskList().length;
@@ -799,20 +838,35 @@ var APP_VERSION = '0.5.8a';
 
   function setTaskDone(id, done) {
     var t = null;
-    var list = taskList();
-    for (var i = 0; i < list.length; i++) { if (list[i].id === id) { t = list[i]; break; } }
+    var list = taskRaw();
+    for (var i = 0; i < list.length; i++) { if (list[i] && list[i].id === id && !list[i].deletedAt) { t = list[i]; break; } }
     if (!t) { return null; }
     t.done = !!done;
     t.doneAt = t.done ? new Date().toISOString() : '';
-    t.updatedAt = new Date().toISOString();
+    t.updatedAt = stampAfter(t.updatedAt || t.createdAt);
     save(true);
     return t;
   }
 
   function removeTask(id) {
-    var list = taskList();
+    var list = taskRaw();
     for (var i = 0; i < list.length; i++) {
-      if (list[i].id === id) { softDelete('tasks', list[i]); save(true); return true; }
+      if (list[i] && list[i].id === id && !list[i].deletedAt) {
+        var t = list[i];
+        // 记录进对应单次备注的 hwSkip，避免清空回收站后刷新作业把它重新长回来
+        if (!t.detached && t.blockId && t.date) {
+          var ov = overrideOf(t.blockId, t.date);
+          var sk = normTaskText(t.text);
+          if (ov && sk) {
+            var skip = Array.isArray(ov.hwSkip) ? ov.hwSkip : (ov.hwSkip = []);
+            if (skip.indexOf(sk) < 0) { skip.push(sk); }
+            ov.updatedAt = stampAfter(ov.updatedAt);
+          }
+        }
+        softDelete('tasks', t);
+        save(true);
+        return true;
+      }
     }
     return false;
   }
@@ -852,9 +906,11 @@ var APP_VERSION = '0.5.8a';
     if (!courseId) { return null; }
     var base = parseDateKey(fromKey || dateKey(new Date()));
     if (!base) { return null; }
+    var crs = courseById(courseId);
+    var sem = (crs && crs.semesterId) ? semesterById(crs.semesterId) : currentSemester();
     for (var i = 1; i <= 28; i++) {
       var day = addDays(base, i);
-      var items = dayItems(day);
+      var items = dayItems(day, sem);
       for (var j = 0; j < items.length; j++) {
         if (items[j].courseId === courseId) { return { date: dateKey(day), item: items[j] }; }
       }
@@ -894,6 +950,8 @@ var APP_VERSION = '0.5.8a';
     patch = patch || {};
     var rec = patch.id ? taskById(patch.id) : null;
     if (!rec) {
+      // 传入了既有 id 但找不到活记录，且未提供有效正文 → 绝不凭空创建空白幽灵条目
+      if (patch.id && !normTaskText(patch.text)) { return null; }
       var sem = currentSemester();
       rec = {
         id: uid(), courseId: '', blockId: '', date: dateKey(new Date()),
@@ -914,7 +972,7 @@ var APP_VERSION = '0.5.8a';
       rec.done = !!patch.done;
       rec.doneAt = rec.done ? new Date().toISOString() : '';
     }
-    rec.updatedAt = new Date().toISOString();
+    rec.updatedAt = stampAfter(rec.updatedAt || rec.createdAt);
     save(true);
     return rec;
   }
@@ -926,7 +984,7 @@ var APP_VERSION = '0.5.8a';
   function taskRename(id, newText) {
     var t = taskById(id);
     if (!t) { return { ok: false, mode: '' }; }
-    var nt = normTaskText(newText);
+    var nt = normTaskText(newText).slice(0, 200);
     if (!nt) { return { ok: false, mode: '' }; }
     var oldText = t.text;
     if (nt === oldText) { return { ok: true, mode: t.detached ? 'entry' : 'note' }; }
@@ -959,6 +1017,18 @@ var APP_VERSION = '0.5.8a';
     }
     lines[hit] = replaceNoteLineBody(lines[hit], nt);
     var newNote = lines.join('\n');
+    /* 预检新备注是否仍能按当前识别规则原样解析回 nt（防前缀吃字 / smart 未命中导致 syncTasksFor 误删） */
+    var hw = homeworkSettings(state);
+    var parsedCheck = parseNoteTasks(newNote, hw.mode);
+    var willMatch = false;
+    for (var pk = 0; pk < parsedCheck.length; pk++) {
+      if (normTaskText(parsedCheck[pk].text) === nt) { willMatch = true; break; }
+    }
+    if (!willMatch) {
+      unlinkTaskFromNote(t, oldText);
+      taskUpsert({ id: id, text: nt, detached: true });
+      return { ok: true, mode: 'detached' };
+    }
     /**
      * 顺序不能反：先改条目、再改备注、最后同步。
      * 先改备注的话，syncTasksFor 会把「还在用旧文字的那条」当成备注里删掉的行软删除，
@@ -969,8 +1039,15 @@ var APP_VERSION = '0.5.8a';
     syncTasksFor(t.blockId, t.courseId, t.date, newNote);
     var again = findTask(t.blockId, t.date, nt);
     if (!again || again.id !== id) {
+      if (t.deletedAt) {
+        delete t.deletedAt;
+        clearTomb('tasks', t.id);
+      }
       unlinkTaskFromNote(t, oldText);
-      taskUpsert({ id: id, detached: true });
+      t.text = nt;
+      t.detached = true;
+      t.updatedAt = stampAfter(t.updatedAt);
+      save(true);
       return { ok: true, mode: 'detached' };
     }
     return { ok: true, mode: 'note' };
@@ -986,27 +1063,34 @@ var APP_VERSION = '0.5.8a';
     if (!t) { return { ok: false, mode: '' }; }
     var mode = 'entry';
     var oldText = t.text;
-    if (patch.date != null && String(patch.date) !== String(t.date) && parseDateKey(patch.date)) {
-      unlinkTaskFromNote(t, oldText);
-      t.date = String(patch.date);
-      t.updatedAt = new Date().toISOString();
+    var dateChanged = (patch.date != null && String(patch.date) !== String(t.date) && !!parseDateKey(patch.date));
+    var courseChanged = (patch.courseId != null && String(patch.courseId || '') !== String(t.courseId || ''));
+    var unlinked = false;
+    // 在改 t.date 之前先按原日期只脱钩一次，避免新日期的 hwSkip 被污染
+    if (dateChanged || courseChanged) {
+      if (!t.detached) {
+        unlinkTaskFromNote(t, oldText);
+        unlinked = true;
+      }
       mode = 'detached';
     }
-    if (patch.courseId != null && String(patch.courseId || '') !== String(t.courseId || '')) {
-      unlinkTaskFromNote(t, oldText);
+    if (dateChanged) {
+      t.date = String(patch.date);
+      t.updatedAt = stampAfter(t.updatedAt || t.createdAt);
+    }
+    if (courseChanged) {
       t.courseId = String(patch.courseId || '');
       var crs = t.courseId ? courseById(t.courseId) : null;
       if (crs && crs.semesterId) { t.semesterId = crs.semesterId; }
-      t.updatedAt = new Date().toISOString();
-      mode = 'detached';
+      t.updatedAt = stampAfter(t.updatedAt || t.createdAt);
     }
     if (patch.due != null) {
       t.due = parseDateKey(patch.due) ? String(patch.due) : '';
-      t.updatedAt = new Date().toISOString();
+      t.updatedAt = stampAfter(t.updatedAt || t.createdAt);
     }
     if (patch.text != null && normTaskText(patch.text) && normTaskText(patch.text) !== oldText) {
       var r = taskRename(id, patch.text);
-      if (r && r.mode) { mode = r.mode; }
+      if (r && r.mode && !unlinked && mode !== 'detached') { mode = r.mode; }
     }
     save(true);
     return { ok: true, mode: mode };
@@ -1585,23 +1669,23 @@ function todoLongList() { return todoDailyList(); }
     if (c.type === 'everyNDow') {
       var wd2 = weekdayOf(d0);
       if ((c.weekdays || []).indexOf(wd2) < 0) { return 0; }
-      return (Math.floor(diffDays / 7) % interval === 0) ? (c.times || 1) : 0;
+      var weekDiff = Math.round((mondayOf(d0).getTime() - mondayOf(anchor).getTime()) / (7 * 86400000));
+      return (((weekDiff % interval) + interval) % interval === 0) ? (c.times || 1) : 0;
     }
     return 1;
   }
-  /** 当期目标（0 = 没有节奏，永不自动收起） */
-  function todoPeriodGoal(t) {
+  /** 当期目标（0 = 没有节奏或今天非计划日，永不自动收起） */
+  function todoPeriodGoal(t, date) {
     var c = (t && t.cadence) || TASK_UNLIMITED;
     if (c.type === 'unlimited' || !c.type) { return 0; }
     if (c.type === 'weekly') { return c.times || 1; }
-    if (c.type === 'weekdays' || c.type === 'everyNDow') {
-      return (c.weekdays || []).length * (c.times || 1);
-    }
-    return c.times || 1;
+    if (c.type === 'daily') { return c.times || 1; }
+    var req = todoRequired(t, date || new Date());
+    return (isFinite(req) && req > 0) ? req : 0;
   }
   function todoIsWeekly(t) {
     var c = (t && t.cadence) || TASK_UNLIMITED;
-    return c.type === 'weekly' || c.type === 'weekdays' || c.type === 'everyNDow';
+    return c.type === 'weekly';
   }
   /** 周期标识：用来判断"本期是否已收起"（跨周期自动失效） */
   function todoPeriodKey(t, date) {
@@ -1659,10 +1743,12 @@ function todoLongList() { return todoDailyList(); }
     var goal = (t && t.goal) || null;
     var total = todoTotal(t);
     var target = goal ? (Number(goal.target) || 0) : 0;
+    var pGoal = todoPeriodGoal(t, date);
+    var pDone = todoPeriodDone(t, date);
     return {
       today: todoDayCount(t, dateKey(date || new Date())),
-      periodDone: todoPeriodDone(t, date),
-      periodGoal: todoPeriodGoal(t),
+      periodDone: pDone,
+      periodGoal: pGoal,
       periodUnit: todoIsWeekly(t) ? '本周' : '今天',
       required: todoRequired(t, date),
       total: total,
@@ -1670,7 +1756,7 @@ function todoLongList() { return todoDailyList(); }
       rate: target > 0 ? Math.min(1, total / target) : 0,
       percent: target > 0 ? Math.round(Math.min(1, total / target) * 100) : 0,
       hasGoal: !!goal,
-      done: todoPeriodGoal(t) > 0 && todoPeriodDone(t, date) >= todoPeriodGoal(t)
+      done: pGoal > 0 && pDone >= pGoal
     };
   }
   /**
@@ -1679,9 +1765,10 @@ function todoLongList() { return todoDailyList(); }
    *   周期一换，aside 自动失效（标识不同），于是回到待办。
    */
   function todoSettled(t, date) {
-    if (todoPeriodGoal(t) <= 0) { return false; }
+    var pg = todoPeriodGoal(t, date);
+    if (pg <= 0) { return false; }
     if (t.aside && t.aside === todoPeriodKey(t, date)) { return false; }
-    return todoPeriodDone(t, date) >= todoPeriodGoal(t);
+    return todoPeriodDone(t, date) >= pg;
   }
   /** 「继续做」：只取消收起，计数/记录/累计一条不动。收 id（与 todoAddEntry 一致） */
   function todoContinue(id, date) {
@@ -1696,8 +1783,13 @@ function todoLongList() { return todoDailyList(); }
   function todoAddEntry(id, amount, note, opts) {
     var t = todoById(id);
     if (!t) { return null; }
-    var amt = Number(amount);
-    if (!isFinite(amt) || !amt) { amt = 1; }          // 打卡默认 1
+    var amt;
+    if (amount == null || amount === '') {
+      amt = 1;
+    } else {
+      amt = Number(amount);
+      if (!isFinite(amt) || amt <= 0) { return null; }
+    }
     if (!t.entries) { t.entries = []; }
     var now = new Date();
     var e = {
@@ -1726,21 +1818,25 @@ function todoLongList() { return todoDailyList(); }
     }
     return false;
   }
-  /** 撤销"某一天/某一期"最近的一笔（「已完成」里的撤销按一次算） */
+  /** 撤销最近的一笔未删除记录（按时间戳比较，防止跨设备合并后数组乱序删错历史） */
   function todoUndoLast(id) {
     var t = todoById(id);
     if (!t || !t.entries) { return false; }
-    for (var i = t.entries.length - 1; i >= 0; i--) {
-      if (!t.entries[i].deletedAt) {
-        var undoAt = stampAfter(t.entries[i].updatedAt || t.entries[i].at);
-        t.entries[i].deletedAt = undoAt;
-        t.entries[i].updatedAt = undoAt;   // ★ 同上
-        t.updatedAt = undoAt;
-        save(true);
-        return true;
-      }
+    var bestIdx = -1, bestStamp = '';
+    for (var j = 0; j < t.entries.length; j++) {
+      var cur = t.entries[j];
+      if (!cur || cur.deletedAt) { continue; }
+      var st = String(cur.at || cur.updatedAt || '');
+      if (bestIdx < 0 || st >= bestStamp) { bestIdx = j; bestStamp = st; }
     }
-    return false;
+    if (bestIdx < 0) { return false; }
+    var i = bestIdx;
+    var undoAt = stampAfter(t.entries[i].updatedAt || t.entries[i].at);
+    t.entries[i].deletedAt = undoAt;
+    t.entries[i].updatedAt = undoAt;
+    t.updatedAt = undoAt;
+    save(true);
+    return true;
   }
   function todoUpsert(patch) {
     patch = patch || {};
@@ -2303,10 +2399,22 @@ function todoLongList() { return todoDailyList(); }
           一个版本周期（meta.countdownsMigrated 记账），回滚旧版数据不丢。 */
     if (!s.meta) { s.meta = {}; }
     if (Object.prototype.toString.call(s.types) !== '[object Array]') { s.types = []; }
+    for (var tk = 0; tk < s.types.length; tk++) {
+      var tr = s.types[tk];
+      if (!tr) { continue; }
+      if (!tr.key && tr.id) { tr.key = tr.id; }
+      if (!tr.id && tr.key) { tr.id = tr.key; }
+      if (!tr.updatedAt) { tr.updatedAt = (tr.builtIn || isBuiltInTypeKey(tr.key)) ? BUILTIN_TYPE_EPOCH : '2020-01-01T00:00:00.000Z'; }
+    }
     for (var ti = 0; ti < EVENT_TYPES.length; ti++) {
       var bt = EVENT_TYPES[ti], bf = false;
-      for (var tj = 0; tj < s.types.length; tj++) { if (s.types[tj].key === bt.key) { bf = true; break; } }
-      if (!bf) { s.types.push({ key: bt.key, label: bt.label, hex: bt.hex, mark: bt.mark, builtIn: true }); }
+      for (var tj = 0; tj < s.types.length; tj++) { if (s.types[tj] && s.types[tj].key === bt.key) { bf = true; break; } }
+      if (!bf) {
+        s.types.push({
+          id: bt.key, key: bt.key, label: bt.label, hex: bt.hex, mark: bt.mark,
+          builtIn: true, updatedAt: BUILTIN_TYPE_EPOCH
+        });
+      }
     }
     for (var ei = 0; ei < s.events.length; ei++) {
       if (s.events[ei].star == null) { s.events[ei].star = (s.events[ei].type === 'exam'); }
@@ -2351,6 +2459,13 @@ function todoLongList() { return todoDailyList(); }
       var cdExists = false;
       for (var ce = 0; ce < s.events.length; ce++) {
         if (s.events[ce] && s.events[ce].id === cdId) { cdExists = true; break; }
+      }
+      if (!cdExists && Array.isArray(s.tombstones)) {
+        for (var ct = 0; ct < s.tombstones.length; ct++) {
+          if (s.tombstones[ct] && s.tombstones[ct].entity === 'events' && s.tombstones[ct].id === cdId) {
+            cdExists = true; break;
+          }
+        }
       }
       if (cdExists) { continue; }
       s.events.push({
@@ -2482,7 +2597,21 @@ function todoLongList() { return todoDailyList(); }
       if (state.periods[i].semesterId === semesterId) { out.push(state.periods[i]); }
     }
     out.sort(function (a, b) { return a.index - b.index; });
-    if (!out.length) { out = state.periods.slice().sort(function (a, b) { return a.index - b.index; }); }
+    if (!out.length && state.periods.length) {
+      // 兜底只取单个来源学期的节次表，绝不把多个学期的节次拼成重复序号脏表
+      var curSem = currentSemester();
+      var fallbackSid = null;
+      if (curSem && curSem.id !== semesterId) {
+        for (var j = 0; j < state.periods.length; j++) {
+          if (state.periods[j].semesterId === curSem.id) { fallbackSid = curSem.id; break; }
+        }
+      }
+      if (!fallbackSid) { fallbackSid = state.periods[0].semesterId; }
+      for (var k = 0; k < state.periods.length; k++) {
+        if (state.periods[k].semesterId === fallbackSid) { out.push(state.periods[k]); }
+      }
+      out.sort(function (a, b) { return a.index - b.index; });
+    }
     return out;
   }
 
@@ -2544,10 +2673,19 @@ function todoLongList() { return todoDailyList(); }
   /** 新增 / 更新一个日程（v0.4.0：事件统一叫日程，star=星标、showOnTimetable=是否上周表） */
   function saveEvent(ev) {
     state.events = state.events || [];
+    var rawType = String(ev.type == null ? '' : ev.type).trim();
+    // 保留已删除自定义类型的原始 key（渲染层自动兜底显示「其他」），恢复该类型后日程自动还原归属
+    var resolvedType = rawType || 'other';
+    var recId = ev.id || uid();
+    var prev = null, prevIdx = -1;
+    for (var i = 0; i < state.events.length; i++) {
+      if (state.events[i] && state.events[i].id === recId) { prev = state.events[i]; prevIdx = i; break; }
+    }
+    var nowIso = prev ? stampAfter(prev.deletedAt || prev.updatedAt || prev.createdAt) : new Date().toISOString();
     var rec = {
-      id: ev.id || uid(),
+      id: recId,
       title: String(ev.title || '').trim(),
-      type: eventType(ev.type).key,
+      type: resolvedType,
       date: ev.date || '',
       start: ev.start || '',
       end: ev.end || '',
@@ -2556,13 +2694,15 @@ function todoLongList() { return todoDailyList(); }
       star: !!ev.star,
       showOnTimetable: ev.showOnTimetable == null ? false : !!ev.showOnTimetable,
       archived: !!ev.archived,
-      updatedAt: new Date().toISOString()
+      createdAt: (ev.createdAt || (prev && prev.createdAt) || nowIso),
+      updatedAt: nowIso
     };
-    var replaced = false;
-    for (var i = 0; i < state.events.length; i++) {
-      if (state.events[i].id === rec.id) { state.events[i] = rec; replaced = true; break; }
+    if (prevIdx >= 0) {
+      if (prev && prev.deletedAt) { clearTomb('events', recId); }
+      state.events[prevIdx] = rec;
+    } else {
+      state.events.push(rec);
     }
-    if (!replaced) { state.events.push(rec); }
     save(true);
     return rec;
   }
@@ -2593,47 +2733,71 @@ function todoLongList() { return todoDailyList(); }
 
     var target = null;
     for (var i = 0; i < state.courses.length; i++) {
-      if (state.courses[i].id !== courseId && state.courses[i].name === name && !state.courses[i].deletedAt) { target = state.courses[i]; break; }
+      var cand = state.courses[i];
+      if (cand && cand.id !== courseId && cand.name === name && !cand.deletedAt
+        && String(cand.semesterId || '') === String(self.semesterId || '')) {
+        target = cand; break;
+      }
     }
     var nowIso = new Date().toISOString();
     var merged = false;
     if (target) {
       /**
-       * 合并：把时段 + 变动记录改挂到目标课程上，然后删掉这门课。
-       * v0.4.1b：只动**没被删**的时段/记录；被合并掉的那门课走软删除
-       * （进回收站，可恢复），不再直接从 courses 里剪掉。
+       * 合并：把时段 + 变动记录 + 作业 + 单课提醒覆盖改挂到同学期目标课程上，然后软删原课程。
        */
       for (var b = 0; b < state.blocks.length; b++) {
         if (state.blocks[b].courseId === courseId && !state.blocks[b].deletedAt) {
           state.blocks[b].courseId = target.id;
           state.blocks[b].courseName = name;
-          state.blocks[b].updatedAt = nowIso;
+          state.blocks[b].updatedAt = stampAfter(state.blocks[b].updatedAt);
         }
       }
       for (var b3 = 0; b3 < state.blocks.length; b3++) {
         if (state.blocks[b3].courseId === target.id && !state.blocks[b3].deletedAt) { state.blocks[b3].courseName = name; }
       }
       for (var o = 0; o < state.overrides.length; o++) {
-        if (state.overrides[o].courseId === courseId && !state.overrides[o].deletedAt) { state.overrides[o].courseId = target.id; }
+        if (state.overrides[o].courseId === courseId && !state.overrides[o].deletedAt) {
+          state.overrides[o].courseId = target.id;
+          state.overrides[o].updatedAt = stampAfter(state.overrides[o].updatedAt);
+        }
       }
+      var tasks = state.tasks || [];
+      for (var ti = 0; ti < tasks.length; ti++) {
+        if (tasks[ti] && tasks[ti].courseId === courseId && !tasks[ti].deletedAt) {
+          tasks[ti].courseId = target.id;
+          if (!tasks[ti].semesterId && target.semesterId) { tasks[ti].semesterId = target.semesterId; }
+          tasks[ti].updatedAt = stampAfter(tasks[ti].updatedAt);
+        }
+      }
+      var cmap = {};
+      cmap[courseId] = target.id;
+      remapCourseOverrides(cmap);
       softDelete('courses', self);
       merged = true;
     } else {
       self.name = name;
-      self.updatedAt = nowIso;
+      self.updatedAt = stampAfter(self.updatedAt);
       for (var b2 = 0; b2 < state.blocks.length; b2++) {
-        if (state.blocks[b2].courseId === courseId) { state.blocks[b2].courseName = name; state.blocks[b2].updatedAt = nowIso; }
+        if (state.blocks[b2].courseId === courseId && !state.blocks[b2].deletedAt) {
+          state.blocks[b2].courseName = name;
+          state.blocks[b2].updatedAt = stampAfter(state.blocks[b2].updatedAt);
+        }
       }
     }
 
-    // 同名 → 同色：把该名字下所有课程的颜色统一成同一个
+    // 同名 → 同色：只统一未删除的活课程，防止回收站旧课颜色反噬
     var group = [];
     for (var g = 0; g < state.courses.length; g++) {
-      if (state.courses[g].name === name) { group.push(state.courses[g]); }
+      if (state.courses[g] && !state.courses[g].deletedAt && state.courses[g].name === name) {
+        group.push(state.courses[g]);
+      }
     }
     if (group.length > 1) {
       var keep = group[0].colorKey;
-      for (var k = 1; k < group.length; k++) { group[k].colorKey = keep; group[k].updatedAt = nowIso; }
+      for (var k = 1; k < group.length; k++) {
+        group[k].colorKey = keep;
+        group[k].updatedAt = stampAfter(group[k].updatedAt);
+      }
     }
     save(true);
     return { ok: true, merged: merged, course: target || self, colorKey: group.length ? group[0].colorKey : (target || self).colorKey };
@@ -2786,11 +2950,13 @@ function todoLongList() { return todoDailyList(); }
   function updateBlock(blockId, patch) {
     var b = blockById(blockId);
     if (!b) { return { ok: false, message: '找不到这个时段' }; }
-    var nowIso = new Date().toISOString();
     for (var k in patch) {
       if (Object.prototype.hasOwnProperty.call(patch, k)) { b[k] = patch[k]; }
     }
-    b.updatedAt = nowIso;
+    if (Object.prototype.hasOwnProperty.call(patch, 'locationIds')) {
+      b.locationCleared = !(Array.isArray(patch.locationIds) && patch.locationIds.length > 0);
+    }
+    b.updatedAt = stampAfter(b.updatedAt);
     save(true);
     return { ok: true, block: b };
   }
@@ -2814,8 +2980,10 @@ function todoLongList() { return todoDailyList(); }
    */
   function removeCourse(courseId) {
     var n = 0;
+    var semIdOfCourse = '';
     for (var c = 0; c < state.courses.length; c++) {
       if (state.courses[c].id === courseId && !state.courses[c].deletedAt) {
+        if (!semIdOfCourse && state.courses[c].semesterId) { semIdOfCourse = state.courses[c].semesterId; }
         softDelete('courses', state.courses[c]);
         n++;
       }
@@ -2825,6 +2993,15 @@ function todoLongList() { return todoDailyList(); }
     }
     for (var o = 0; o < state.overrides.length; o++) {
       if (state.overrides[o].courseId === courseId && !state.overrides[o].deletedAt) { softDelete('overrides', state.overrides[o]); }
+    }
+    // 给归属该课但缺 semesterId 的老作业补齐学期 id，避免删课后泄露到其他学期
+    if (semIdOfCourse && Array.isArray(state.tasks)) {
+      for (var tk = 0; tk < state.tasks.length; tk++) {
+        if (state.tasks[tk] && state.tasks[tk].courseId === courseId && !state.tasks[tk].semesterId) {
+          state.tasks[tk].semesterId = semIdOfCourse;
+          state.tasks[tk].updatedAt = stampAfter(state.tasks[tk].updatedAt);
+        }
+      }
     }
     save(true);
     return { ok: n > 0, blocks: n };
@@ -2839,15 +3016,31 @@ function todoLongList() { return todoDailyList(); }
     for (var i = 0; i < state.overrides.length; i++) {
       var o = state.overrides[i];
       if (o.blockId === blockId && o.date === dateKey) {
-        ov = o;   // 已删的也复用：下面的写入会把它从回收站里"复活"
+        ov = o;   // 已删的也复用：下面的写入会重置旧字段后再从回收站复活
         break;
       }
     }
     var nowIso = new Date().toISOString();
     if (ov && ov.deletedAt) {
-      // 这一天的记录之前被删过（在回收站里）：现在又要写它 → 从回收站复活
+      // 复活前清空全部旧业务字段，防止残留旧 type:'cancel' / 旧教室 / 旧备注误生效
+      nowIso = stampAfter(ov.deletedAt || ov.updatedAt);
       delete ov.deletedAt;
       clearTomb('overrides', ov.id);
+      ov.courseId = courseId;
+      ov.type = 'edit';
+      ov.newWeekday = null;
+      ov.newDate = null;
+      ov.newPeriodStart = null;
+      ov.newPeriodEnd = null;
+      ov.newStartTime = '';
+      ov.newEndTime = '';
+      ov.newLocationIds = null;
+      ov.newLocationCleared = false;
+      ov.newTeacherIds = null;
+      ov.newNote = null;
+      ov.newNoteCleared = false;
+      ov.hwSkip = null;
+      ov.reason = '';
       ov.updatedAt = nowIso;
     }
     if (!ov) {
@@ -2858,11 +3051,13 @@ function todoLongList() { return todoDailyList(); }
         newNote: null, reason: '', updatedAt: nowIso
       };
       state.overrides.push(ov);
+    } else if (courseId) {
+      ov.courseId = courseId;
     }
     for (var k in patch) {
       if (Object.prototype.hasOwnProperty.call(patch, k)) { ov[k] = patch[k]; }
     }
-    ov.updatedAt = nowIso;
+    ov.updatedAt = stampAfter(ov.updatedAt);
     save(true);
     return ov;
   }
@@ -2953,15 +3148,22 @@ function todoLongList() { return todoDailyList(); }
 
   /** 按现有课表实际用到的最大节次补齐节次表（导入 / 合并配置后调用） */
   function syncPeriodsToUsage(semesterId) {
+    var cur = currentSemester();
+    var targetSid = semesterId || (cur && cur.id) || '';
     var need = 0, i;
     for (i = 0; i < state.blocks.length; i++) {
       if (state.blocks[i].deletedAt) { continue; }   // 回收站里的不算
       var b = state.blocks[i];
+      var crsB = courseById(b.courseId);
+      if (targetSid && crsB && crsB.semesterId && crsB.semesterId !== targetSid) { continue; }
       var e = b.periodEnd || b.periodStart || 0;
       if (e > need) { need = e; }
     }
     for (i = 0; i < state.overrides.length; i++) {
       var ov = state.overrides[i];
+      if (!ov || ov.deletedAt) { continue; }
+      var crsO = courseById(ov.courseId);
+      if (targetSid && crsO && crsO.semesterId && crsO.semesterId !== targetSid) { continue; }
       var oe = ov.newPeriodEnd || ov.newPeriodStart || 0;
       if (oe > need) { need = oe; }
     }
@@ -3074,6 +3276,16 @@ function todoLongList() { return todoDailyList(); }
     for (i = 0; i < overrides.length; i++) {
       if (overrides[i] && !overrides[i].deletedAt && (blockIds[overrides[i].blockId] || courseIds[overrides[i].courseId])) {
         softDelete('overrides', overrides[i]);
+      }
+    }
+    // 级联软删该学期的作业条目，防止无 semesterId 的老作业在删学期后泄露到其他学期
+    var tasksArr = state.tasks || [];
+    for (i = 0; i < tasksArr.length; i++) {
+      var tk = tasksArr[i];
+      if (!tk || tk.deletedAt) { continue; }
+      if (tk.semesterId === sem.id || courseIds[tk.courseId] || blockIds[tk.blockId]) {
+        if (!tk.semesterId) { tk.semesterId = sem.id; }
+        softDelete('tasks', tk);
       }
     }
     var from = parseDateKey(sem.startDate);
@@ -3369,8 +3581,8 @@ function todoLongList() { return todoDailyList(); }
      * block.note 只作为老数据的兜底（迁移时已经把它搬到单次记录里）。
      * src.note 固定为 override：点备注永远写"这一次"，长按才写课程级。
      */
-    var note = (typeof block.note === 'string') ? block.note : '';
     var courseNote = course.note || '';
+    var note = (typeof block.note === 'string' && block.note !== courseNote) ? block.note : '';
     var src = {
       note: 'override',
       teacher: (block.teacherIds && block.teacherIds.length) ? 'block'
@@ -3379,6 +3591,7 @@ function todoLongList() { return todoDailyList(); }
         : (course.defaultLocationId ? 'course' : 'block')
     };
 
+    var locExplicitlyCleared = !!(block && block.locationCleared);
     if (ov) {
       if (ov.newPeriodStart) {
         pr = periodRange({
@@ -3386,14 +3599,14 @@ function todoLongList() { return todoDailyList(); }
           startTime: ov.newStartTime, endTime: ov.newEndTime
         }, periodList) || pr;
       }
-      if (ov.newLocationIds && ov.newLocationIds.length) { locationIds = ov.newLocationIds; src.location = 'override'; }
-      else if (ov.newLocationCleared) { locationIds = []; src.location = 'override'; }
+      if (ov.newLocationIds && ov.newLocationIds.length) { locationIds = ov.newLocationIds; src.location = 'override'; locExplicitlyCleared = false; }
+      else if (ov.newLocationCleared) { locationIds = []; src.location = 'override'; locExplicitlyCleared = true; }
       // v0.2.0：单次课也能单独换老师 / 清空备注（编辑窗口写入这些字段）
       if (ov.newTeacherIds) { teacherIds = ov.newTeacherIds; src.teacher = 'override'; }
       if (typeof ov.newNote === 'string' && ov.newNote !== '') { note = ov.newNote; src.note = 'override'; }
       else if (ov.newNoteCleared) { note = ''; src.note = 'override'; }
     }
-    if ((!locationIds || !locationIds.length) && course.defaultLocationId) {
+    if (!locExplicitlyCleared && (!locationIds || !locationIds.length) && course.defaultLocationId) {
       locationIds = [course.defaultLocationId];
     }
 
@@ -3483,6 +3696,7 @@ function todoLongList() { return todoDailyList(); }
       block = state.blocks[i];
       var course = courseById(block.courseId);
       if (!course) { continue; }
+      if (sem && course.semesterId && course.semesterId !== sem.id) { continue; }
       var weeks = expandWeeks(block, weekCount);
       var pStart = block.periodStart;
       var pEnd = block.periodEnd || block.periodStart;
@@ -3755,16 +3969,17 @@ function todoLongList() { return todoDailyList(); }
    * 计算合并预览：新增 / 更新 / 冲突 / 删除。
    * 采用「字段级新者胜 + 冲突清单」策略。
    */
-  var MERGE_TABLES = ['semesters', 'teachers', 'locations', 'courses', 'blocks', 'overrides', 'events',
+  var MERGE_TABLES = ['types', 'semesters', 'teachers', 'locations', 'courses', 'blocks', 'overrides', 'events',
     'tasks', 'tasks2', 'longTasks', 'reminders', 'quickTodos'];
   var REF_MAP_NAME = {
-    semesters: 'semester', teachers: 'teacher', locations: 'location',
+    types: 'type', semesters: 'semester', teachers: 'teacher', locations: 'location',
     courses: 'course', blocks: 'block', overrides: 'override'
   };
 
   function labelOfRecord(rec) {
     if (!rec) { return ''; }
     if (rec.name) { return rec.name; }
+    if (rec.label) { return rec.label; }
     if (rec.raw) { return rec.raw; }
     if (rec.title) { return rec.title; }
     if (rec.date) { return rec.date + (rec.start ? ' ' + rec.start : ''); }
@@ -3791,6 +4006,12 @@ function todoLongList() { return todoDailyList(); }
   function naturalKeyOf(table, rec, maps) {
     if (!rec) { return null; }
     var cid, sem, bid;
+    if (table === 'types') {
+      var tk = String(rec.key || rec.id || '').trim();
+      if (rec.builtIn || isBuiltInTypeKey(tk)) { return 'builtin:' + tk; }
+      var tl = String(rec.label == null ? '' : rec.label).trim().toLowerCase();
+      return tl ? ('custom:' + tl) : (tk ? ('key:' + tk) : null);
+    }
     if (table === 'semesters') {
       /**
        * v0.5.1a 修复：以前只按「开学日期」配对。
@@ -3820,7 +4041,10 @@ function todoLongList() { return todoDailyList(); }
       bid = rec.blockId && maps.block ? (maps.block[rec.blockId] || rec.blockId) : rec.blockId;
       return ['o', bid || rec.courseId, rec.date, rec.type].join('|');
     }
-    if (table === 'events') { return ['e', rec.date, rec.type || '', rec.title || ''].join('|'); }
+    if (table === 'events') {
+      var evTypeKey = (rec.type && maps && maps.type && maps.type[rec.type]) ? maps.type[rec.type] : (rec.type || '');
+      return ['e', rec.date, rec.start || '', rec.end || '', evTypeKey, rec.title || '', rec.id || ''].join('|');
+    }
     // 作业条目：跨设备按「哪天的哪节课 + 文字」配对，划掉状态才能对上
     if (table === 'tasks') {
       bid = rec.blockId && maps.block ? (maps.block[rec.blockId] || rec.blockId) : rec.blockId;
@@ -3847,6 +4071,14 @@ function todoLongList() { return todoDailyList(); }
     var out = {}, k;
     for (k in rec) { if (Object.prototype.hasOwnProperty.call(rec, k)) { out[k] = rec[k]; } }
     if (keepId) { out.id = keepId; }
+    if (table === 'types') {
+      out.id = out.id || out.key || uid();
+      out.key = out.id;
+      if (!out.updatedAt) { out.updatedAt = (out.builtIn || isBuiltInTypeKey(out.key)) ? BUILTIN_TYPE_EPOCH : '2020-01-01T00:00:00.000Z'; }
+    }
+    if (table === 'events' && out.type && maps.type && maps.type[out.type]) {
+      out.type = maps.type[out.type];
+    }
     if (out.semesterId && maps.semester[out.semesterId]) { out.semesterId = maps.semester[out.semesterId]; }
     if (out.courseId && maps.course[out.courseId]) { out.courseId = maps.course[out.courseId]; }
     if (out.blockId && maps.block && maps.block[out.blockId]) { out.blockId = maps.block[out.blockId]; }
@@ -4050,6 +4282,13 @@ function todoLongList() { return todoDailyList(); }
         out[at] = deepCopy(e);
       }
     }
+    // 合并后按打卡时间升序排列，避免 todoUndoLast / 按天撤销因数组乱序误删历史记录
+    out.sort(function (a, b) {
+      var sa = String((a && (a.at || a.updatedAt)) || '');
+      var sb = String((b && (b.at || b.updatedAt)) || '');
+      if (sa !== sb) { return sa < sb ? -1 : 1; }
+      return String((a && a.id) || '') < String((b && b.id) || '') ? -1 : 1;
+    });
     return out;
   }
 
@@ -4095,6 +4334,8 @@ function todoLongList() { return todoDailyList(); }
    */
   function appendConflictCopy(table, rec, maps) {
     var draft = remapRecordRefs(table, rec, maps, null);   // 先按本地 id 重映射
+    // tasks2 打卡记录已通过 mergeTaskEntries 并入原任务，冲突副本不复制历史 entries 以免统计翻倍
+    if (table === 'tasks2' && Array.isArray(draft.entries)) { draft.entries = []; }
     var sig = recordSignature(draft);
     var list = state[table] || [];
     for (var i = 0; i < list.length; i++) {
@@ -4141,26 +4382,36 @@ function todoLongList() { return todoDailyList(); }
     if (typeof incoming.schemaVersion === 'number' && incoming.schemaVersion > SCHEMA_VERSION) {
       plan.unknown.push('文件版本 ' + incoming.schemaVersion + ' 高于当前 App 支持的 ' + SCHEMA_VERSION + '，可能有字段被忽略');
     }
-    var maps = plan.maps = { semester: {}, teacher: {}, location: {}, course: {}, block: {}, override: {} };
+    var maps = plan.maps = { type: {}, semester: {}, teacher: {}, location: {}, course: {}, block: {}, override: {} };
     for (var t = 0; t < MERGE_TABLES.length; t++) {
       var table = MERGE_TABLES[t];
       var mine = state[table] || [];
       var theirs = incoming[table] || [];
       var byId = {}, byKey = {}, i;
       for (i = 0; i < mine.length; i++) {
+        if (table === 'types' && mine[i]) {
+          if (!mine[i].id && mine[i].key) { mine[i].id = mine[i].key; }
+          if (!mine[i].key && mine[i].id) { mine[i].key = mine[i].id; }
+        }
         byId[mine[i].id] = mine[i];
         var mk = naturalKeyOf(table, mine[i], maps);
-        if (mk && !byKey[mk]) { byKey[mk] = mine[i]; }
+        if (mk && !byKey[mk] && !(table === 'quickTodos' && isDeleted(mine[i]))) { byKey[mk] = mine[i]; }
       }
       var mapName = REF_MAP_NAME[table];
       for (i = 0; i < theirs.length; i++) {
         var rec = theirs[i];
         if (!rec) { continue; }
+        if (table === 'types') {
+          rec = copyPlain(rec);
+          rec.id = rec.id || rec.key || '';
+          rec.key = rec.key || rec.id || '';
+        }
         var hadExplicitId = !!rec.id;
         if (!rec.id) {
           // 老配置 / 手拼配置里可能没有 id：先按内容键配对；配不上再用新 id 当新增
           rec = copyPlain(rec);
           rec.id = uid();
+          if (table === 'types') { rec.key = rec.id; }
         }
         var key = naturalKeyOf(table, rec, maps);
         var local = byId[rec.id];                              // ① 优先按记录 id 配对
@@ -4311,8 +4562,10 @@ function todoLongList() { return todoDailyList(); }
         var mapName = REF_MAP_NAME[table];
         for (j = 0; j < theirs.length; j++) {
           var rec = theirs[j];
-          if (!rec || !rec.id) { continue; }
-          var mappedId = (mapName && plan.maps[mapName] && plan.maps[mapName][rec.id]) || rec.id;
+          if (!rec) { continue; }
+          var recId = rec.id || (table === 'types' ? rec.key : '');
+          if (!recId) { continue; }
+          var mappedId = (mapName && plan.maps[mapName] && plan.maps[mapName][recId]) || recId;
           for (var m = 0; m < (state[table] || []).length; m++) {
             if (state[table][m].id === mappedId) {
               var next = remapRecordRefs(table, rec, plan.maps, mappedId);
@@ -4400,6 +4653,26 @@ function todoLongList() { return todoDailyList(); }
           var mk = kk + '.' + f;
           var lts = Number(lMeta[mk]) || 0;
           var rts = Number(incMeta[mk]) || 0;
+          if (kk === 'notifications' && f === 'overrides'
+            && target[f] && typeof target[f] === 'object'
+            && inc[f] && typeof inc[f] === 'object') {
+            var takeOver = shouldTakeSetting(sPrefer, lts, rts, sLastSyncAt);
+            var subKeys = ['courses', 'tasks', 'taskDates', 'eventTypes'];
+            for (var sk = 0; sk < subKeys.length; sk++) {
+              var subK = subKeys[sk];
+              var incMap = inc[f][subK];
+              if (!incMap || typeof incMap !== 'object') { continue; }
+              if (!target[f][subK] || typeof target[f][subK] !== 'object') { target[f][subK] = {}; }
+              for (var ok2 in incMap) {
+                if (!Object.prototype.hasOwnProperty.call(incMap, ok2)) { continue; }
+                if (takeOver || !Object.prototype.hasOwnProperty.call(target[f][subK], ok2)) {
+                  target[f][subK][ok2] = deepCopy(incMap[ok2]);
+                }
+              }
+            }
+            if (rts > 0 && rts >= lts) { lMeta[mk] = rts; } else if (sPrefer) { delete lMeta[mk]; }
+            continue;
+          }
           if (!shouldTakeSetting(sPrefer, lts, rts, sLastSyncAt)) { continue; }
           target[f] = deepCopy(inc[f]);      // 数组 / 子对象整体替换，不逐项纠结
           if (rts > 0) { lMeta[mk] = rts; } else if (sPrefer) { delete lMeta[mk]; }
@@ -4511,13 +4784,13 @@ function todoLongList() { return todoDailyList(); }
    */
   function stampOf(rec) {
     if (!rec) { return ''; }
-    return String(rec.updatedAt || rec.createdAt || '');
+    return String(rec.updatedAt || rec.createdAt || rec.at || '');
   }
 
   /** 打删除标记（不物理移除）+ 记墓碑 */
   function softDelete(entity, rec) {
     if (!rec) { return null; }
-    var now = new Date().toISOString();
+    var now = stampAfter(rec.updatedAt || rec.createdAt || rec.at);
     rec.deletedAt = now;
     rec.updatedAt = now;
     markDeleted(entity, rec.id);
@@ -4530,39 +4803,63 @@ function todoLongList() { return todoDailyList(); }
     });
   }
 
-  /** 恢复一条：课程会连带恢复它的时段与单次调整 */
+  /** 恢复一条：课程/时段仅连带恢复同批次级联删除的子项（避免复活历史主动删掉的旧记录） */
   function restore(entity, id, parentId) {
-    var rec = null, list;
+    var rec = null, list, parentTask2 = null;
     if (entity === 'longTaskEntries') {
       var t = longTaskById(parentId);
       list = (t && t.entries) || [];
     } else if (entity === 'taskEntries') {
       // 统一任务（tasks2）的打卡记录同样是软删除的，恢复要回到它自己那条任务里
-      var t2r = todoById(parentId);
-      list = (t2r && t2r.entries) || [];
+      parentTask2 = todoById(parentId);
+      list = (parentTask2 && parentTask2.entries) || [];
     } else {
       list = state[entity] || [];
     }
-    for (var i = 0; i < list.length; i++) { if (list[i].id === id) { rec = list[i]; } }
+    for (var i = 0; i < list.length; i++) {
+      if (list[i] && (list[i].id === id || (entity === 'types' && list[i].key === id))) { rec = list[i]; }
+    }
     if (!rec) { return false; }
+    if (entity === 'types') { rec.id = rec.id || rec.key; rec.key = rec.key || rec.id; }
+    var origDelMs = rec.deletedAt ? Date.parse(rec.deletedAt) : NaN;
+    function sameCascadeBatch(childDelAt) {
+      if (!isFinite(origDelMs) || !childDelAt) { return true; }
+      var cMs = Date.parse(childDelAt);
+      if (!isFinite(cMs)) { return true; }
+      return Math.abs(cMs - origDelMs) <= 2000;
+    }
     var now = stampAfter(rec.deletedAt);   // ★ 必须比删除时间新，否则打平时撤销会输
     delete rec.deletedAt;
     rec.updatedAt = now;
     clearTomb(entity, id);
-    if (entity === 'courses') {
+    if (entity === 'taskEntries' && parentTask2) {
+      parentTask2.updatedAt = stampAfter(parentTask2.updatedAt);
+    } else if (entity === 'blocks') {
+      for (var ob = 0; ob < state.overrides.length; ob++) {
+        var ovb = state.overrides[ob];
+        if (ovb && ovb.blockId === id && isDeleted(ovb) && sameCascadeBatch(ovb.deletedAt)) {
+          var ovbNow = stampAfter(ovb.deletedAt);
+          delete ovb.deletedAt;
+          ovb.updatedAt = ovbNow;
+          clearTomb('overrides', ovb.id);
+        }
+      }
+    } else if (entity === 'courses') {
       for (var b = 0; b < state.blocks.length; b++) {
         var blk = state.blocks[b];
-        if (blk.courseId === id && isDeleted(blk)) {
+        if (blk && blk.courseId === id && isDeleted(blk) && sameCascadeBatch(blk.deletedAt)) {
+          var blkNow = stampAfter(blk.deletedAt);
           delete blk.deletedAt;
-          blk.updatedAt = now;
+          blk.updatedAt = blkNow;
           clearTomb('blocks', blk.id);
         }
       }
       for (var o = 0; o < state.overrides.length; o++) {
         var ov = state.overrides[o];
-        if (ov.courseId === id && isDeleted(ov)) {
+        if (ov && ov.courseId === id && isDeleted(ov) && sameCascadeBatch(ov.deletedAt)) {
+          var ovNow = stampAfter(ov.deletedAt);
           delete ov.deletedAt;
-          ov.updatedAt = now;
+          ov.updatedAt = ovNow;
           clearTomb('overrides', ov.id);
         }
       }
@@ -4604,7 +4901,7 @@ function todoLongList() { return todoDailyList(); }
       for (var i = 0; i < arr.length; i++) {
         if (!isDeleted(arr[i])) { continue; }
         out.push({
-          entity: entity, id: arr[i].id, label: label,
+          entity: entity, id: arr[i].id || arr[i].key, label: label,
           title: titleOf ? titleOf(arr[i]) : '', sub: subOf ? subOf(arr[i]) : '',
           deletedAt: arr[i].deletedAt || '', rec: arr[i]
         });
@@ -4642,16 +4939,17 @@ function todoLongList() { return todoDailyList(); }
         });
       }
     }
-    // 统一任务的打卡记录（单独删掉的一笔）
+    // 统一任务的打卡记录（单独删掉的一笔；父任务已删的不单独露出以免恢复假成功）
     var tk2 = state.tasks2 || [];
     for (var k2 = 0; k2 < tk2.length; k2++) {
+      if (!tk2[k2] || isDeleted(tk2[k2])) { continue; }
       var tes = tk2[k2].entries || [];
       for (var j2 = 0; j2 < tes.length; j2++) {
         if (!isDeleted(tes[j2])) { continue; }
         out.push({
           entity: 'taskEntries', id: tes[j2].id, parentId: tk2[k2].id, label: '任务记录',
           title: (tk2[k2].text || '任务') + ' +' + (tes[j2].amount != null ? tes[j2].amount : ''),
-          sub: tes[j2].day || '', deletedAt: tes[j2].deletedAt || '', rec: tes[j2]
+          sub: todoEntryDay(tes[j2]) || '', deletedAt: tes[j2].deletedAt || '', rec: tes[j2]
         });
       }
     }
@@ -4763,7 +5061,7 @@ function todoLongList() { return todoDailyList(); }
     } else {
       var evs = state.events || [];
       for (i = 0; i < evs.length; i++) {
-        if (evs[i].deletedAt) { continue; }
+        if (evs[i].deletedAt || evs[i].archived) { continue; }
         k = evs[i].date;
         if (k && (!best || k < best)) { best = k; }
       }
