@@ -17,7 +17,7 @@
 1. 点开刚建好的 `abbeyroad-sync`。
 2. 切到 **Console** 标签（有的界面叫 **Query** / **Explore**）。
 3. 把 `schema.sql` 全文粘进去，点 **Execute**（或 Run）。
-4. 应该看到成功；这时库里有了 `state` 和 `history` 两张表。
+4. 应该看到成功；这时库里有了 `state`、`history`、`blob_state`、`blob_history` 和 `whisper_media` 五张表（含 `rev = 0` 种子行）。
 
 > 这段 SQL 可以重复执行，不会清数据。
 
@@ -91,7 +91,7 @@ fetch('https://…workers.dev/state', { headers: { Authorization: 'Bearer 你的
 2. **token**：第 5 步那串 64 位
 3. **口令**：同步加密用的口令（自己定，App 里第一次设置时输入；**忘了就无法解密云端数据**）
 
-把前两样（服务地址 + token）发我，我把 `app/js/sync.js` 和设置页入口接上；口令你自己在 App 里设，**不要发给我**。
+在 App 的「设置 → 数据与同步」中填入上述服务地址与 token，并设定本地同步口令（请妥善保管，切勿外泄）。
 
 ---
 
