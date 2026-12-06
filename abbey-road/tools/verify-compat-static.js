@@ -121,6 +121,15 @@ ok('C14b Windows 四处版本号与 APP_VERSION 一致',
   && (/v([\d.]+[a-z]*\d*)/.exec(winReadme) || [])[1] === ver
   && (/internal const string Version = "([^"]+)"/.exec(winInst) || [])[1] === ver,
   'ver=' + ver);
+const macPlistPath = path.join(appDir, '..', '..', 'macos', 'Info.plist');
+if (fs.existsSync(macPlistPath)) {
+  const macPlist = fs.readFileSync(macPlistPath, 'utf8');
+  const macShort = (/<key>CFBundleShortVersionString<\/key>\s*<string>([^<]+)<\/string>/.exec(macPlist) || [])[1];
+  const macVer = (/<key>CFBundleVersion<\/key>\s*<string>([^<]+)<\/string>/.exec(macPlist) || [])[1];
+  ok('C14c macOS Info.plist 版本号与 APP_VERSION 一致',
+    macShort === ver && macVer === ver,
+    'short=' + macShort + ' ver=' + macVer + ' app=' + ver);
+}
 
 
 /* ═══════════ 13. 任务模块的样式与入口（v0.4.2 补） ═══════════ */
@@ -1091,6 +1100,60 @@ ok('C14b Windows 四处版本号与 APP_VERSION 一致',
     && whJs.indexOf('单张图片超过 15 MB 限制') < 0
     && whJs.indexOf('loadMediaThumb') >= 0
     && whJs.indexOf('IntersectionObserver') >= 0);
+
+  /* ── 工程规矩静态守卫（原 AGENTS.md 散文规则代码化） ── */
+  {
+    const schemaSql2 = fs.readFileSync(path.join(root5, 'tools/cloudflare/schema.sql'), 'utf8');
+    const workerJs2 = fs.readFileSync(path.join(root5, 'tools/cloudflare/worker.js'), 'utf8');
+    const updateWorkerJs2 = fs.readFileSync(path.join(root5, 'tools/cloudflare/update-worker.js'), 'utf8');
+    const syncJs2 = fs.readFileSync(path.join(appDir, 'js/sync.js'), 'utf8');
+    const makeSrcZipJs = fs.readFileSync(path.join(root5, 'tools/make-src-zip.js'), 'utf8');
+    const gitignorePath = path.join(root5, '..', '.gitignore');
+    const gitignoreSrc = fs.existsSync(gitignorePath) ? fs.readFileSync(gitignorePath, 'utf8') : '';
+
+    ok('C234 云端 D1 schema 与 worker 包含 state / blob_state 的 rev 0 种子行保护',
+      /INSERT\s+OR\s+IGNORE\s+INTO\s+state\b[\s\S]*?VALUES\s*\(\s*1\s*,\s*0\b/i.test(schemaSql2)
+      && /INSERT\s+OR\s+IGNORE\s+INTO\s+blob_state\b[\s\S]*?VALUES\s*\(\s*'whisper'\s*,\s*0\b/i.test(schemaSql2)
+      && /INSERT\s+OR\s+IGNORE\s+INTO\s+blob_state\b/i.test(workerJs2));
+
+    ok('C235 update-worker.js 保留 secret_text 绑定并核验 SYNC_TOKEN',
+      /keep_bindings\s*:\s*\[\s*'secret_text'\s*\]/.test(updateWorkerJs2)
+      && updateWorkerJs2.indexOf('SYNC_TOKEN:secret_text') >= 0);
+
+    const badApiCalls = syncJs2.match(/apiCall\s*\([^;\n]*\{[^;\n]*['"]?If-Match['"]?/gi) || [];
+    ok('C236 sync.js apiCall 第 4 参数仅传版本号（不手动拼 If-Match 头对象）',
+      /function\s+apiCall\s*\(\s*method\s*,\s*path\s*,\s*body\s*,\s*ifMatch/.test(syncJs2)
+      && badApiCalls.length === 0,
+      badApiCalls.length ? ('违规调用=' + badApiCalls.length) : '');
+
+    ok('C237 签名口令 build.local.ps1 与 *.keystore 受 .gitignore 和 make-src-zip.js 双重拦截',
+      /build\.local\.ps1/.test(gitignoreSrc)
+      && /\*\.keystore/.test(gitignoreSrc)
+      && makeSrcZipJs.indexOf("'build.local.ps1'") >= 0
+      && makeSrcZipJs.indexOf("'.keystore'") >= 0);
+
+    const mdDocs = [
+      path.join(root5, '..', 'README.md'),
+      path.join(root5, 'README.md'),
+      path.join(root5, 'tools/cloudflare/README.md')
+    ].filter((p) => fs.existsSync(p));
+    const brokenLinks = [];
+    for (const mdPath of mdDocs) {
+      const mdDir = path.dirname(mdPath);
+      const mdText = fs.readFileSync(mdPath, 'utf8');
+      const linkRe = /!?\[[^\]]*\]\(([^)\s]+)\)/g;
+      let lm;
+      while ((lm = linkRe.exec(mdText))) {
+        const href = lm[1].split('#')[0];
+        if (!href || /^(https?:|mailto:|#)/i.test(href)) { continue; }
+        if (!fs.existsSync(path.resolve(mdDir, href))) {
+          brokenLinks.push(path.basename(mdPath) + ' -> ' + href);
+        }
+      }
+    }
+    ok('C238 README 相对链接全部有效', brokenLinks.length === 0,
+      brokenLinks.length ? brokenLinks.join('; ') : ('检查 ' + mdDocs.length + ' 份文档'));
+  }
 
 }
 
