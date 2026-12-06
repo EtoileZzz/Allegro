@@ -1,0 +1,248 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 卡片样式 ⑥：聚焦（下节课 + 近期考试日程 + 作业与任务打卡），4×2 / 4×3 自适应 -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/f_root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:orientation="vertical"
+    android:background="@drawable/widget_bg"
+    android:padding="14dp">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="horizontal"
+        android:gravity="center_vertical">
+
+        <TextView
+            android:id="@+id/f_title"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:textSize="13sp"
+            android:textStyle="bold"
+            android:maxLines="1"
+            android:ellipsize="end"
+            android:textColor="@color/widget_title"
+            android:text="聚焦 · 今天" />
+
+        <TextView
+            android:id="@+id/f_badge"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginLeft="8dp"
+            android:background="@drawable/widget_chip"
+            android:paddingLeft="9dp"
+            android:paddingRight="9dp"
+            android:paddingTop="3dp"
+            android:paddingBottom="3dp"
+            android:textSize="10.5sp"
+            android:textStyle="bold"
+            android:textColor="@color/accent"
+            android:maxLines="1"
+            android:text="" />
+    </LinearLayout>
+
+    <TextView
+        android:id="@+id/f_empty"
+        android:visibility="gone"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:gravity="center"
+        android:textSize="12.5sp"
+        android:textColor="@color/widget_dim"
+        android:text="当前筛选范围没有待办，轻松一天" />
+
+    <LinearLayout
+        android:id="@+id/f_cols"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:layout_marginTop="8dp"
+        android:orientation="horizontal">
+
+        <!-- 左栏：第一优先级模块 -->
+        <LinearLayout
+            android:id="@+id/f_col_left"
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_weight="1"
+            android:orientation="vertical"
+            android:background="@drawable/widget_box"
+            android:padding="10dp">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal"
+                android:gravity="center_vertical">
+
+                <TextView
+                    android:id="@+id/f_l_k"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:textSize="10.5sp"
+                    android:textStyle="bold"
+                    android:textColor="@color/widget_dim"
+                    android:maxLines="1"
+                    android:text="" />
+
+                <TextView
+                    android:id="@+id/f_l_badge"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:textSize="10.5sp"
+                    android:textStyle="bold"
+                    android:textColor="@color/accent"
+                    android:maxLines="1"
+                    android:text="" />
+            </LinearLayout>
+
+            <TextView
+                android:id="@+id/f_l_line1"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="5dp"
+                android:textSize="13sp"
+                android:textStyle="bold"
+                android:textColor="@color/widget_title"
+                android:maxLines="2"
+                android:ellipsize="end"
+                android:text="" />
+
+            <TextView
+                android:id="@+id/f_l_sub1"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="2dp"
+                android:textSize="11sp"
+                android:textColor="@color/widget_dim"
+                android:maxLines="1"
+                android:ellipsize="end"
+                android:text="" />
+
+            <TextView
+                android:id="@+id/f_l_line2"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:textSize="11.5sp"
+                android:textStyle="bold"
+                android:textColor="@color/widget_title"
+                android:maxLines="1"
+                android:ellipsize="end"
+                android:text="" />
+
+            <TextView
+                android:id="@+id/f_l_sub2"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="1dp"
+                android:textSize="10.5sp"
+                android:textColor="@color/widget_dim"
+                android:maxLines="1"
+                android:ellipsize="end"
+                android:text="" />
+        </LinearLayout>
+
+        <!-- 右栏：第二优先级模块 -->
+        <LinearLayout
+            android:id="@+id/f_col_right"
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_weight="1"
+            android:layout_marginLeft="8dp"
+            android:orientation="vertical"
+            android:background="@drawable/widget_box"
+            android:padding="10dp">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal"
+                android:gravity="center_vertical">
+
+                <TextView
+                    android:id="@+id/f_r_k"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:textSize="10.5sp"
+                    android:textStyle="bold"
+                    android:textColor="@color/widget_dim"
+                    android:maxLines="1"
+                    android:text="" />
+
+                <TextView
+                    android:id="@+id/f_r_badge"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:textSize="10.5sp"
+                    android:textStyle="bold"
+                    android:textColor="@color/accent"
+                    android:maxLines="1"
+                    android:text="" />
+            </LinearLayout>
+
+            <TextView
+                android:id="@+id/f_r_line1"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="5dp"
+                android:textSize="12.5sp"
+                android:textStyle="bold"
+                android:textColor="@color/widget_title"
+                android:maxLines="2"
+                android:ellipsize="end"
+                android:text="" />
+
+            <TextView
+                android:id="@+id/f_r_sub1"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="2dp"
+                android:textSize="10.5sp"
+                android:textColor="@color/widget_dim"
+                android:maxLines="1"
+                android:ellipsize="end"
+                android:text="" />
+
+            <TextView
+                android:id="@+id/f_r_line2"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:textSize="11.5sp"
+                android:textStyle="bold"
+                android:textColor="@color/widget_title"
+                android:maxLines="1"
+                android:ellipsize="end"
+                android:text="" />
+
+            <TextView
+                android:id="@+id/f_r_sub2"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="1dp"
+                android:textSize="10.5sp"
+                android:textColor="@color/widget_dim"
+                android:maxLines="1"
+                android:ellipsize="end"
+                android:text="" />
+        </LinearLayout>
+    </LinearLayout>
+
+    <!-- 第三优先级简报脚标（单行，大/高卡片下额外多看一项） -->
+    <TextView
+        android:id="@+id/f_foot"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="7dp"
+        android:textSize="10.5sp"
+        android:textColor="@color/widget_dim"
+        android:maxLines="1"
+        android:ellipsize="end"
+        android:text="" />
+</LinearLayout>

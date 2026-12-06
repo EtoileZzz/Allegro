@@ -1,12 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 卡片样式 ②：下一节课（课程名 + 时间 + 地点 + 倒计时），2×2 -->
+<!-- 卡片样式 ②：下一节课（课名 + 放大纯文字教室 + 时间），2×2 -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/n_root"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:orientation="vertical"
     android:background="@drawable/widget_bg"
-    android:padding="12dp">
+    android:padding="14dp">
 
     <LinearLayout
         android:layout_width="match_parent"
@@ -29,41 +29,55 @@
             android:id="@+id/n_in"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:textSize="10sp"
+            android:layout_marginLeft="6dp"
+            android:textSize="11sp"
+            android:textStyle="bold"
             android:textColor="@color/accent"
             android:maxLines="1"
             android:text="" />
     </LinearLayout>
 
-    <TextView
-        android:id="@+id/n_name"
+    <LinearLayout
         android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="6dp"
-        android:textSize="15sp"
-        android:textStyle="bold"
-        android:maxLines="2"
-        android:textColor="@color/widget_title"
-        android:text="正在同步课表…" />
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:orientation="vertical"
+        android:gravity="center_vertical"
+        android:paddingTop="4dp"
+        android:paddingBottom="4dp">
+
+        <TextView
+            android:id="@+id/n_name"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:textSize="15.5sp"
+            android:textStyle="bold"
+            android:maxLines="2"
+            android:ellipsize="end"
+            android:textColor="@color/widget_title"
+            android:text="正在同步课表…" />
+
+        <!-- 教室位置放大纯文字显示（无胶囊底框，紧跟课名下方） -->
+        <TextView
+            android:id="@+id/n_place"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="5dp"
+            android:textSize="14.5sp"
+            android:textStyle="bold"
+            android:textColor="@color/accent"
+            android:maxLines="2"
+            android:ellipsize="end"
+            android:text="" />
+    </LinearLayout>
 
     <TextView
         android:id="@+id/n_time"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="4dp"
-        android:textSize="12sp"
-        android:textColor="@color/accent"
+        android:textSize="11.5sp"
+        android:textColor="@color/widget_text"
         android:maxLines="1"
         android:ellipsize="end"
         android:text="点此打开 Allegro" />
-
-    <TextView
-        android:id="@+id/n_place"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="2dp"
-        android:textSize="11sp"
-        android:textColor="@color/widget_text"
-        android:maxLines="2"
-        android:text="" />
 </LinearLayout>

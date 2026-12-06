@@ -824,6 +824,9 @@ var AR = window.AR || (window.AR = {});
   var whisperSettingsSub = null; // null = Whisper 设置总览；否则是子分组 key
   var syncdataSub = null;        // null = 数据与同步总览；'archive' = 归档二级页；'trash' = 回收站二级页
   var archiveFilterCat = 'all';  // 归档二级页分类筛选：all | events | homework | tasks | todos
+  var trashFilterCat = 'all';    // 回收站二级页分类筛选：all | <entity>
+  var archiveOpenMap = {};       // 归档二级页各折叠分组开合记忆
+  var trashOpenMap = {};         // 回收站二级页各折叠分组开合记忆
   var syncTab = 'sync';        // 「数据与同步」二级页的页内标签
   var settingsSearchQ = '';
   var pendingHighlight = '';
@@ -953,7 +956,7 @@ var AR = window.AR || (window.AR = {});
     var list = [
       { key: 'prefs', icon: 'prefs', label: '外观与布局', desc: '主题、主题色、字号、流畅模式、布局',
         quick: quickPrefs, panels: [panelAppearance, panelLayout] },
-      { key: 'widgets', icon: 'widgets', label: '桌面卡片', desc: '把课表放到手机桌面',
+      { key: 'widgets', icon: 'widgets', label: '桌面卡片', desc: '课表与聚焦小组件，一键放到桌面',
         panels: [panelWidgets] },
       { key: 'course', icon: 'course', label: '课程与课表', desc: '学期、关键时间点、作息、提醒',
         panels: [panelSchedule, panelKeyDates, panelNotify] },
@@ -2268,20 +2271,18 @@ var AR = window.AR || (window.AR = {});
       AR.Bridge.haptic('medium', $('settingsGrid'));
     }));
     /**
-     * 背景样式（v0.5.2）：色块 / 纯色 / 主题色渐变。
-     * 色块 = 一直以来的柔光斑；另外两档会把色块藏掉，纯色最省，渐变给深色界面留点层次。
+     * 背景样式：纯色（默认）/ 主题色渐变。
      */
     box.appendChild(el('<div class="field-label" style="margin-top:14px">背景</div>'));
     box.appendChild(segmented([
-      { label: '色块', value: 'blobs' },
       { label: '纯色', value: 'plain' },
       { label: '渐变', value: 'gradient' }
-    ], (ap.bgStyle === 'blobs' || ap.bgStyle === 'plain') ? ap.bgStyle : 'gradient', function (v) {
+    ], ap.bgStyle === 'gradient' ? 'gradient' : 'plain', function (v) {
       ap.bgStyle = v;
       AR.Store.save(true);
       if (AR.UI.applyBgStyle) { AR.UI.applyBgStyle(); }
       AR.Bridge.haptic('medium', $('settingsGrid'));
-      AR.UI.toast(v === 'blobs' ? '背景：柔光色块' : (v === 'plain' ? '背景：纯色' : '背景：主题色渐变'));
+      AR.UI.toast(v === 'gradient' ? '背景：主题色渐变' : '背景：纯色');
     }));
 
     box.appendChild(el('<div class="field-label" style="margin-top:14px">热力图大小</div>'));
@@ -2445,7 +2446,7 @@ var AR = window.AR || (window.AR = {});
     var isDarkNow = !!(document.body && document.body.getAttribute('data-theme') === 'dark');
     var curCardA = gs.modalCardA != null ? gs.modalCardA : 0.88;
     var curBarA = gs.modalBarA != null ? gs.modalBarA : (isDarkNow ? 0.34 : 0.36);
-    var curBarBlur = gs.modalBarBlur != null ? Number(gs.modalBarBlur) : 14;
+    var curBarBlur = gs.modalBarBlur != null ? Number(gs.modalBarBlur) : 9;
     box.appendChild(el('<div class="dev-sub" style="margin-top:6px">弹窗上下栏样式</div>'));
     box.appendChild(segmented([
       { label: '常驻磨砂（默认）', value: 'frost' },
@@ -2612,19 +2613,9 @@ var AR = window.AR || (window.AR = {});
   /* 2 · 布局与尺寸（滑块 + 实时预览） */
   function panelLayout() {
     var box = el('<div></div>');
-    // 只保留两种布局：左右（左上本周概览 / 左下今日日程 / 右最近的课）与上中下。
-    // 旧的「自动」「左中右」在数据迁移里会统一折算成「左右」，直板机上也不会再被三栏挤压。
-    var preset = S.settings.layout.preset;
-    if (preset !== 'stacked-vertical') { preset = 'dual-horizontal'; }
-    box.appendChild(segmented([
-      { label: '左右', value: 'dual-horizontal' },
-      { label: '上中下', value: 'stacked-vertical' }
-    ], preset, function (v) {
-      S.settings.layout.preset = v;
-      AR.Store.save(true);
-      AR.UI.setPreset(v, true);
-      renderSettings();
-    }));
+    // 全端统一「左右」布局（左上本周概览 / 左下今日日程 / 右最近的课）
+    var preset = 'dual-horizontal';
+    S.settings.layout.preset = preset;
 
     var preview = el('<div class="layout-preview" id="layoutPreview">'
       + '<div class="pv pv-week"><span>本周</span></div>'
@@ -2634,15 +2625,10 @@ var AR = window.AR || (window.AR = {});
     requestAnimationFrame(function () { drawPreview(); });
 
     /**
-     * 左手模式：只对「左右」布局有意义。
-     * 打开后整块版图左右镜像 —— 常用的大卡片（最近的课）落在左手边，
-     * 拇指够得到；「上中下」没有左右之分，这里给一句说明免得以为坏了。
+     * 左手模式：把「最近的课」和「本周概览 + 今日日程」左右对调，常用卡片落在左手边。
      */
-    var isDual = preset === 'dual-horizontal';
     var leftHandRow = rowSwitch('左手模式',
-      isDual
-        ? '把「最近的课」和「本周概览 + 今日日程」左右对调，常用卡片落在左手边'
-        : '「上中下」布局没有左右之分；切到「左右」后即可生效',
+      '把「最近的课」和「本周概览 + 今日日程」左右对调，常用卡片落在左手边',
       !!S.settings.layout.leftHand,
       function (v) {
         S.settings.layout.leftHand = v;
@@ -2651,7 +2637,6 @@ var AR = window.AR || (window.AR = {});
         drawPreview();
         AR.UI.toast(v ? '已开启左手模式' : '已关闭左手模式');
       });
-    if (!isDual) { leftHandRow.classList.add('disabled-row'); }
     box.appendChild(leftHandRow);
 
     /**
@@ -2669,26 +2654,16 @@ var AR = window.AR || (window.AR = {});
       }));
 
     var bp = AR.UI.breakpointKey(document.documentElement.clientWidth);
-    var resolved = AR.UI.layoutState.preset;
     box.appendChild(el('<div class="muted" style="margin-bottom:8px">当前断点：'
-      + (bp === 'wide' ? '宽屏' : (bp === 'medium' ? '中屏' : '窄屏')) + ' · 生效布局：' + presetName(resolved) + '</div>'));
+      + (bp === 'wide' ? '宽屏' : (bp === 'medium' ? '中屏' : '窄屏')) + ' · 生效布局：' + presetName('dual-horizontal') + '</div>'));
 
     var week = AR.UI.sizeOf('week'), next = AR.UI.sizeOf('next');
-    if (resolved === 'dual-horizontal') {
-      box.appendChild(slider('右栏「最近的课」宽度', 28, 62, next.w, '%', function (v) {
-        AR.UI.setSize('next', 'w', v); drawPreview();
-      }));
-      box.appendChild(slider('左上「本周概览」高度', 18, 46, week.h, '%', function (v) {
-        AR.UI.setSize('week', 'h', v); drawPreview();
-      }));
-    } else {
-      box.appendChild(slider('上栏「本周概览」高度', 14, 38, week.h, '%', function (v) {
-        AR.UI.setSize('week', 'h', v); drawPreview();
-      }));
-      box.appendChild(slider('下栏「最近的课」高度', 14, 38, next.h, '%', function (v) {
-        AR.UI.setSize('next', 'h', v); drawPreview();
-      }));
-    }
+    box.appendChild(slider('右栏「最近的课」宽度', 28, 62, next.w, '%', function (v) {
+      AR.UI.setSize('next', 'w', v); drawPreview();
+    }));
+    box.appendChild(slider('左上「本周概览」高度', 18, 46, week.h, '%', function (v) {
+      AR.UI.setSize('week', 'h', v); drawPreview();
+    }));
     box.appendChild(el('<p class="muted" style="margin-top:8px">'
       + '宽高都是「占屏幕的比例」，所以同一套设置在任意手机上都不会挤压错位；'
       + '尺寸按屏幕宽度分别记忆，不会互相覆盖。</p>'));
@@ -2708,8 +2683,8 @@ var AR = window.AR || (window.AR = {});
     return panel('布局与尺寸', box, 'layout');
   }
 
-  function presetName(v) {
-    return v === 'stacked-vertical' ? '上中下' : '左右';
+  function presetName() {
+    return '左右';
   }
 
   /* 0.4.2 · 桌面卡片「每种尺寸的功能显示预设」选择器 */
@@ -2766,82 +2741,331 @@ var AR = window.AR || (window.AR = {});
     return row;
   }
 
-  /* 2b · 桌面卡片（5 种样式 + 添加教程） */
+  /* 2b · 桌面卡片（Android / macOS / Windows 按平台自动适配 + 三端共用聚焦自定义） */
+  function winWidgetCfg() {
+    var S = AR.Store.get();
+    S.settings.widgets = S.settings.widgets || {};
+    var wc = S.settings.widgets.winGadget;
+    if (!wc || typeof wc !== 'object') {
+      wc = { enabled: true, kind: 'focus', size: 'medium', opacity: 92, locked: false, clickThrough: false, autoShow: true };
+      S.settings.widgets.winGadget = wc;
+    }
+    if (wc.enabled === undefined) { wc.enabled = true; }
+    if (!{ focus: 1, today: 1, next: 1 }[wc.kind]) { wc.kind = 'focus'; }
+    if (!{ small: 1, medium: 1, large: 1 }[wc.size]) { wc.size = 'medium'; }
+    if (!(Number(wc.opacity) >= 55 && Number(wc.opacity) <= 100)) { wc.opacity = 92; }
+    if (wc.locked === undefined) { wc.locked = false; }
+    if (wc.clickThrough === undefined) { wc.clickThrough = false; }
+    if (wc.autoShow === undefined) { wc.autoShow = true; }
+    return wc;
+  }
+
+  function pushWinWidgetCfg(wc) {
+    AR.Store.save(true);
+    if (AR.Bridge && AR.Bridge.setWinWidgetConfig) {
+      AR.Bridge.setWinWidgetConfig(wc);
+    }
+    if (AR.WidgetData && AR.WidgetData.sync) { AR.WidgetData.sync(true); }
+  }
+
+  function buildFocusPreviewInner(p) {
+    var fc = (p && p.focus) || {};
+    var evs = fc.events || [];
+    var hws = fc.homework || [];
+    var tks = fc.tasks || [];
+    var leftHtml = p.nextName
+      ? ('<b>' + esc(p.nextLabel || '下一节课') + ' · ' + esc(p.nextIn || '') + '</b>'
+        + '<div>' + esc(p.nextName) + '</div>'
+        + (p.nextPlace ? ('<div style="color:var(--accent)">' + esc(p.nextPlace) + '</div>') : ''))
+      : ('<b>近期日程 · ' + evs.length + '</b>'
+        + (evs[0] ? ('<div>' + esc(evs[0].title) + '</div>') : '<div class="muted">暂无近期日程</div>'));
+    var rightHtml = '<b>待办 · 作业 ' + (fc.hwCount || 0) + ' / 任务 ' + (fc.taskDoneCount || 0) + '/' + (fc.taskTotalCount || 0) + '</b>'
+      + (hws[0] ? ('<div>! ' + esc(hws[0].text) + '</div>') : (tks[0] ? ('<div>' + esc(tks[0].text) + ' ' + tks[0].done + '/' + tks[0].target + '</div>') : '<div class="muted">今日待办已清空</div>'));
+    return '<div class="wg-line"><b>聚焦 · ' + esc(p.dateText || '今天') + '</b>'
+      + '<span class="wg-chip">' + esc(fc.summary || '待办概览') + '</span></div>'
+      + '<div class="wg-fc-split">'
+      + '<div class="wg-fc-box">' + leftHtml + '</div>'
+      + '<div class="wg-fc-box">' + rightHtml + '</div>'
+      + '</div>';
+  }
+
+  function renderFocusCustomSection(box, onChanged) {
+    if (!(AR.WidgetData && AR.WidgetData.focusConfig)) { return; }
+    var fc = AR.WidgetData.focusConfig();
+    var MOD_LABELS = { next: '下节课', events: '日程与考试', homework: '待交作业', tasks: '任务打卡' };
+
+    box.appendChild(el('<div class="field-label" style="margin-top:16px">聚焦卡片自定义（全端同步）</div>'));
+    box.appendChild(el('<p class="muted" style="margin:2px 0 6px">点击模块名称可开关，点 ← → 调整优先展示顺序（小/中尺寸自动截取前排模块）。</p>'));
+
+    var orderWrap = el('<div class="wg-mod-list"></div>');
+    function drawOrder() {
+      orderWrap.innerHTML = '';
+      for (var oi = 0; oi < fc.order.length; oi++) {
+        (function (k, idx) {
+          var on = fc.enabled[k] !== false;
+          var pill = el('<div class="wg-mod-pill' + (on ? ' on' : '') + '">'
+            + '<button type="button" class="wg-mod-chk">' + (on ? '✓ ' : '') + (idx + 1) + '. ' + esc(MOD_LABELS[k] || k) + '</button>'
+            + '<button type="button" class="wg-mod-mv" data-d="-1"' + (idx === 0 ? ' disabled' : '') + '>←</button>'
+            + '<button type="button" class="wg-mod-mv" data-d="1"' + (idx === fc.order.length - 1 ? ' disabled' : '') + '>→</button>'
+            + '</div>');
+          pill.querySelector('.wg-mod-chk').addEventListener('click', function () {
+            fc.enabled[k] = !(fc.enabled[k] !== false);
+            AR.Store.save(true);
+            if (AR.WidgetData && AR.WidgetData.sync) { AR.WidgetData.sync(true); }
+            AR.Bridge.haptic('light', pill);
+            drawOrder();
+            if (onChanged) { onChanged(); }
+          });
+          var mvs = pill.querySelectorAll('.wg-mod-mv');
+          for (var mi = 0; mi < mvs.length; mi++) {
+            mvs[mi].addEventListener('click', function () {
+              var d = Number(this.getAttribute('data-d'));
+              var ni = idx + d;
+              if (ni < 0 || ni >= fc.order.length) { return; }
+              var tmp = fc.order[idx];
+              fc.order[idx] = fc.order[ni];
+              fc.order[ni] = tmp;
+              AR.Store.save(true);
+              if (AR.WidgetData && AR.WidgetData.sync) { AR.WidgetData.sync(true); }
+              AR.Bridge.haptic('light', pill);
+              drawOrder();
+              if (onChanged) { onChanged(); }
+            });
+          }
+          orderWrap.appendChild(pill);
+        })(fc.order[oi], oi);
+      }
+    }
+    drawOrder();
+    box.appendChild(orderWrap);
+
+    box.appendChild(rowSwitch('紧急项自动置顶', '距上课 ≤ 35 分钟、明天考试或今日截止作业自动提到首位', fc.smartUrgent !== false, function (v) {
+      fc.smartUrgent = v;
+      AR.Store.save(true);
+      if (AR.WidgetData && AR.WidgetData.sync) { AR.WidgetData.sync(true); }
+      if (onChanged) { onChanged(); }
+    }));
+    box.appendChild(rowSwitch('仅显示星标日程与考试', '过滤普通日程，只看关键考试和标星事件', !!fc.starOnly, function (v) {
+      fc.starOnly = v;
+      AR.Store.save(true);
+      if (AR.WidgetData && AR.WidgetData.sync) { AR.WidgetData.sync(true); }
+      if (onChanged) { onChanged(); }
+    }));
+
+    box.appendChild(el('<div class="field-label" style="margin-top:8px">近期日程时间范围</div>'));
+    box.appendChild(segmented([
+      { label: '仅今天', value: '0' },
+      { label: '未来 3 天', value: '3' },
+      { label: '未来 7 天', value: '7' }
+    ], String(fc.rangeDays != null ? fc.rangeDays : 7), function (v) {
+      fc.rangeDays = Number(v);
+      AR.Store.save(true);
+      if (AR.WidgetData && AR.WidgetData.sync) { AR.WidgetData.sync(true); }
+      if (onChanged) { onChanged(); }
+    }));
+
+    box.appendChild(el('<div class="field-label" style="margin-top:8px">信息密度</div>'));
+    box.appendChild(segmented([
+      { label: '舒适留白', value: 'comfy' },
+      { label: '紧凑多条', value: 'dense' }
+    ], fc.density === 'dense' ? 'dense' : 'comfy', function (v) {
+      fc.density = v;
+      AR.Store.save(true);
+      if (AR.WidgetData && AR.WidgetData.sync) { AR.WidgetData.sync(true); }
+      if (onChanged) { onChanged(); }
+    }));
+
+    box.appendChild(rowSwitch('大号卡片显示顶部统计栏', '在大尺寸「聚焦」卡片顶部显示今日课/作业/任务数字卡', fc.showStats !== false, function (v) {
+      fc.showStats = v;
+      AR.Store.save(true);
+      if (AR.WidgetData && AR.WidgetData.sync) { AR.WidgetData.sync(true); }
+      if (onChanged) { onChanged(); }
+    }));
+  }
+
   function panelWidgets() {
     var box = el('<div></div>');
+    var plat = 'web';
+    try { plat = (AR.Bridge && AR.Bridge.platform) ? AR.Bridge.platform() : 'web'; } catch (e) { plat = 'web'; }
     var payload = (AR.WidgetData && AR.WidgetData.build) ? AR.WidgetData.build() : null;
     var p = payload || {};
 
-    box.appendChild(el('<p class="muted">把课表放到手机桌面，不用打开 App 就能看。'
-      + '数据只放在本机，卡片显示的永远是最新导入的课表。</p>'));
+    var introMap = {
+      android: '把课表与聚焦看板放到手机桌面，不打开 App 也能看。数据存在本机，修改课表或设置后实时更新。',
+      macos: '已支持 macOS 桌面与通知中心原生小组件（WidgetKit），可在桌面右键添加「最近的课」「今日日程」「聚焦」。',
+      windows: '已支持 Windows 桌面贴片卡片（无边框常驻桌面、支持锁定位置、透明度调节与鼠标穿透防误触）。',
+      web: '这里可预览与调整桌面卡片内容；把卡片放到系统桌面需在 Android / macOS / Windows 客户端中使用。'
+    };
+    box.appendChild(el('<p class="muted">' + esc(introMap[plat] || introMap.web) + '</p>'));
+
+    function makeTodayRows(lim) {
+      var rows = '';
+      var today = p.today || [];
+      for (var i = 0; i < Math.min(today.length, lim); i++) {
+        rows += '<div class="wg-row"><i style="background:' + esc(today[i].color || '#5B8DEF') + '"></i>'
+          + '<span class="wg-row-name">' + esc(today[i].name) + '</span>'
+          + '<span class="wg-row-time">' + esc(today[i].time) + '</span></div>';
+      }
+      if (!rows) { rows = '<div class="wg-sub">今天没有课，好好休息 ☕</div>'; }
+      return rows;
+    }
+
+    function makeNextPreviewInner() {
+      return '<div class="wg-line"><span class="wg-dim">' + esc(p.nextLabel || '下一节课') + '</span>'
+        + '<span class="wg-chip">' + esc(p.nextIn || '') + '</span></div>'
+        + '<div class="wg-title">' + esc(p.nextName || '最近没有安排') + '</div>'
+        + (p.nextPlace ? ('<div class="wg-place-hero">' + esc(p.nextPlace) + '</div>') : '')
+        + '<div class="wg-sub" style="margin-top:4px">' + esc(p.nextTime || '导入课表后显示下一节课') + '</div>';
+    }
 
     var list = el('<div class="widget-list"></div>');
 
-    // ① 今日头
-    list.appendChild(widgetCard('今日头 · 4×1', '日期、周次、今天几节课一秒看完', 'w-head',
-      '<div class="wg-line"><b>' + esc(p.dateText || '9月14日 周一') + '</b>'
-      + '<span class="wg-chip">' + esc(p.todayBadge || '08:00') + '</span></div>'
-      + '<div class="wg-sub">第 ' + (p.weekNo || 1) + ' 周 · ' + esc(p.todaySub || '今天没有课') + '</div>', 'head'));
-    list.appendChild(presetRow('head', '今日头 4×1', [['A', '今天节数'], ['B', '下一节倒计时'], ['C', '剩余节数']]));
-    (function () { var e = elementChips('head', '今日头'); if (e) { list.appendChild(e); } })();
+    if (plat === 'macos') {
+      list.appendChild(widgetCard('最近的课 · 小号', '实时倒计时 + 放大教室号，一眼看完', 'w-next', makeNextPreviewInner(), ''));
+      list.appendChild(widgetCard('今日日程 · 中号', '今日课程与上课地点紧凑清单（最多 4 条）', 'w-today',
+        '<div class="wg-line"><b>今天 · ' + esc(U.WEEKDAY_NAMES[U.weekdayOf(new Date())]) + '</b>'
+        + '<span class="wg-dim">' + (p.today ? p.today.length : 0) + ' 节课</span></div>' + makeTodayRows(4), ''));
+      list.appendChild(widgetCard('聚焦 · 小 / 中 / 大', '下节课、考试日程、作业与任务打卡一屏概览', 'w-today',
+        buildFocusPreviewInner(p), ''));
+      box.appendChild(list);
+      renderFocusCustomSection(box);
+      box.appendChild(el('<div class="widget-tips">'
+        + '<b>如何在 macOS 放到桌面</b>'
+        + '<ol class="steps"><li>在桌面空白处 <b>双指轻点 / 右键 → 编辑小组件</b>（或点击右上角时间打开通知中心 → 编辑小组件）。</li>'
+        + '<li>在左侧列表搜索或选择 <b>Allegro</b>。</li>'
+        + '<li>将「最近的课」「今日日程」或「聚焦（小/中/大）」拖放到桌面或通知中心即可。</li></ol>'
+        + '<p class="muted">点按任意桌面小组件可直接唤起 Allegro 并跳至对应页面。</p></div>'));
+    } else if (plat === 'windows') {
+      var wc = winWidgetCfg();
+      if (AR.Bridge && AR.Bridge.getWinWidgetConfig) {
+        AR.Bridge.getWinWidgetConfig().then(function (nativeCfg) {
+          if (!nativeCfg || typeof nativeCfg !== 'object') { return; }
+          var dirty = false;
+          for (var k in nativeCfg) {
+            if (Object.prototype.hasOwnProperty.call(nativeCfg, k) && wc[k] !== nativeCfg[k]) {
+              wc[k] = nativeCfg[k];
+              dirty = true;
+            }
+          }
+          if (dirty) { AR.Store.save(true); }
+        });
+      }
 
-    // ② 下一节课
-    list.appendChild(widgetCard('下一节课 · 2×2', '课程、时间、地点、还有多久上课', 'w-next',
-      '<div class="wg-line"><span class="wg-dim">' + esc(p.nextLabel || '下一节课') + '</span>'
-      + '<span class="wg-chip">' + esc(p.nextIn || '') + '</span></div>'
-      + '<div class="wg-title">' + esc(p.nextName || '最近没有安排') + '</div>'
-      + '<div class="wg-sub">' + esc(p.nextTime || '导入课表后显示下一节课') + '</div>'
-      + '<div class="wg-sub">' + esc(p.nextPlace || '') + '</div>', 'next'));
-    list.appendChild(presetRow('next', '下一节课 2×2', [['A', '课名·时间·地点'], ['B', '加周次'], ['C', '极简·倒计时']]));
-    (function () { var e = elementChips('next', '下一节课'); if (e) { list.appendChild(e); } })();
+      list.appendChild(widgetCard('当前贴片预览 · ' + (wc.kind === 'next' ? '最近的课' : (wc.kind === 'today' ? '今日课程' : '聚焦')),
+        '实际将以无边框半透贴片形式常驻在 Windows 桌面', 'w-today',
+        wc.kind === 'next' ? makeNextPreviewInner()
+          : (wc.kind === 'today'
+            ? ('<div class="wg-line"><b>今天 · ' + esc(U.WEEKDAY_NAMES[U.weekdayOf(new Date())]) + '</b><span class="wg-dim">' + (p.today ? p.today.length : 0) + ' 节课</span></div>' + makeTodayRows(4))
+            : buildFocusPreviewInner(p)), ''));
+      box.appendChild(list);
 
-    // ③ 今日课程清单
-    var rows = '';
-    var today = p.today || [];
-    for (var i = 0; i < Math.min(today.length, 3); i++) {
-      rows += '<div class="wg-row"><i style="background:' + esc(today[i].color || '#5B8DEF') + '"></i>'
-        + '<span class="wg-row-name">' + esc(today[i].name) + '</span>'
-        + '<span class="wg-row-time">' + esc(today[i].time) + '</span></div>';
-    }
-    if (!rows) { rows = '<div class="wg-sub">今天没有课，好好休息 ☕</div>'; }
-    list.appendChild(widgetCard('今日课程清单 · 4×2', '最多 4 条，上课地点一起看', 'w-today',
-      '<div class="wg-line"><b>今天 · ' + esc(U.WEEKDAY_NAMES[U.weekdayOf(new Date())]) + '</b>'
-      + '<span class="wg-dim">' + today.length + ' 节课</span></div>' + rows, 'today'));
-    list.appendChild(presetRow('today', '今日课程清单 4×2', [['A', '全部'], ['B', '只显示没上完'], ['C', '只看时间·课名']]));
-    (function () { var e = elementChips('today', '今日清单'); if (e) { list.appendChild(e); } })();
+      box.appendChild(el('<div class="field-label" style="margin-top:14px">Windows 桌面贴片控制</div>'));
+      box.appendChild(rowSwitch('开启桌面贴片', '在桌面显示常驻课表 / 聚焦卡片，可随时从系统托盘关闭', wc.enabled !== false, function (v) {
+        wc.enabled = v;
+        pushWinWidgetCfg(wc);
+      }));
+      box.appendChild(el('<div class="field-label" style="margin-top:8px">贴片内容模式</div>'));
+      box.appendChild(segmented([
+        { label: '聚焦全览', value: 'focus' },
+        { label: '今日课程', value: 'today' },
+        { label: '最近的课', value: 'next' }
+      ], wc.kind || 'focus', function (v) {
+        wc.kind = v;
+        pushWinWidgetCfg(wc);
+        renderSettings();
+      }));
+      box.appendChild(el('<div class="field-label" style="margin-top:8px">贴片尺寸</div>'));
+      box.appendChild(segmented([
+        { label: '小号', value: 'small' },
+        { label: '中号', value: 'medium' },
+        { label: '大号', value: 'large' }
+      ], wc.size || 'medium', function (v) {
+        wc.size = v;
+        pushWinWidgetCfg(wc);
+      }));
+      box.appendChild(slider('贴片不透明度', 60, 100, Number(wc.opacity || 92), '%', function (v) {
+        wc.opacity = v;
+        pushWinWidgetCfg(wc);
+      }));
+      box.appendChild(rowSwitch('锁定贴片位置', '锁定后隐藏顶部拖拽栏，贴片固定在桌面位置', !!wc.locked, function (v) {
+        wc.locked = v;
+        pushWinWidgetCfg(wc);
+      }));
+      box.appendChild(rowSwitch('鼠标穿透（防误触）', '开启后鼠标点击直接穿过卡片点到桌面；可在托盘右键菜单取消', !!wc.clickThrough, function (v) {
+        wc.clickThrough = v;
+        pushWinWidgetCfg(wc);
+      }));
+      box.appendChild(rowSwitch('启动时自动显示贴片', '托盘常驻时保持贴片开启（即便关闭了主窗口）', wc.autoShow !== false, function (v) {
+        wc.autoShow = v;
+        pushWinWidgetCfg(wc);
+      }));
+      renderFocusCustomSection(box);
+      box.appendChild(el('<div class="widget-tips">'
+        + '<b>Windows 贴片用法</b>'
+        + '<p class="muted" style="margin:4px 0 0">未锁定时按住卡片顶部即可自由拖拽到桌面任意位置；右键点击系统托盘里的 <b>Allegro</b> 图标也可随时开关显示、切换内容与开关「鼠标穿透」。</p></div>'));
+    } else {
+      // Android 或 Web（展示 Android 完整 6 款样式 + 聚焦）
+      var isAnd = (plat === 'android');
+      list.appendChild(widgetCard('今日头 · 4×1', '日期、周次、今天几节课一秒看完', 'w-head',
+        '<div class="wg-line"><b>' + esc(p.dateText || '9月14日 周一') + '</b>'
+        + '<span class="wg-chip">' + esc(p.todayBadge || '08:00') + '</span></div>'
+        + '<div class="wg-sub">第 ' + (p.weekNo || 1) + ' 周 · ' + esc(p.todaySub || '今天没有课') + '</div>', isAnd ? 'head' : ''));
+      list.appendChild(presetRow('head', '今日头 4×1', [['A', '今天节数'], ['B', '下一节倒计时'], ['C', '剩余节数']]));
+      (function () { var e = elementChips('head', '今日头'); if (e) { list.appendChild(e); } })();
 
-    // ④ 本周迷你课表
-    var grid = '';
-    var cells = {};
-    var wk = p.week || [];
-    for (var c = 0; c < wk.length; c++) {
-      for (var r = Math.max(1, wk[c].s); r <= Math.max(wk[c].s, Math.min(wk[c].e, 6)); r++) {
-        cells[r + '_' + wk[c].d] = wk[c].color || '#5B8DEF';
+      list.appendChild(widgetCard('下一节课 · 2×2', '课名、放大教室位置与上课时间', 'w-next',
+        makeNextPreviewInner(), isAnd ? 'next' : ''));
+      list.appendChild(presetRow('next', '下一节课 2×2', [['A', '课名·时间·地点'], ['B', '加周次'], ['C', '极简·倒计时']]));
+      (function () { var e = elementChips('next', '下一节课'); if (e) { list.appendChild(e); } })();
+
+      list.appendChild(widgetCard('今日课程清单 · 4×2', '最多 4 条，齐行圆角色条与上课地点', 'w-today',
+        '<div class="wg-line"><b>今天 · ' + esc(U.WEEKDAY_NAMES[U.weekdayOf(new Date())]) + '</b>'
+        + '<span class="wg-dim">' + (p.today ? p.today.length : 0) + ' 节课</span></div>' + makeTodayRows(3), isAnd ? 'today' : ''));
+      list.appendChild(presetRow('today', '今日课程清单 4×2', [['A', '全部'], ['B', '只显示没上完'], ['C', '只看时间·课名']]));
+      (function () { var e = elementChips('today', '今日清单'); if (e) { list.appendChild(e); } })();
+
+      var grid = '', cells = {}, wk = p.week || [];
+      for (var c = 0; c < wk.length; c++) {
+        for (var r = Math.max(1, wk[c].s); r <= Math.max(wk[c].s, Math.min(wk[c].e, 6)); r++) {
+          cells[r + '_' + wk[c].d] = wk[c].color || '#5B8DEF';
+        }
+      }
+      for (var rr = 1; rr <= 5; rr++) {
+        grid += '<div class="wg-grid-row">';
+        for (var dd = 1; dd <= 7; dd++) {
+          var col = cells[rr + '_' + dd];
+          grid += '<span class="wg-cell"' + (col ? ' style="background:' + esc(col) + '"' : '') + '></span>';
+        }
+        grid += '</div>';
+      }
+      list.appendChild(widgetCard('本周迷你课表 · 4×3', '日期在上高亮今日、圆角色块按节次排布', 'w-week',
+        '<div class="wg-line"><b>第 ' + (p.weekNo || 1) + ' 周</b><span class="wg-dim">'
+        + esc(p.weekRange || '') + '</span></div>'
+        + '<div class="wg-grid-head">' + (p.dates || ['一', '二', '三', '四', '五', '六', '日'])
+          .map(function (d) { return '<span>' + esc(d) + '</span>'; }).join('') + '</div>'
+        + grid, isAnd ? 'week' : ''));
+      list.appendChild(presetRow('week', '本周迷你课表 4×3', [['A', '周一到周五'], ['B', '含周末'], ['C', '今天起两天']]));
+      (function () { var e = elementChips('week', '本周课表'); if (e) { list.appendChild(e); } })();
+
+      list.appendChild(widgetCard('聚焦 · 4×2 / 4×3（新增）', '下节课 + 近期考试日程 + 作业与任务打卡', 'w-today',
+        buildFocusPreviewInner(p), isAnd ? 'focus' : ''));
+
+      list.appendChild(widgetCard('快捷入口 · 4×1', '今日 / 周表 / 导入 / 设置，一键直达', 'w-shortcut',
+        '<div class="wg-line"><b>' + esc(p.dateText || '今天') + '</b></div>'
+        + '<div class="wg-btns"><span>今日</span><span>周表</span><span>导入</span><span>设置</span></div>', isAnd ? 'shortcuts' : ''));
+
+      box.appendChild(list);
+      renderFocusCustomSection(box);
+
+      if (isAnd) {
+        box.appendChild(el('<div class="widget-tips">'
+          + '<b>怎么加到桌面</b>'
+          + '<ol class="steps"><li>回到手机桌面，长按空白处 → 选择「卡片 / 小组件」。</li>'
+          + '<li>在列表里找到 <b>Allegro</b>，就能看到上面这 6 种样式（含新增「聚焦」）。</li>'
+          + '<li>拖到桌面上即可；长按卡片可自由调整 4×2 / 4×3 大小。</li></ol>'
+          + '<p class="muted">ColorOS / 一加：长按桌面空白处 → 左上角「+ 卡片」→ 找到 Allegro。</p></div>'));
       }
     }
-    for (var rr = 1; rr <= 5; rr++) {
-      grid += '<div class="wg-grid-row">';
-      for (var dd = 1; dd <= 7; dd++) {
-        var col = cells[rr + '_' + dd];
-        grid += '<span class="wg-cell"' + (col ? ' style="background:' + esc(col) + '"' : '') + '></span>';
-      }
-      grid += '</div>';
-    }
-    list.appendChild(widgetCard('本周迷你课表 · 4×3', '日期在上、节次在左，和「周表」同构', 'w-week',
-      '<div class="wg-line"><b>第 ' + (p.weekNo || 1) + ' 周</b><span class="wg-dim">'
-      + esc(p.weekRange || '') + '</span></div>'
-      + '<div class="wg-grid-head">' + (p.dates || ['一', '二', '三', '四', '五', '六', '日'])
-        .map(function (d) { return '<span>' + esc(d) + '</span>'; }).join('') + '</div>'
-      + grid, 'week'));
-    list.appendChild(presetRow('week', '本周迷你课表 4×3', [['A', '周一到周五'], ['B', '含周末'], ['C', '今天起两天']]));
-    (function () { var e = elementChips('week', '本周课表'); if (e) { list.appendChild(e); } })();
-
-    // ⑤ 快捷入口
-    list.appendChild(widgetCard('快捷入口 · 4×1', '今日 / 周表 / 导入 / 设置，一键直达', 'w-shortcut',
-      '<div class="wg-line"><b>' + esc(p.dateText || '今天') + '</b></div>'
-      + '<div class="wg-btns"><span>今日</span><span>周表</span><span>导入</span><span>设置</span></div>', 'shortcuts'));
-
-    box.appendChild(list);
 
     var diagBox = el('<p class="muted" id="wgDiagBox" style="margin-top:8px;font-size:12px;line-height:1.5"></p>');
     box.appendChild(diagBox);
@@ -2855,7 +3079,18 @@ var AR = window.AR || (window.AR = {});
       if (!(AR.Bridge && AR.Bridge.widgetDiagnostics)) { return; }
       AR.Bridge.widgetDiagnostics().then(function (dg) {
         if (!dg) {
-          diagBox.textContent = AR.Bridge.hasAndroid ? '卡片诊断信息暂不可用' : '桌面卡片仅在 Android 手机端提供。';
+          diagBox.textContent = (plat === 'web') ? '浏览器模式下仅预览内容，客户端中可同步到桌面。' : '卡片状态暂不可用';
+          return;
+        }
+        if (plat === 'macos') {
+          diagBox.textContent = 'macOS 共享快照已就绪 · 写入时间：' + fmtDiagTs(dg.updatedAt)
+            + (dg.hasPayload ? ('（' + (dg.dateText || '今天') + '，今日 ' + (dg.todayCount || 0) + ' 节）') : '');
+          return;
+        }
+        if (plat === 'windows') {
+          diagBox.textContent = 'Windows 贴片状态：' + (dg.visible ? '显示中' : '已隐藏')
+            + ' · 数据写入：' + fmtDiagTs(dg.updatedAt)
+            + (dg.clickThrough ? ' · 当前开启鼠标穿透' : '');
           return;
         }
         diagBox.textContent = '桌面已放 ' + (dg.total || 0) + ' 个卡片 · 数据写入：' + fmtDiagTs(dg.updatedAt)
@@ -2869,26 +3104,22 @@ var AR = window.AR || (window.AR = {});
       });
     }
 
-    var tips = el('<div class="widget-tips">'
-      + '<b>怎么加到桌面</b>'
-      + '<ol class="steps"><li>回到手机桌面，长按空白处 → 选择「卡片 / 小组件」。</li>'
-      + '<li>在列表里找到 <b>Allegro</b>，就能看到上面这 5 种样式。</li>'
-      + '<li>拖到桌面上即可；长按卡片还能调整大小（2×2 / 4×2 / 4×3 都支持）。</li></ol>'
-      + '<p class="muted">ColorOS / 一加：长按桌面空白处 → 左上角「+ 卡片」→ 找到 Allegro。'
-      + '如果系统桌面不支持直接弹窗添加，请从桌面「+ 卡片」列表拖入。</p></div>');
-    box.appendChild(tips);
-
     var row = el('<div class="row gap" style="margin-top:10px">'
-      + '<button class="btn primary" type="button" id="btnWidgetSync">立即刷新卡片数据</button></div>');
+      + '<button class="btn primary" type="button" id="btnWidgetSync">'
+      + (plat === 'macos' ? '立即同步小组件' : '立即刷新卡片数据') + '</button></div>');
     row.querySelector('#btnWidgetSync').addEventListener('click', function () {
       AR.Bridge.haptic('medium', row);
       syncWidgetAppearance();
       var pSync = (AR.WidgetData && AR.WidgetData.sync) ? AR.WidgetData.sync(true) : Promise.resolve({ ok: false });
       Promise.resolve(pSync).then(function (res) {
         if (res && res.unsupported) {
-          AR.UI.toast('已更新预览数据（桌面卡片在 Android 手机上生效）');
+          AR.UI.toast('已更新预览数据（桌面小组件需在客户端中生效）');
         } else if (res && res.ok === false) {
           AR.UI.toast('卡片数据刷新失败：' + (res.error || '写入异常'));
+        } else if (plat === 'macos') {
+          AR.UI.toast('已把最新课表与聚焦数据同步给 macOS 小组件');
+        } else if (plat === 'windows') {
+          AR.UI.toast('已刷新 Windows 桌面贴片内容');
         } else if (res && res.count > 0) {
           AR.UI.toast('已把最新课表同步给 ' + res.count + ' 个桌面卡片');
         } else {
@@ -3053,29 +3284,18 @@ var AR = window.AR || (window.AR = {});
   function drawPreview() {
     var box = $('layoutPreview');
     if (!box) { return; }
-    var st = AR.UI.layoutState;
-    var preset = st.preset === 'stacked-vertical' ? 'stacked-vertical' : 'dual-horizontal';
     var W = box.clientWidth, H = box.clientHeight, gap = 4;
     var week = AR.UI.sizeOf('week'), next = AR.UI.sizeOf('next');
-    var a, b, c;
-    if (preset === 'dual-horizontal') {
-      var wNext2 = Math.max(24, Math.min(W * next.w / 100, W * 0.7));
-      var hWeek = Math.max(16, Math.min(H * week.h / 100, H * 0.6));
-      a = { l: 0, t: 0, w: W - wNext2 - gap, h: hWeek };
-      b = { l: 0, t: hWeek + gap, w: W - wNext2 - gap, h: H - hWeek - gap };
-      c = { l: W - wNext2, t: 0, w: wNext2, h: H };
-      // 左手模式：预览也跟着镜像，开关一拨就能看出左右对调
-      if (S.settings.layout.leftHand) {
-        a.l = W - a.l - a.w;
-        b.l = W - b.l - b.w;
-        c.l = W - c.l - c.w;
-      }
-    } else {
-      var hWeek3 = Math.max(14, Math.min(H * week.h / 100, H * 0.45));
-      var hNext3 = Math.max(14, Math.min(H * next.h / 100, H * 0.45));
-      a = { l: 0, t: 0, w: W, h: hWeek3 };
-      b = { l: 0, t: hWeek3 + gap, w: W, h: H - hWeek3 - hNext3 - gap * 2 };
-      c = { l: 0, t: H - hNext3, w: W, h: hNext3 };
+    var wNext2 = Math.max(24, Math.min(W * next.w / 100, W * 0.7));
+    var hWeek = Math.max(16, Math.min(H * week.h / 100, H * 0.6));
+    var a = { l: 0, t: 0, w: W - wNext2 - gap, h: hWeek };
+    var b = { l: 0, t: hWeek + gap, w: W - wNext2 - gap, h: H - hWeek - gap };
+    var c = { l: W - wNext2, t: 0, w: wNext2, h: H };
+    // 左手模式：预览也跟着镜像，开关一拨就能看出左右对调
+    if (S.settings.layout.leftHand) {
+      a.l = W - a.l - a.w;
+      b.l = W - b.l - b.w;
+      c.l = W - c.l - c.w;
     }
     setPreview('pv-week', a);
     setPreview('pv-today', b);
@@ -4187,6 +4407,14 @@ function renderLongTaskList(host) {
     box.appendChild(rowSwitch('只在周一到周五', '周末不提醒', dl.weekdaysOnly, function (v) {
       writeDaily({ weekdaysOnly: v });
     }));
+    box.appendChild(rowSwitch('日程与考试独立提醒', '重要考试前晚 20:00 预告，临近前 30 分钟智能提醒', dl.eventReminders !== false, function (v) {
+      writeDaily({ eventReminders: v });
+      renderSettings();
+    }));
+    box.appendChild(rowSwitch('夜间免打扰（23:00–07:30）', '深夜不打扰休息，07:30 后自动恢复早间简报', dl.quietEnabled !== false, function (v) {
+      writeDaily({ quietEnabled: v });
+      renderSettings();
+    }));
 
     /* 预览：下次提醒 */
     var sum = null;
@@ -4959,9 +5187,15 @@ function renderLongTaskList(host) {
     box.appendChild(offRow);
     bEditCfg.addEventListener('click', function () {
       AR.Bridge.haptic('light', bEditCfg);
-      if (editHost.childNodes.length) {
-        editHost.innerHTML = '';
-        bEditCfg.textContent = '修改连接配置';
+      var existingAcc = editHost.querySelector('.ar-acc');
+      if (existingAcc) {
+        var nextOpen = existingAcc.dataset.open !== '1';
+        bEditCfg.textContent = nextOpen ? '收起配置编辑' : '修改连接配置';
+        if (AR.UI && AR.UI.animateAccordion) {
+          AR.UI.animateAccordion(existingAcc, nextOpen, { reveal: true });
+        } else {
+          existingAcc.hidden = !nextOpen;
+        }
         return;
       }
       bEditCfg.textContent = '收起配置编辑';
@@ -4978,6 +5212,7 @@ function renderLongTaskList(host) {
         + '</div></div>'
         + '<div class="row gap"><button class="btn primary" type="button" id="syEditSave">保存并验证</button>'
         + '<button class="btn" type="button" id="syEditCancel">取消</button></div></div>');
+      var cfgAcc = (AR.UI && AR.UI.wrapAccordion) ? AR.UI.wrapAccordion(form, false) : form;
       form.querySelector('#syEditPassToggle').addEventListener('click', function (ev) {
         var inp = form.querySelector('#syEditPass');
         var btn = ev.currentTarget;
@@ -4987,8 +5222,12 @@ function renderLongTaskList(host) {
         btn.textContent = show ? '隐藏' : '显示';
       });
       form.querySelector('#syEditCancel').addEventListener('click', function () {
-        editHost.innerHTML = '';
         bEditCfg.textContent = '修改连接配置';
+        if (AR.UI && AR.UI.animateAccordion && cfgAcc !== form) {
+          AR.UI.animateAccordion(cfgAcc, false, { reveal: true });
+        } else {
+          editHost.innerHTML = '';
+        }
       });
       var saveBtn = form.querySelector('#syEditSave');
       saveBtn.addEventListener('click', function () {
@@ -5010,7 +5249,10 @@ function renderLongTaskList(host) {
           AR.UI.toast((e && e.message) ? ('验证失败：' + e.message) : '服务地址无法连通，未修改原配置');
         });
       });
-      editHost.appendChild(form);
+      editHost.appendChild(cfgAcc);
+      if (AR.UI && AR.UI.animateAccordion && cfgAcc !== form) {
+        AR.UI.animateAccordion(cfgAcc, true, { reveal: true });
+      }
     });
     bOff.addEventListener('click', function () {
       AR.UI.confirmDanger({
@@ -5182,11 +5424,92 @@ function renderLongTaskList(host) {
     return String(iso).slice(5, 16).replace('T', ' ');
   }
 
-  /** 归档二级页：分类统计 + 筛选 + 条目恢复/删除（不包含 Whisper） */
+  /** 顶栏可滑动分类筛选条（归档 / 回收站共用） */
+  function buildCatFilterBar(cats, activeKey, onPick) {
+    var kpiWrap = el('<div class="arc-kpis"><span class="arc-kpi-pill" aria-hidden="true"></span></div>');
+    var pill = kpiWrap.querySelector('.arc-kpi-pill');
+    function syncPill(instant) {
+      var activeBtn = kpiWrap.querySelector('.arc-kpi.on');
+      if (!activeBtn || !pill) { return; }
+      var w = activeBtn.offsetWidth;
+      var x = activeBtn.offsetLeft;
+      if (!w) { return; }
+      if (instant) {
+        var prevT = pill.style.transition;
+        pill.style.transition = 'none';
+        pill.style.width = w + 'px';
+        pill.style.transform = 'translate3d(' + x + 'px,0,0)';
+        void pill.offsetWidth;
+        pill.style.transition = prevT;
+      } else {
+        pill.style.width = w + 'px';
+        pill.style.transform = 'translate3d(' + x + 'px,0,0)';
+      }
+      if (activeBtn.scrollIntoView) {
+        try { activeBtn.scrollIntoView({ behavior: instant ? 'auto' : 'smooth', block: 'nearest', inline: 'nearest' }); } catch (e0) { }
+      }
+    }
+    for (var ci = 0; ci < cats.length; ci++) {
+      (function (c) {
+        var btn = el('<button class="arc-kpi' + (activeKey === c.k ? ' on' : '') + '" data-k="' + esc(c.k) + '" type="button">'
+          + '<span class="arc-kpi-n">' + c.count + '</span>'
+          + '<span class="arc-kpi-l">' + esc(c.label) + '</span></button>');
+        btn.addEventListener('click', function () {
+          var prevOn = kpiWrap.querySelector('.arc-kpi.on');
+          if (prevOn === btn) { return; }
+          if (prevOn) { prevOn.classList.remove('on'); }
+          btn.classList.add('on');
+          AR.Bridge.haptic('light', btn);
+          syncPill(false);
+          if (typeof onPick === 'function') { onPick(c.k); }
+        });
+        kpiWrap.appendChild(btn);
+      })(cats[ci]);
+    }
+    if (typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(function () { syncPill(true); });
+    } else {
+      setTimeout(function () { syncPill(true); }, 20);
+    }
+    kpiWrap.__syncPill = syncPill;
+    return kpiWrap;
+  }
+
+  /** 通用可折叠分组头 + 统一手风琴容器 */
+  function buildFoldGroup(title, count, dotColor, isSub, openDefault, openMemo, memoKey, innerEl) {
+    var open = (openMemo && Object.prototype.hasOwnProperty.call(openMemo, memoKey))
+      ? !!openMemo[memoKey]
+      : !!openDefault;
+    var wrap = document.createElement('div');
+    wrap.className = 'cm-group';
+    var dotHtml = dotColor
+      ? '<span class="cm-arch-dot" style="background:' + esc(dotColor) + '"></span>'
+      : '';
+    var head = el('<button type="button" class="cm-group-head' + (isSub ? ' cm-group-sub' : '') + '" aria-expanded="' + (open ? 'true' : 'false') + '">'
+      + '<span class="cm-group-arrow">▸</span>'
+      + dotHtml
+      + '<span>' + esc(title) + '</span>'
+      + '<span class="hw-n">' + count + '</span></button>');
+    var acc = (AR.UI && AR.UI.wrapAccordion) ? AR.UI.wrapAccordion(innerEl, open) : innerEl;
+    if (!AR.UI || !AR.UI.wrapAccordion) { acc.hidden = !open; }
+    head.addEventListener('click', function () {
+      open = !open;
+      if (openMemo && memoKey) { openMemo[memoKey] = open; }
+      head.setAttribute('aria-expanded', open ? 'true' : 'false');
+      AR.Bridge.haptic('light', head);
+      if (AR.UI && AR.UI.animateAccordion) { AR.UI.animateAccordion(acc, open); }
+      else { acc.hidden = !open; }
+    });
+    wrap.appendChild(head);
+    wrap.appendChild(acc);
+    return wrap;
+  }
+
+  /** 归档二级页：分类统计 + 顶栏滑块筛选 + 嵌套分类折叠（日程按类型 / 作业按课程，不含 Whisper） */
   function panelArchiveDetail() {
     var box = el('<div></div>');
     var data = collectArchiveData();
-    box.appendChild(el('<p class="muted">汇总已归档的日程与任务、已完成的作业与待办速记（不含 Whisper 日记）。点卡片可按分类筛选。</p>'));
+    box.appendChild(el('<p class="muted">汇总已归档的日程与任务、已完成的作业与待办速记（不含 Whisper 日记）。点卡片可按分类筛选与折叠查看。</p>'));
 
     var cats = [
       { k: 'all', label: '全部', count: data.total },
@@ -5195,130 +5518,217 @@ function renderLongTaskList(host) {
       { k: 'tasks', label: '任务', count: data.tasks.length },
       { k: 'todos', label: '速记', count: data.todos.length }
     ];
-    var kpiWrap = el('<div class="arc-kpis"></div>');
-    for (var ci = 0; ci < cats.length; ci++) {
-      (function (c) {
-        var btn = el('<button class="arc-kpi' + (archiveFilterCat === c.k ? ' on' : '') + '" type="button">'
-          + '<span class="arc-kpi-n">' + c.count + '</span>'
-          + '<span class="arc-kpi-l">' + esc(c.label) + '</span></button>');
-        btn.addEventListener('click', function () {
-          archiveFilterCat = c.k;
-          AR.Bridge.haptic('light', btn);
-          renderSettings();
-        });
-        kpiWrap.appendChild(btn);
-      })(cats[ci]);
+    var hasCat = false;
+    for (var hc = 0; hc < cats.length; hc++) {
+      if (cats[hc].k === archiveFilterCat) { hasCat = true; break; }
     }
-    box.appendChild(kpiWrap);
+    if (!hasCat) { archiveFilterCat = 'all'; }
 
-    var items = [];
-    if (archiveFilterCat === 'all' || archiveFilterCat === 'events') {
+    var listHost = el('<div class="arc-list-host"></div>');
+
+    function makeArchiveRow(it) {
+      var restoreLbl = (it.cat === 'homework' || it.cat === 'todos') ? '标为未完成' : '取消归档';
+      var row = el('<div class="cm-line">'
+        + '<span class="cm-tag" style="background:' + esc(it.hex) + '">' + esc(it.tag) + '</span>'
+        + '<span class="cm-name">' + esc(it.title)
+        + (it.sub ? ('<span class="cm-sub">' + esc(it.sub) + '</span>') : '') + '</span>'
+        + '<button class="chip-btn arc-restore" type="button">' + restoreLbl + '</button>'
+        + '<button class="chip-btn cm-type-act cm-type-del arc-del" type="button" title="移入回收站" aria-label="移入回收站">'
+        + '<svg class="ar-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/></svg></button></div>');
+      row.querySelector('.arc-restore').addEventListener('click', function () {
+        if (it.cat === 'events') {
+          var evCopy = Object.assign({}, it.rec, { archived: false });
+          AR.Store.saveEvent(evCopy);
+        } else if (it.cat === 'homework') {
+          AR.Store.setTaskDone(it.rec.id, false);
+        } else if (it.cat === 'tasks') {
+          AR.Store.todoUpsert({ id: it.rec.id, archived: false });
+        } else if (it.cat === 'todos') {
+          AR.Store.quickTodoToggle(it.rec.id, false);
+        }
+        AR.Bridge.haptic('medium', row);
+        AR.UI.toast('已恢复：' + it.title);
+        refreshAll();
+        renderSettings();
+      });
+      row.querySelector('.arc-del').addEventListener('click', function () {
+        AR.UI.confirmDanger({
+          title: '移入回收站？', sub: it.title,
+          text: '删除后会移入回收站，仍可在回收站里恢复。',
+          okLabel: '移入回收站',
+          onOk: function () {
+            if (it.cat === 'events') { AR.Store.removeEvent(it.rec.id); }
+            else if (it.cat === 'homework') { AR.Store.removeTask(it.rec.id); }
+            else if (it.cat === 'tasks') { AR.Store.todoRemove(it.rec.id); }
+            else if (it.cat === 'todos') { AR.Store.quickTodoRemove(it.rec.id); }
+            AR.Bridge.haptic('warn', row);
+            AR.UI.toast('已移入回收站：' + it.title);
+            refreshAll();
+            renderSettings();
+          }
+        });
+      });
+      return row;
+    }
+
+    function renderArchiveBody(animate) {
+      listHost.innerHTML = '';
+      var evItems = [];
       for (var ei = 0; ei < data.events.length; ei++) {
         var ev = data.events[ei];
-        var et = AR.Store.eventType ? AR.Store.eventType(ev.type) : { label: '日程', hex: '#5B8DEF' };
-        items.push({
-          cat: 'events', tag: '日程', hex: et.hex || '#5B8DEF',
+        var et = AR.Store.eventType ? AR.Store.eventType(ev.type) : { key: 'other', label: '日程', hex: '#5B8DEF' };
+        evItems.push({
+          cat: 'events', tag: et.label || '日程', hex: et.hex || '#5B8DEF',
+          typeKey: et.key || (ev.type || 'other'), typeLabel: et.label || '其他',
           title: ev.title || '未命名日程',
           sub: (ev.date || '') + (ev.start ? (' ' + ev.start) : '') + (ev.star ? ' · ★' : ''),
           rec: ev
         });
       }
-    }
-    if (archiveFilterCat === 'all' || archiveFilterCat === 'homework') {
+      var hwItems = [];
       for (var hi = 0; hi < data.homework.length; hi++) {
         var hw = data.homework[hi];
         var crs = hw.courseId && AR.Store.courseById ? AR.Store.courseById(hw.courseId) : null;
         var doneDay = (AR.Store.taskDoneDay && hw.doneAt) ? AR.Store.taskDoneDay(hw) : (hw.doneAt ? fmtLocalDayIso(hw.doneAt) : (hw.date || ''));
-        items.push({
-          cat: 'homework', tag: '作业', hex: '#1FA8A0',
+        hwItems.push({
+          cat: 'homework', tag: '作业', hex: (crs && crs.color) || '#1FA8A0',
+          courseKey: crs ? String(crs.id || crs.name) : '_none',
+          courseLabel: crs ? crs.name : '未绑定课程',
           title: hw.text || '未命名作业',
           sub: (crs ? (crs.name + ' · ') : '') + (doneDay ? ('完成于 ' + doneDay) : '已完成'),
           rec: hw
         });
       }
-    }
-    if (archiveFilterCat === 'all' || archiveFilterCat === 'tasks') {
+      var tkItems = [];
       for (var ti = 0; ti < data.tasks.length; ti++) {
         var tk = data.tasks[ti];
         var totalDone = AR.Store.todoTotal ? AR.Store.todoTotal(tk) : 0;
-        items.push({
+        tkItems.push({
           cat: 'tasks', tag: '任务', hex: '#7C6EE6',
           title: tk.text || '未命名任务',
           sub: '累计打卡 ' + totalDone + ((tk.goal && tk.goal.unit) ? tk.goal.unit : ' 次'),
           rec: tk
         });
       }
-    }
-    if (archiveFilterCat === 'all' || archiveFilterCat === 'todos') {
+      var qtItems = [];
       for (var qi = 0; qi < data.todos.length; qi++) {
         var qt = data.todos[qi];
-        items.push({
+        qtItems.push({
           cat: 'todos', tag: '速记', hex: '#D9A22B',
           title: qt.text || '待办速记',
           sub: qt.at ? ('记于 ' + fmtLocalDayIso(qt.at)) : '已完成',
           rec: qt
         });
       }
-    }
 
-    if (!items.length) {
-      box.appendChild(el('<p class="muted" style="margin-top:12px">这个分类下还没有归档条目。</p>'));
-      return panel('归档文件夹', box, 'archive');
-    }
+      var hasAny = (archiveFilterCat === 'all' && data.total > 0)
+        || (archiveFilterCat === 'events' && evItems.length > 0)
+        || (archiveFilterCat === 'homework' && hwItems.length > 0)
+        || (archiveFilterCat === 'tasks' && tkItems.length > 0)
+        || (archiveFilterCat === 'todos' && qtItems.length > 0);
 
-    var host = el('<div class="trash-list"></div>');
-    for (var idx = 0; idx < items.length; idx++) {
-      (function (it) {
-        var restoreLbl = (it.cat === 'homework' || it.cat === 'todos') ? '标为未完成' : '取消归档';
-        var row = el('<div class="cm-line">'
-          + '<span class="cm-tag" style="background:' + esc(it.hex) + '">' + esc(it.tag) + '</span>'
-          + '<span class="cm-name">' + esc(it.title)
-          + (it.sub ? ('<span class="cm-sub">' + esc(it.sub) + '</span>') : '') + '</span>'
-          + '<button class="chip-btn arc-restore" type="button">' + restoreLbl + '</button>'
-          + '<button class="chip-btn cm-type-act cm-type-del arc-del" type="button" title="移入回收站" aria-label="移入回收站">'
-          + '<svg class="ar-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/></svg></button></div>');
-        row.querySelector('.arc-restore').addEventListener('click', function () {
-          if (it.cat === 'events') {
-            var evCopy = Object.assign({}, it.rec, { archived: false });
-            AR.Store.saveEvent(evCopy);
-          } else if (it.cat === 'homework') {
-            AR.Store.setTaskDone(it.rec.id, false);
-          } else if (it.cat === 'tasks') {
-            AR.Store.todoUpsert({ id: it.rec.id, archived: false });
-          } else if (it.cat === 'todos') {
-            AR.Store.quickTodoToggle(it.rec.id, false);
+      if (!hasAny) {
+        listHost.appendChild(el('<p class="muted" style="margin-top:12px">这个分类下还没有归档条目。</p>'));
+        if (animate) { listHost.className = 'arc-list-host arc-list-anim'; }
+        return;
+      }
+
+      var wrap = el('<div class="trash-list"></div>');
+
+      function buildEventsInner(isSub) {
+        var boxEv = document.createElement('div');
+        var buckets = {}, order = [];
+        for (var i = 0; i < evItems.length; i++) {
+          var it = evItems[i];
+          if (!buckets[it.typeKey]) {
+            buckets[it.typeKey] = { label: it.typeLabel, hex: it.hex, list: [] };
+            order.push(it.typeKey);
           }
-          AR.Bridge.haptic('medium', row);
-          AR.UI.toast('已恢复：' + it.title);
-          refreshAll();
-          renderSettings();
-        });
-        row.querySelector('.arc-del').addEventListener('click', function () {
-          AR.UI.confirmDanger({
-            title: '移入回收站？', sub: it.title,
-            text: '删除后会移入回收站，仍可在回收站里恢复。',
-            okLabel: '移入回收站',
-            onOk: function () {
-              if (it.cat === 'events') { AR.Store.removeEvent(it.rec.id); }
-              else if (it.cat === 'homework') { AR.Store.removeTask(it.rec.id); }
-              else if (it.cat === 'tasks') { AR.Store.todoRemove(it.rec.id); }
-              else if (it.cat === 'todos') { AR.Store.quickTodoRemove(it.rec.id); }
-              AR.Bridge.haptic('warn', row);
-              AR.UI.toast('已移入回收站：' + it.title);
-              refreshAll();
-              renderSettings();
-            }
-          });
-        });
-        host.appendChild(row);
-      })(items[idx]);
+          buckets[it.typeKey].list.push(it);
+        }
+        if (order.length <= 1) {
+          for (var j = 0; j < evItems.length; j++) { boxEv.appendChild(makeArchiveRow(evItems[j])); }
+          return boxEv;
+        }
+        for (var o = 0; o < order.length; o++) {
+          var b = buckets[order[o]];
+          var subBox = el('<div class="' + (isSub ? 'arc-sub-indent' : '') + '"></div>');
+          for (var m = 0; m < b.list.length; m++) { subBox.appendChild(makeArchiveRow(b.list[m])); }
+          boxEv.appendChild(buildFoldGroup(b.label, b.list.length, b.hex, isSub, o === 0, archiveOpenMap, 'ev:' + order[o], subBox));
+        }
+        return boxEv;
+      }
+
+      function buildHomeworkInner(isSub) {
+        var boxHw = document.createElement('div');
+        var buckets = {}, order = [];
+        for (var i = 0; i < hwItems.length; i++) {
+          var it = hwItems[i];
+          if (!buckets[it.courseKey]) {
+            buckets[it.courseKey] = { label: it.courseLabel, hex: it.hex, list: [] };
+            order.push(it.courseKey);
+          }
+          buckets[it.courseKey].list.push(it);
+        }
+        if (order.length <= 1) {
+          for (var j = 0; j < hwItems.length; j++) { boxHw.appendChild(makeArchiveRow(hwItems[j])); }
+          return boxHw;
+        }
+        for (var o = 0; o < order.length; o++) {
+          var b = buckets[order[o]];
+          var subBox = el('<div class="' + (isSub ? 'arc-sub-indent' : '') + '"></div>');
+          for (var m = 0; m < b.list.length; m++) { subBox.appendChild(makeArchiveRow(b.list[m])); }
+          boxHw.appendChild(buildFoldGroup(b.label, b.list.length, b.hex, isSub, o === 0, archiveOpenMap, 'hw:' + order[o], subBox));
+        }
+        return boxHw;
+      }
+
+      function buildFlatInner(list) {
+        var d = document.createElement('div');
+        for (var i = 0; i < list.length; i++) { d.appendChild(makeArchiveRow(list[i])); }
+        return d;
+      }
+
+      if (archiveFilterCat === 'all') {
+        var groups = [];
+        if (evItems.length) { groups.push({ k: 'events', label: '已归档日程', hex: '#5B8DEF', count: evItems.length, inner: buildEventsInner(true) }); }
+        if (hwItems.length) { groups.push({ k: 'homework', label: '已完成作业', hex: '#1FA8A0', count: hwItems.length, inner: buildHomeworkInner(true) }); }
+        if (tkItems.length) { groups.push({ k: 'tasks', label: '已归档任务', hex: '#7C6EE6', count: tkItems.length, inner: buildFlatInner(tkItems) }); }
+        if (qtItems.length) { groups.push({ k: 'todos', label: '已完成速记', hex: '#D9A22B', count: qtItems.length, inner: buildFlatInner(qtItems) }); }
+        for (var g = 0; g < groups.length; g++) {
+          var gp = groups[g];
+          wrap.appendChild(buildFoldGroup(gp.label, gp.count, gp.hex, false, g === 0 || groups.length === 1, archiveOpenMap, 'cat:' + gp.k, gp.inner));
+        }
+      } else if (archiveFilterCat === 'events') {
+        wrap.appendChild(buildEventsInner(false));
+      } else if (archiveFilterCat === 'homework') {
+        wrap.appendChild(buildHomeworkInner(false));
+      } else if (archiveFilterCat === 'tasks') {
+        wrap.appendChild(buildFlatInner(tkItems));
+      } else if (archiveFilterCat === 'todos') {
+        wrap.appendChild(buildFlatInner(qtItems));
+      }
+
+      listHost.appendChild(wrap);
+      if (animate) {
+        listHost.className = 'arc-list-host';
+        void listHost.offsetWidth;
+        listHost.className = 'arc-list-host arc-list-anim';
+      }
     }
-    box.appendChild(host);
+
+    var filterBar = buildCatFilterBar(cats, archiveFilterCat, function (k) {
+      archiveFilterCat = k;
+      renderArchiveBody(true);
+    });
+    box.appendChild(filterBar);
+    box.appendChild(listHost);
+    renderArchiveBody(false);
     return panel('归档文件夹', box, 'archive');
   }
 
   /**
-   * 回收站（v0.4.1 / 二级页）：所有软删除的东西都在这里，任何一项都能恢复原样。
+   * 回收站（v0.4.1 / 二级页）：所有软删除的东西都在这里，按分类筛选与折叠收纳，任何一项都能恢复原样。
    * 「清空回收站」才是真删（墓碑保留，所以旧存档导入回来也不会复活）。
    */
   function panelTrash() {
@@ -5347,27 +5757,96 @@ function renderLongTaskList(host) {
       box.appendChild(el('<p class="muted" style="margin-top:8px">回收站是空的。</p>'));
       return panel('回收站', box, 'trash');
     }
-    var host = el('<div class="trash-list"></div>');
-    for (var i = 0; i < list.length; i++) {
-      (function (it) {
-        var when = fmtLocalShortDt(it.deletedAt);
-        var row = el('<div class="cm-line">'
-          + '<span class="cm-tag trash-tag">' + esc(it.label) + '</span>'
-          + '<span class="cm-name">' + esc(it.title || '')
-          + '<span class="cm-sub">' + esc(it.sub || '') + (when ? (it.sub ? ' · ' : '') + '删于 ' + when : '') + '</span></span>'
-          + '<button class="chip-btn trash-back" type="button">恢复</button></div>');
-        row.querySelector('.trash-back').addEventListener('click', function () {
-          var ok = AR.Store.restore(it.entity, it.id, it.parentId);
-          if (!ok) { AR.UI.toast('无法恢复：关联记录不存在或已删除'); return; }
-          AR.Bridge.haptic('medium', row);
-          AR.UI.toast('已恢复：' + (it.title || ''));
-          refreshAll();
-          renderSettings();
-        });
-        host.appendChild(row);
-      })(list[i]);
+
+    var TRASH_COLORS = {
+      courses: '#5B8DEF',
+      blocks: '#6E7A90',
+      events: '#E5484D',
+      tasks: '#1FA8A0',
+      todos: '#7C6EE6',
+      quickTodos: '#D9A22B',
+      eventTypes: '#9B6EE6'
+    };
+    var catBuckets = {}, catOrder = [];
+    for (var ti = 0; ti < list.length; ti++) {
+      var item = list[ti];
+      var cKey = String(item.entity || item.label || 'other');
+      if (!catBuckets[cKey]) {
+        catBuckets[cKey] = {
+          k: cKey,
+          label: item.label || cKey,
+          hex: TRASH_COLORS[cKey] || '#5B8DEF',
+          items: []
+        };
+        catOrder.push(cKey);
+      }
+      catBuckets[cKey].items.push(item);
     }
-    box.appendChild(host);
+    var cats = [{ k: 'all', label: '全部', count: list.length }];
+    for (var co = 0; co < catOrder.length; co++) {
+      var cb = catBuckets[catOrder[co]];
+      cats.push({ k: cb.k, label: cb.label, count: cb.items.length });
+    }
+    if (trashFilterCat !== 'all' && !catBuckets[trashFilterCat]) { trashFilterCat = 'all'; }
+
+    var listHost = el('<div class="arc-list-host"></div>');
+
+    function makeTrashRow(it) {
+      var when = fmtLocalShortDt(it.deletedAt);
+      var col = TRASH_COLORS[it.entity] || '';
+      var tagStyle = col ? (' style="background:' + esc(col) + '"') : '';
+      var row = el('<div class="cm-line">'
+        + '<span class="cm-tag trash-tag"' + tagStyle + '>' + esc(it.label) + '</span>'
+        + '<span class="cm-name">' + esc(it.title || '')
+        + '<span class="cm-sub">' + esc(it.sub || '') + (when ? (it.sub ? ' · ' : '') + '删于 ' + when : '') + '</span></span>'
+        + '<button class="chip-btn trash-back" type="button">恢复</button></div>');
+      row.querySelector('.trash-back').addEventListener('click', function () {
+        var ok = AR.Store.restore(it.entity, it.id, it.parentId);
+        if (!ok) { AR.UI.toast('无法恢复：关联记录不存在或已删除'); return; }
+        AR.Bridge.haptic('medium', row);
+        AR.UI.toast('已恢复：' + (it.title || ''));
+        refreshAll();
+        renderSettings();
+      });
+      return row;
+    }
+
+    function renderTrashBody(animate) {
+      listHost.innerHTML = '';
+      var host = el('<div class="trash-list"></div>');
+      if (trashFilterCat === 'all') {
+        if (catOrder.length <= 1) {
+          for (var i = 0; i < list.length; i++) { host.appendChild(makeTrashRow(list[i])); }
+        } else {
+          for (var o = 0; o < catOrder.length; o++) {
+            var grp = catBuckets[catOrder[o]];
+            var inner = document.createElement('div');
+            for (var m = 0; m < grp.items.length; m++) { inner.appendChild(makeTrashRow(grp.items[m])); }
+            host.appendChild(buildFoldGroup(grp.label, grp.items.length, grp.hex, false, o === 0, trashOpenMap, 'tr:' + grp.k, inner));
+          }
+        }
+      } else {
+        var sel = catBuckets[trashFilterCat];
+        var subList = sel ? sel.items : [];
+        for (var j = 0; j < subList.length; j++) { host.appendChild(makeTrashRow(subList[j])); }
+      }
+      listHost.appendChild(host);
+      if (animate) {
+        listHost.className = 'arc-list-host';
+        void listHost.offsetWidth;
+        listHost.className = 'arc-list-host arc-list-anim';
+      }
+    }
+
+    if (cats.length > 2) {
+      box.appendChild(buildCatFilterBar(cats, trashFilterCat, function (k) {
+        trashFilterCat = k;
+        renderTrashBody(true);
+      }));
+    }
+    box.appendChild(listHost);
+    renderTrashBody(false);
+
     var clear = el('<button class="btn danger" type="button" style="margin-top:10px">清空回收站</button>');
     clear.addEventListener('click', function () {
       AR.UI.confirmDanger({
@@ -5677,10 +6156,9 @@ function renderLongTaskList(host) {
         + '<input class="input" id="obCity" value="' + esc(S.settings.integration.city) + '" placeholder="例如：北京市"></div>'
         + '<div class="field"><label class="field-label">开学第一周周一</label>'
         + '<input class="input" id="obStart" type="date" value="' + esc(AR.Store.currentSemester().startDate) + '"></div>'
-        + '<div class="field-label" style="margin-top:12px">首页布局</div>'
+        + '<div class="field-label" style="margin-top:12px">首页布局预览（左右分栏，可在设置里开启左手对调）</div>'
         + '<div class="preset-cards" id="obPresets">'
-        + presetCard('dual-horizontal', '左右', '左侧本周概览与今日日程，右侧最近的课（推荐）')
-        + presetCard('stacked-vertical', '上中下', '从上到下依次是本周概览、今日日程、最近的课')
+        + presetCard('dual-horizontal', '左右', '左侧本周概览与今日日程，右侧最近的课')
         + '</div>'
         + '<div class="layout-preview" style="height:96px;margin-top:10px" id="obPreview">'
         + '<div class="pv pv-week"><span>本周</span></div><div class="pv pv-today"><span>今日</span></div>'
@@ -5699,15 +6177,10 @@ function renderLongTaskList(host) {
   }
 
   function presetCard(value, name, desc) {
-    var cur = S.settings.layout.preset;
-    var norm = (cur === 'stacked-vertical') ? 'stacked-vertical' : 'dual-horizontal';
-    var active = (norm === value);
-    var thumb = (value === 'stacked-vertical')
-      ? '<span class="preset-thumb col" style="display:flex">'
-        + '<span class="tb" style="display:block;flex:1"></span><span class="tb" style="display:block;flex:1.8"></span><span class="tb" style="display:block;flex:1"></span></span>'
-      : '<span class="preset-thumb" style="display:flex">'
-        + '<span class="tb-col" style="display:flex"><span class="tb" style="display:block;flex:1"></span><span class="tb" style="display:block;flex:1.6"></span></span>'
-        + '<span class="tb" style="display:block;flex:1.2"></span></span>';
+    var active = true;
+    var thumb = '<span class="preset-thumb" style="display:flex">'
+      + '<span class="tb-col" style="display:flex"><span class="tb" style="display:block;flex:1"></span><span class="tb" style="display:block;flex:1.6"></span></span>'
+      + '<span class="tb" style="display:block;flex:1.2"></span></span>';
     return '<button type="button" class="preset-card' + (active ? ' active' : '') + '" data-preset="' + value
       + '" aria-pressed="' + (active ? 'true' : 'false')
       + '" style="text-align:left;width:100%;font:inherit;color:inherit">'
@@ -5806,19 +6279,10 @@ function renderLongTaskList(host) {
   function drawObPreview() {
     var box = $('obPreview');
     if (!box) { return; }
-    var preset = S.settings.layout.preset;
-    if (preset !== 'stacked-vertical') { preset = 'dual-horizontal'; }
     var W = box.clientWidth, H = box.clientHeight, gap = 4;
-    var a, b, c;
-    if (preset === 'dual-horizontal') {
-      a = { l: 0, t: 0, w: W * 0.62, h: H * 0.42 };
-      b = { l: 0, t: H * 0.42 + gap, w: W * 0.62, h: H * 0.58 - gap };
-      c = { l: W * 0.64, t: 0, w: W * 0.36, h: H };
-    } else {
-      a = { l: 0, t: 0, w: W, h: H * 0.26 };
-      b = { l: 0, t: H * 0.26 + gap, w: W, h: H * 0.44 - gap * 2 };
-      c = { l: 0, t: H * 0.72, w: W, h: H * 0.28 };
-    }
+    var a = { l: 0, t: 0, w: W * 0.62, h: H * 0.42 };
+    var b = { l: 0, t: H * 0.42 + gap, w: W * 0.62, h: H * 0.58 - gap };
+    var c = { l: W * 0.64, t: 0, w: W * 0.36, h: H };
     setPreview('pv-week', a);
     setPreview('pv-today', b);
     setPreview('pv-next', c);

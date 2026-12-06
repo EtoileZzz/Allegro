@@ -435,7 +435,7 @@ ok('R36 版本已升到 0.5.3+', verOk, verM ? verM[0] : '未找到 APP_VERSION'
     'expect=' + expectThisLabel);
 
   /* 回年度后再点第 1 根去年柱子（验证跨年月份不落到今年） */
-  const yearSegBtn = uiA.dom.modalCard.querySelector('[data-yr-page="year"]');
+  const yearSegBtn = uiA.dom.document.querySelector('[data-yr-page="year"]');
   if (yearSegBtn) { yearSegBtn.click(); }
   const barsA2 = yrPageA.querySelectorAll('.tk-yr-m');
   if (barsA2[0]) { barsA2[0].click(); }

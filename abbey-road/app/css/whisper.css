@@ -26,7 +26,8 @@
 .wh-root .tabbar button.hold::after{content:"";position:absolute;left:50%;bottom:2px;transform:translateX(-50%);width:0;height:2px;border-radius:2px;background:#5b8def;animation:holdbar .52s linear forwards}
 @keyframes holdbar{to{width:26px}}
 .wh-root .topbar{display:flex;align-items:center;gap:8px;padding:calc(15px + env(safe-area-inset-top,0px)) 14px 12px;border-bottom:1px solid var(--w-subtle);flex:0 0 auto}
-.wh-root .topbar .btn{border:0;background:transparent;color:var(--w-mid);font:inherit;font-size:17px;width:30px;height:30px;border-radius:10px;cursor:pointer;display:flex;align-items:center;justify-content:center}
+.wh-root .topbar .btn{border:0;background:transparent;color:var(--w-mid);font:inherit;font-size:17px;width:30px;height:30px;padding:0;line-height:1;flex:0 0 auto;border-radius:10px;cursor:pointer;display:flex;align-items:center;justify-content:center}
+.wh-root .topbar .wh-top-svg{width:18px;height:18px;display:block;flex:0 0 auto}
 .wh-root .topbar .btn:hover{background:var(--w-subtle);color:var(--w-fg)}
 .wh-root .topbar .title{flex:1 1 auto;min-width:0;display:flex;flex-direction:column;align-items:center}
 .wh-root .topbar .title b{font-size:13.5px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:190px;font-family:var(--font-serif)}
@@ -441,14 +442,16 @@ body.wh-open{overflow:hidden}
 
 /* ── 日记配图（原图展示 + 缩略图 + 全屏大图查看器） ── */
 .wh-root .entry-media{display:grid;gap:6px;margin-top:9px}
-.wh-root .entry-media.n1{grid-template-columns:1fr;max-width:260px}
+.wh-root .entry-media.n1{grid-template-columns:auto;justify-items:start;max-width:260px}
 .wh-root .entry-media.n2{grid-template-columns:1fr 1fr;max-width:300px}
 .wh-root .entry-media.n3,.wh-root .entry-media.n4{grid-template-columns:1fr 1fr;max-width:300px}
-.wh-root .entry-media .m-thumb{position:relative;border:1px solid var(--w-subtle);border-radius:10px;overflow:hidden;background:var(--w-subtle);cursor:pointer;padding:0;display:block;width:100%;aspect-ratio:4/3}
-.wh-root .entry-media .m-thumb.lb-src-hidden{visibility:hidden!important}
-.wh-root .entry-media.n1 .m-thumb{aspect-ratio:auto;max-height:240px}
+.wh-root .entry-media .m-thumb{position:relative;border:1px solid var(--w-subtle);border-radius:10px;overflow:hidden;background:var(--w-subtle);cursor:pointer;padding:0;display:block;width:100%;aspect-ratio:4/3;transition:opacity .22s cubic-bezier(.22,1,.36,1)}
+.wh-root .entry-media .m-thumb.lb-src-hidden{opacity:0!important;pointer-events:none;transition:none}
+.wh-root .entry-media .m-thumb.lb-src-returning{opacity:1;pointer-events:none}
+.wh-root .entry-media .m-thumb.lb-src-returning img{opacity:0!important}
+.wh-root .entry-media.n1 .m-thumb{aspect-ratio:auto;width:auto;max-width:100%;max-height:240px;background:transparent}
 .wh-root .entry-media .m-thumb img{display:block;width:100%;height:100%;object-fit:cover}
-.wh-root .entry-media.n1 .m-thumb img{height:auto;max-height:240px;object-fit:contain}
+.wh-root .entry-media.n1 .m-thumb img{width:auto;max-width:100%;height:auto;max-height:240px;object-fit:contain}
 .wh-root .entry-media .m-miss{display:flex;align-items:center;justify-content:center;padding:12px;font-size:11px;color:var(--w-mid);text-align:center;min-height:64px}
 .wh-root .media-bar{display:flex;align-items:center;gap:8px;margin-top:8px;flex-wrap:wrap}
 .wh-root .media-pick{border:1px dashed var(--w-mid);background:transparent;color:var(--w-fg);font:inherit;font-size:11.5px;padding:5px 10px;border-radius:999px;cursor:pointer;display:inline-flex;align-items:center;gap:5px}

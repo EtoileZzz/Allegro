@@ -45,6 +45,46 @@
     S.settings.widgets = S.settings.widgets || {};
     return S.settings.widgets.hidden || (S.settings.widgets.hidden = {});
   }
+
+  /** 三端共用「聚焦」卡片自定义配置 */
+  function focusConfig() {
+    var S = AR.Store.get();
+    S.settings.widgets = S.settings.widgets || {};
+    var fc = S.settings.widgets.focus;
+    if (!fc || typeof fc !== 'object') {
+      fc = {};
+      S.settings.widgets.focus = fc;
+    }
+    var defOrder = ['next', 'events', 'homework', 'tasks'];
+    if (!Array.isArray(fc.order) || !fc.order.length) {
+      fc.order = defOrder.slice();
+    } else {
+      var clean = [], seen = {};
+      for (var i = 0; i < fc.order.length; i++) {
+        var k = fc.order[i];
+        if ((k === 'next' || k === 'events' || k === 'homework' || k === 'tasks') && !seen[k]) {
+          seen[k] = 1;
+          clean.push(k);
+        }
+      }
+      for (var j = 0; j < defOrder.length; j++) {
+        if (!seen[defOrder[j]]) { clean.push(defOrder[j]); }
+      }
+      fc.order = clean;
+    }
+    if (!fc.enabled || typeof fc.enabled !== 'object') {
+      fc.enabled = { next: true, events: true, homework: true, tasks: true };
+    }
+    for (var m = 0; m < defOrder.length; m++) {
+      if (fc.enabled[defOrder[m]] === undefined) { fc.enabled[defOrder[m]] = true; }
+    }
+    if (fc.smartUrgent === undefined) { fc.smartUrgent = true; }
+    if (fc.starOnly === undefined) { fc.starOnly = false; }
+    if (fc.rangeDays !== 0 && fc.rangeDays !== 3 && fc.rangeDays !== 7) { fc.rangeDays = 7; }
+    if (fc.density !== 'dense') { fc.density = 'comfy'; }
+    if (fc.showStats === undefined) { fc.showStats = true; }
+    return fc;
+  }
   function applyElements(payload) {
     var hid = hiddenMap(), hide = [], g, i;
     for (g in ELEMENTS) {
@@ -214,6 +254,168 @@
     /* 元素开关放最后：用户关掉的元素直接不写进 payload */
     applyElements(payload);
 
+    /* ── 聚焦卡片数据块（Android / macOS / Windows 三端共用同一份配置与数据） ── */
+    try {
+      var ap = (AR.Store.get().settings && AR.Store.get().settings.appearance) || {};
+      var fc = focusConfig();
+      var accHex = '';
+      try {
+        if (AR.Store.accentHex) { accHex = AR.Store.accentHex(ap.accent); }
+      } catch (eAcc) { }
+      if (!accHex && ap.customAccent) { accHex = ap.customAccent; }
+      payload.accent = accHex || '#7C6EE6';
+      payload.theme = ap.theme || 'system';
+
+      var todayKey = U.dateKey(now);
+      var rangeDays = Number(fc.rangeDays);
+      if (isNaN(rangeDays)) { rangeDays = 7; }
+      var endDayKey = U.dateKey(U.addDays(U.startOfDay(now), rangeDays));
+      var starFloor = U.dateKey(U.addDays(U.startOfDay(now), Math.max(rangeDays, 14)));
+
+      var stAll = AR.Store.get() || {};
+      var rawEvents = stAll.events || [];
+      var fEvents = [];
+      for (var ei = 0; ei < rawEvents.length; ei++) {
+        var ev = rawEvents[ei];
+        if (!ev || ev.deletedAt || ev.archived || !ev.date) { continue; }
+        var ek = String(ev.date);
+        var isExam = (ev.type === 'exam' || ev.type === 'quiz');
+        if (fc.starOnly && !ev.star && !isExam) { continue; }
+        var maxKey = (ev.star || isExam) ? starFloor : endDayKey;
+        if (ek < todayKey || ek > maxKey) { continue; }
+        var evDateObj = U.parseDateKey ? U.parseDateKey(ek) : null;
+        var diffDays = evDateObj ? Math.round((evDateObj.getTime() - U.startOfDay(now).getTime()) / 86400000) : 0;
+        var etInfo = AR.Store.eventType ? AR.Store.eventType(ev.type) : { label: '日程', hex: '#5B8DEF' };
+        var timeLbl = diffDays === 0 ? ('今天' + (ev.start ? (' ' + ev.start) : ''))
+          : (diffDays === 1 ? ('明天' + (ev.start ? (' ' + ev.start) : ''))
+            : (diffDays + ' 天后' + (ev.start ? (' · ' + ev.start) : '')));
+        fEvents.push({
+          id: ev.id,
+          title: ev.title || '日程',
+          time: timeLbl,
+          tag: (etInfo.label || '日程') + (ev.star ? ' ★' : ''),
+          color: etInfo.hex || '#5B8DEF',
+          days: diffDays,
+          star: !!ev.star,
+          isExam: isExam,
+          urgent: (diffDays <= 1) && (isExam || !!ev.star)
+        });
+      }
+      fEvents.sort(function (a, b) {
+        if (a.days !== b.days) { return a.days - b.days; }
+        if (a.urgent !== b.urgent) { return a.urgent ? -1 : 1; }
+        return a.isExam === b.isExam ? 0 : (a.isExam ? -1 : 1);
+      });
+      fEvents = fEvents.slice(0, 6);
+
+      /* 未完成作业（逾期 > 今日截止 > 普通） */
+      var rawHw = AR.Store.taskList ? (AR.Store.taskList() || []) : [];
+      var fHw = [];
+      for (var hi = 0; hi < rawHw.length; hi++) {
+        var hw = rawHw[hi];
+        if (!hw || hw.deletedAt || hw.done) { continue; }
+        var due = hw.dueDate || '';
+        var overdue = !!(due && due < todayKey);
+        var dueToday = !!(due && due === todayKey);
+        var crs = (hw.courseId && AR.Store.courseById) ? AR.Store.courseById(hw.courseId) : null;
+        var dueLbl = overdue ? '已逾期' : (dueToday ? '今日截止' : (due || (hw.date === todayKey ? '今天' : (hw.date || ''))));
+        fHw.push({
+          text: hw.text || '作业',
+          meta: (crs ? (crs.name + ' · ') : '') + dueLbl,
+          dueLabel: dueLbl,
+          urgent: overdue || dueToday,
+          rank: overdue ? 0 : (dueToday ? 1 : 2)
+        });
+      }
+      fHw.sort(function (a, b) { return a.rank - b.rank; });
+      var hwTotalCount = fHw.length;
+      fHw = fHw.slice(0, 5);
+
+      /* 今日任务打卡进度 */
+      var rawTodos = AR.Store.todoList ? (AR.Store.todoList() || []) : [];
+      var fTasks = [], doneCnt = 0, totalCnt = 0;
+      for (var ti = 0; ti < rawTodos.length; ti++) {
+        var tk = rawTodos[ti];
+        if (!tk || tk.archived) { continue; }
+        var pr = AR.Store.todoProgress ? AR.Store.todoProgress(tk, now) : null;
+        var doneV = 0, targetV = 1, unitStr = (tk.goal && tk.goal.unit) || '';
+        if (pr && pr.periodUnit === '本周') {
+          doneV = Number(pr.periodDone) || 0;
+          targetV = Number(pr.periodGoal) || (tk.goal && Number(tk.goal.target)) || 1;
+        } else {
+          doneV = AR.Store.todoDaySum ? AR.Store.todoDaySum(tk, todayKey) : 0;
+          targetV = (tk.goal && Number(tk.goal.target) > 0) ? Number(tk.goal.target)
+            : ((pr && isFinite(pr.required) && Number(pr.required) > 0) ? Number(pr.required) : 1);
+        }
+        var isDone = doneV >= targetV;
+        totalCnt++;
+        if (isDone) { doneCnt++; }
+        fTasks.push({
+          text: tk.text || '任务',
+          done: doneV,
+          target: targetV,
+          unit: unitStr,
+          pct: Math.min(100, Math.round((doneV / Math.max(1, targetV)) * 100)),
+          pending: !isDone
+        });
+      }
+      fTasks.sort(function (a, b) {
+        if (a.pending !== b.pending) { return a.pending ? -1 : 1; }
+        return a.pct - b.pct;
+      });
+      fTasks = fTasks.slice(0, 5);
+
+      var nextUrgent = false;
+      if (payload.nextStartMs && payload.nextStartMs > now.getTime()) {
+        nextUrgent = (payload.nextStartMs - now.getTime()) <= 35 * 60000;
+      } else if (payload.nextLabel === '正在上课') {
+        nextUrgent = true;
+      }
+
+      var availMods = {
+        next: !!fc.enabled.next && !!payload.nextName,
+        events: !!fc.enabled.events && fEvents.length > 0,
+        homework: !!fc.enabled.homework && fHw.length > 0,
+        tasks: !!fc.enabled.tasks && fTasks.length > 0
+      };
+      var activeOrder = [];
+      for (var oi = 0; oi < fc.order.length; oi++) {
+        if (availMods[fc.order[oi]]) { activeOrder.push(fc.order[oi]); }
+      }
+      if (fc.smartUrgent && activeOrder.length > 1) {
+        var topPick = '';
+        if (availMods.next && nextUrgent) { topPick = 'next'; }
+        else if (availMods.events && fEvents.some(function (e) { return e.urgent; })) { topPick = 'events'; }
+        else if (availMods.homework && fHw.some(function (h) { return h.urgent; })) { topPick = 'homework'; }
+        if (topPick && activeOrder[0] !== topPick) {
+          activeOrder = [topPick].concat(activeOrder.filter(function (x) { return x !== topPick; }));
+        }
+      }
+
+      var pendAll = hwTotalCount + Math.max(0, totalCnt - doneCnt);
+      payload.focus = {
+        todayCount: items.length,
+        hwCount: hwTotalCount,
+        taskDoneCount: doneCnt,
+        taskTotalCount: totalCnt,
+        nextUrgent: nextUrgent,
+        summary: (items.length ? (items.length + ' 节课') : '今日无课') + (pendAll ? (' · 待办 ' + pendAll) : ' · 待办已清'),
+        activeOrder: activeOrder,
+        config: {
+          order: fc.order.slice(),
+          enabled: fc.enabled,
+          smartUrgent: !!fc.smartUrgent,
+          starOnly: !!fc.starOnly,
+          rangeDays: rangeDays,
+          density: fc.density,
+          showStats: !!fc.showStats
+        },
+        events: fEvents,
+        homework: fHw,
+        tasks: fTasks
+      };
+    } catch (eFc) { }
+
     return payload;
   }
 
@@ -242,5 +444,5 @@
     return Promise.resolve({ ok: true, scheduled: true });
   }
 
-  AR.WidgetData = { build: buildPayload, sync: sync, ELEMENTS: ELEMENTS, hidden: hiddenMap };
+  AR.WidgetData = { build: buildPayload, sync: sync, ELEMENTS: ELEMENTS, hidden: hiddenMap, focusConfig: focusConfig };
 })();

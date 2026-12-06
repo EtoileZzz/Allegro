@@ -1362,7 +1362,7 @@ const TOAST_INFO = `(function(){
       !!(pastEventRes && pastEventRes.orderOk && pastEventRes.openBefore && pastEventRes.hasPastHeadCls && pastEventRes.hasPill && pastEventRes.hasRowPastCls && pastEventRes.hasStarPastCls && pastToggleRes && pastToggleRes.collapsed),
       JSON.stringify({ pastEventRes: pastEventRes, pastToggleRes: pastToggleRes }));
 
-    /* ── 5i. 默认渐变背景 / Whisper #8DC6CD / 写一条键盘FLip同步 / 「我的·聚焦」模块 ── */
+    /* ── 5i. 默认纯色背景 / Whisper #8DC6CD / 写一条键盘FLip同步 / 「我的·聚焦」模块 ── */
     const defaultsAndKbRes = await page.ev(`(async function(){
       var st = AR.Store.get();
       var defBg = st && st.settings && st.settings.appearance && st.settings.appearance.bgStyle;
@@ -1408,8 +1408,8 @@ const TOAST_INFO = `(function(){
         flipCleaned: flipCleaned
       };
     })()`);
-    ok('默认背景渐变 / Whisper主强调色#8DC6CD / 聚焦一次性迁移 / 写一条同步聚焦与键盘缩放平滑清理',
-      !!(defaultsAndKbRes && defaultsAndKbRes.defBg === 'gradient' && defaultsAndKbRes.bodyBg === 'gradient' && defaultsAndKbRes.wA1 === '#8DC6CD' && defaultsAndKbRes.migAdded && defaultsAndKbRes.migIdempotent && defaultsAndKbRes.taImmediate && defaultsAndKbRes.flipCleaned),
+    ok('默认背景纯色 / Whisper主强调色#8DC6CD / 聚焦一次性迁移 / 写一条同步聚焦与键盘缩放平滑清理',
+      !!(defaultsAndKbRes && defaultsAndKbRes.defBg === 'plain' && defaultsAndKbRes.bodyBg === 'plain' && defaultsAndKbRes.wA1 === '#8DC6CD' && defaultsAndKbRes.migAdded && defaultsAndKbRes.migIdempotent && defaultsAndKbRes.taImmediate && defaultsAndKbRes.flipCleaned),
       JSON.stringify(defaultsAndKbRes));
 
     const focusRes = await page.ev(`(async function(){
@@ -1463,8 +1463,15 @@ const TOAST_INFO = `(function(){
       if (evMoreBtn) { evMoreBtn.click(); await new Promise(function(r){ setTimeout(r, 100); }); }
       card = document.querySelector('[data-hwnode="mod-focus"]');
       var htmlEvExpanded = card.innerHTML;
+      var countVisHw = function (sec) {
+        if (!sec) return 0;
+        return Array.prototype.filter.call(sec.querySelectorAll('.hw-row'), function (r) {
+          var acc = r.closest('.ar-acc');
+          return !acc || (!acc.hidden && acc.dataset.open !== '0');
+        }).length;
+      };
       var hwSec = card.querySelector('[data-fc-sec="homework"]');
-      var hwRowsBefore = hwSec ? hwSec.querySelectorAll('.hw-row').length : 0;
+      var hwRowsBefore = countVisHw(hwSec);
       var firstHwText = hwSec && hwSec.querySelector('.hw-row .hw-text') ? hwSec.querySelector('.hw-row .hw-text').textContent : '';
       var hasCourseBadge = !!(hwSec && hwSec.querySelector('.hw-group, .fc-hw-course'));
       var moreBtn = hwSec ? hwSec.querySelector('.fc-more') : null;
@@ -1472,7 +1479,7 @@ const TOAST_INFO = `(function(){
 
       var cardAfterMore = document.querySelector('[data-hwnode="mod-focus"]');
       var hwSec2 = cardAfterMore.querySelector('[data-fc-sec="homework"]');
-      var hwRowsAfter = hwSec2 ? hwSec2.querySelectorAll('.hw-row').length : 0;
+      var hwRowsAfter = countVisHw(hwSec2);
 
       var otherListBefore = cardAfterMore.querySelector('.fc-other-list');
       var otherAccBefore = otherListBefore ? otherListBefore.closest('.ar-acc') : null;

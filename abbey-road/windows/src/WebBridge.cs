@@ -136,6 +136,13 @@ namespace Allegro
                 case "getautostart": return IsAutostartOn() ? "true" : "false";
                 case "canbiometric": return false;
                 case "biometricverify": return false;
+                case "syncwidget": return _form.SyncWinWidgetPayload(Str(a, 0));
+                case "setwidgetappearance":
+                    _form.EnsureWidgetForm().SetDarkTheme(string.Equals(Str(a, 1), "dark", StringComparison.OrdinalIgnoreCase));
+                    return "ok";
+                case "widgetdiagnostics": return _form.WinWidgetDiagnostics();
+                case "setwinwidgetconfig": return _form.SetWinWidgetConfig(Str(a, 0));
+                case "getwinwidgetconfig": return _form.GetWinWidgetConfig();
                 case "exitapp": BeginInvoke(delegate { Application.Exit(); }); return "ok";
                 default: return null;
             }

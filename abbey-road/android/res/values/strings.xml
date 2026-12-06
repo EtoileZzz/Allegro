@@ -6,9 +6,11 @@
     <string name="widget_today_desc">今日课程清单（最多 4 条）</string>
     <string name="widget_week_desc">本周迷你课表：一周 7 天色块总览</string>
     <string name="widget_shortcuts_desc">快捷入口：今日 / 周表 / 导入 / 设置</string>
+    <string name="widget_focus_desc">聚焦看板：下节课、考试日程、待交作业与任务进度</string>
     <string name="widget_head_name">Allegro · 今日头</string>
     <string name="widget_next_name">Allegro · 下一节课</string>
     <string name="widget_today_name">Allegro · 今日课程</string>
     <string name="widget_week_name">Allegro · 本周课表</string>
     <string name="widget_shortcuts_name">Allegro · 快捷入口</string>
+    <string name="widget_focus_name">Allegro · 聚焦</string>
 </resources>

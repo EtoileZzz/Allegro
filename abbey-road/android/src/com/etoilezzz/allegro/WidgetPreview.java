@@ -34,9 +34,10 @@ final class WidgetPreview {
                 {WidgetRenderer.STYLE_NEXT, 2, 2},
                 {WidgetRenderer.STYLE_TODAY, 4, 2},
                 {WidgetRenderer.STYLE_WEEK, 4, 3},
-                {WidgetRenderer.STYLE_SHORTCUTS, 4, 1}
+                {WidgetRenderer.STYLE_SHORTCUTS, 4, 1},
+                {WidgetRenderer.STYLE_FOCUS, 4, 2}
         };
-        String[] names = {"1-head", "2-next", "3-today", "4-week", "5-shortcuts"};
+        String[] names = {"1-head", "2-next", "3-today", "4-week", "5-shortcuts", "6-focus"};
 
         StringBuilder sb = new StringBuilder();
         for (int i = 0; i < plan.length; i++) {

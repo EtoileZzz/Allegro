@@ -6,13 +6,14 @@
     android:layout_height="match_parent"
     android:orientation="vertical"
     android:background="@drawable/widget_bg"
-    android:padding="12dp">
+    android:padding="14dp">
 
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:orientation="horizontal"
-        android:gravity="center_vertical">
+        android:gravity="center_vertical"
+        android:layout_marginBottom="4dp">
 
         <TextView
             android:id="@+id/t_title"
@@ -30,7 +31,7 @@
             android:id="@+id/t_sub"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:textSize="10.5sp"
+            android:textSize="11sp"
             android:maxLines="1"
             android:textColor="@color/widget_dim"
             android:text="" />
@@ -39,12 +40,13 @@
     <TextView
         android:id="@+id/t_empty"
         android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="8dp"
-        android:textSize="12sp"
-        android:textColor="@color/widget_text"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:gravity="center"
+        android:textSize="12.5sp"
+        android:textColor="@color/widget_dim"
         android:visibility="visible"
-        android:text="正在加载课表，点此打开 App" />
+        android:text="今天没有课，好好休息 ☕" />
 
     <LinearLayout
         android:id="@+id/t_row1"
@@ -54,26 +56,27 @@
         android:layout_weight="1"
         android:orientation="horizontal"
         android:gravity="center_vertical"
-        android:layout_marginTop="6dp">
+        android:layout_marginTop="4dp">
 
         <ImageView
             android:id="@+id/t_bar1"
             android:layout_width="3dp"
-            android:layout_height="match_parent"
-            android:background="@color/accent" />
+            android:layout_height="24dp"
+            android:scaleType="fitXY"
+            android:src="@drawable/widget_bar" />
 
         <LinearLayout
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
-            android:layout_marginLeft="8dp"
+            android:layout_marginLeft="9dp"
             android:orientation="vertical">
 
             <TextView
                 android:id="@+id/t_name1"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:textSize="12.5sp"
+                android:textSize="13sp"
                 android:textStyle="bold"
                 android:maxLines="1"
                 android:ellipsize="end"
@@ -84,10 +87,11 @@
                 android:id="@+id/t_meta1"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
+                android:layout_marginTop="1dp"
                 android:textSize="10.5sp"
                 android:maxLines="1"
                 android:ellipsize="end"
-                android:textColor="@color/widget_text"
+                android:textColor="@color/widget_dim"
                 android:text="" />
         </LinearLayout>
     </LinearLayout>
@@ -100,26 +104,27 @@
         android:layout_weight="1"
         android:orientation="horizontal"
         android:gravity="center_vertical"
-        android:layout_marginTop="6dp">
+        android:layout_marginTop="4dp">
 
         <ImageView
             android:id="@+id/t_bar2"
             android:layout_width="3dp"
-            android:layout_height="match_parent"
-            android:background="@color/accent" />
+            android:layout_height="24dp"
+            android:scaleType="fitXY"
+            android:src="@drawable/widget_bar" />
 
         <LinearLayout
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
-            android:layout_marginLeft="8dp"
+            android:layout_marginLeft="9dp"
             android:orientation="vertical">
 
             <TextView
                 android:id="@+id/t_name2"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:textSize="12.5sp"
+                android:textSize="13sp"
                 android:textStyle="bold"
                 android:maxLines="1"
                 android:ellipsize="end"
@@ -130,10 +135,11 @@
                 android:id="@+id/t_meta2"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
+                android:layout_marginTop="1dp"
                 android:textSize="10.5sp"
                 android:maxLines="1"
                 android:ellipsize="end"
-                android:textColor="@color/widget_text"
+                android:textColor="@color/widget_dim"
                 android:text="" />
         </LinearLayout>
     </LinearLayout>
@@ -146,26 +152,27 @@
         android:layout_weight="1"
         android:orientation="horizontal"
         android:gravity="center_vertical"
-        android:layout_marginTop="6dp">
+        android:layout_marginTop="4dp">
 
         <ImageView
             android:id="@+id/t_bar3"
             android:layout_width="3dp"
-            android:layout_height="match_parent"
-            android:background="@color/accent" />
+            android:layout_height="24dp"
+            android:scaleType="fitXY"
+            android:src="@drawable/widget_bar" />
 
         <LinearLayout
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
-            android:layout_marginLeft="8dp"
+            android:layout_marginLeft="9dp"
             android:orientation="vertical">
 
             <TextView
                 android:id="@+id/t_name3"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:textSize="12.5sp"
+                android:textSize="13sp"
                 android:textStyle="bold"
                 android:maxLines="1"
                 android:ellipsize="end"
@@ -176,10 +183,11 @@
                 android:id="@+id/t_meta3"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
+                android:layout_marginTop="1dp"
                 android:textSize="10.5sp"
                 android:maxLines="1"
                 android:ellipsize="end"
-                android:textColor="@color/widget_text"
+                android:textColor="@color/widget_dim"
                 android:text="" />
         </LinearLayout>
     </LinearLayout>
@@ -192,26 +200,27 @@
         android:layout_weight="1"
         android:orientation="horizontal"
         android:gravity="center_vertical"
-        android:layout_marginTop="6dp">
+        android:layout_marginTop="4dp">
 
         <ImageView
             android:id="@+id/t_bar4"
             android:layout_width="3dp"
-            android:layout_height="match_parent"
-            android:background="@color/accent" />
+            android:layout_height="24dp"
+            android:scaleType="fitXY"
+            android:src="@drawable/widget_bar" />
 
         <LinearLayout
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
-            android:layout_marginLeft="8dp"
+            android:layout_marginLeft="9dp"
             android:orientation="vertical">
 
             <TextView
                 android:id="@+id/t_name4"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:textSize="12.5sp"
+                android:textSize="13sp"
                 android:textStyle="bold"
                 android:maxLines="1"
                 android:ellipsize="end"
@@ -222,10 +231,11 @@
                 android:id="@+id/t_meta4"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
+                android:layout_marginTop="1dp"
                 android:textSize="10.5sp"
                 android:maxLines="1"
                 android:ellipsize="end"
-                android:textColor="@color/widget_text"
+                android:textColor="@color/widget_dim"
                 android:text="" />
         </LinearLayout>
     </LinearLayout>

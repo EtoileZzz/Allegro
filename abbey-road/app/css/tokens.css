@@ -27,9 +27,6 @@
   --star-soft: rgba(158, 123, 66, 0.10);
   --star-badge: rgba(158, 123, 66, 0.16);
   --star-stroke: rgba(158, 123, 66, 0.28);
-  --blob-a: rgba(91, 141, 239, 0.30);
-  --blob-b: rgba(122, 165, 246, 0.22);
-  --blob-c: rgba(47, 179, 122, 0.16);
 
   /* 主题色（设置里可改） */
   --accent: #5b8def;
@@ -37,11 +34,11 @@
   --accent-glow: rgba(91, 141, 239, 0.20);
   --accent-contrast: #ffffff;
 
-  /* 质感模糊效果（设置里四档：低 8 / 中 14 / 高 22 / 关 0） */
-  --blur-base: 14px;
-  --blur-card: 12px;
-  --blur-panel: 18px;
-  --blur-modal: 24px;
+  /* 质感模糊效果（设置里四档：低 6 / 中 12 / 高 18 / 关 0） */
+  --blur-base: 10px;
+  --blur-card: 8px;
+  --blur-panel: 10px;
+  --blur-modal: 12px;
 
   /* 圆角与间距 */
   --r-chip: 999px;
@@ -168,9 +165,6 @@ body[data-theme="dark"] {
   --accent: #7aa5f6;
   --accent-soft: rgba(122, 165, 246, 0.18);
   --accent-glow: rgba(122, 165, 246, 0.22);
-  --blob-a: rgba(91, 141, 239, 0.24);
-  --blob-b: rgba(122, 165, 246, 0.18);
-  --blob-c: rgba(47, 179, 122, 0.12);
 }
 
 /* 毛玻璃档位（关 / 低 / 中 / 高）
@@ -184,24 +178,24 @@ body[data-glass="off"] {
 }
 body[data-glass="low"] {
   --glass-k: 1.16;
-  --blur-base: 7px;
-  --blur-card: 5px;
-  --blur-panel: 7px;
-  --blur-modal: 9px;
+  --blur-base: 5px;
+  --blur-card: 4px;
+  --blur-panel: 5px;
+  --blur-modal: 6px;
 }
 body[data-glass="medium"] {
   --glass-k: 1;
-  --blur-base: 14px;
-  --blur-card: 12px;
-  --blur-panel: 18px;
-  --blur-modal: 24px;
+  --blur-base: 10px;
+  --blur-card: 8px;
+  --blur-panel: 10px;
+  --blur-modal: 12px;
 }
 body[data-glass="high"] {
   --glass-k: .78;
-  --blur-base: 30px;
-  --blur-card: 22px;
-  --blur-panel: 28px;
-  --blur-modal: 36px;
+  --blur-base: 16px;
+  --blur-card: 14px;
+  --blur-panel: 16px;
+  --blur-modal: 18px;
 }
 
 /* 低版本 Android（API < 31）：按规划 Q1 自动降级，功能不变 */
@@ -210,7 +204,4 @@ body[data-degraded="on"] {
   --blur-panel: 0px;
   --blur-modal: 0px;
   --blur-base: 0px;
-}
-body[data-degraded="on"] .blob {
-  opacity: 0.5;
 }

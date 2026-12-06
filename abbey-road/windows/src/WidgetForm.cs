@@ -1,0 +1,809 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Drawing.Text;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Web.Script.Serialization;
+using System.Windows.Forms;
+
+namespace Allegro
+{
+    internal sealed class WinWidgetConfig
+    {
+        public bool enabled = true;
+        public string kind = "focus";       // focus | today | next
+        public string size = "medium";      // small | medium | large
+        public int opacity = 92;            // 60..100
+        public bool locked = false;
+        public bool clickThrough = false;
+        public bool autoShow = true;
+        public int x = -1;
+        public int y = -1;
+    }
+
+    /// <summary>
+    /// Windows 桌面贴片窗体（方案 A）：
+    /// 无边框、不抢焦点（WS_EX_NOACTIVATE）、置底常驻桌面（HWND_BOTTOM），
+    /// 支持自由拖拽/锁定位置、小中大三尺寸、透明度调节以及 Win32 鼠标穿透（WS_EX_TRANSPARENT）。
+    /// </summary>
+    public sealed class WidgetForm : Form
+    {
+        private const int WS_EX_TRANSPARENT = 0x00000020;
+        private const int WS_EX_TOOLWINDOW = 0x00000080;
+        private const int WS_EX_NOACTIVATE = 0x08000000;
+        private const int GWL_EXSTYLE = -20;
+        private const int WM_MOUSEACTIVATE = 0x0021;
+        private const int MA_NOACTIVATE = 3;
+        private const int DRAG_BAR_H = 24;
+
+        private static readonly IntPtr HWND_BOTTOM = new IntPtr(1);
+        private const uint SWP_NOSIZE = 0x0001;
+        private const uint SWP_NOMOVE = 0x0002;
+        private const uint SWP_NOACTIVATE = 0x0010;
+
+        [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")]
+        private static extern IntPtr GetWindowLongPtr64(IntPtr hWnd, int nIndex);
+
+        [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW")]
+        private static extern IntPtr SetWindowLongPtr64(IntPtr hWnd, int nIndex, IntPtr dwNewLong);
+
+        [DllImport("user32.dll", EntryPoint = "GetWindowLongW")]
+        private static extern int GetWindowLong32(IntPtr hWnd, int nIndex);
+
+        [DllImport("user32.dll", EntryPoint = "SetWindowLongW")]
+        private static extern int SetWindowLong32(IntPtr hWnd, int nIndex, int dwNewLong);
+
+        [DllImport("user32.dll")]
+        private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
+
+        [DllImport("gdi32.dll")]
+        private static extern IntPtr CreateRoundRectRgn(int nLeftRect, int nTopRect, int nRightRect, int nBottomRect, int nWidthEllipse, int nHeightEllipse);
+
+        [DllImport("user32.dll")]
+        private static extern int SetWindowRgn(IntPtr hWnd, IntPtr hRgn, bool bRedraw);
+
+        private readonly JavaScriptSerializer _json = new JavaScriptSerializer { MaxJsonLength = 4 * 1024 * 1024 };
+        private readonly Action _onOpenMain;
+        private readonly Action _onConfigChanged;
+
+        private WinWidgetConfig _cfg = new WinWidgetConfig();
+        private Dictionary<string, object> _payload = new Dictionary<string, object>();
+        private long _updatedAtMs = 0;
+        private bool _forceDark = false;
+        private bool _dragging = false;
+        private Point _dragStartMouse;
+        private Point _dragStartLoc;
+        private Timer _refreshTimer;
+
+        public WidgetForm(Action onOpenMain, Action onConfigChanged)
+        {
+            _onOpenMain = onOpenMain;
+            _onConfigChanged = onConfigChanged;
+
+            FormBorderStyle = FormBorderStyle.None;
+            ShowInTaskbar = false;
+            StartPosition = FormStartPosition.Manual;
+            DoubleBuffered = true;
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer, true);
+            Font = new Font("Microsoft YaHei UI", 9.5f, FontStyle.Regular);
+
+            LoadConfigFromDisk();
+            LoadPayloadFromDisk();
+            ApplyConfigToWindow(false);
+
+            _refreshTimer = new Timer();
+            _refreshTimer.Interval = 60000;
+            _refreshTimer.Tick += delegate { Invalidate(); };
+            _refreshTimer.Start();
+        }
+
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                CreateParams cp = base.CreateParams;
+                cp.ExStyle |= WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
+                if (_cfg != null && _cfg.clickThrough)
+                {
+                    cp.ExStyle |= WS_EX_TRANSPARENT;
+                }
+                return cp;
+            }
+        }
+
+        protected override bool ShowWithoutActivation
+        {
+            get { return true; }
+        }
+
+        protected override void WndProc(ref Message m)
+        {
+            if (m.Msg == WM_MOUSEACTIVATE)
+            {
+                m.Result = (IntPtr)MA_NOACTIVATE;
+                return;
+            }
+            base.WndProc(ref m);
+        }
+
+        protected override void OnShown(EventArgs e)
+        {
+            base.OnShown(e);
+            SendToDesktopBottom();
+        }
+
+        private void SendToDesktopBottom()
+        {
+            try
+            {
+                if (IsHandleCreated)
+                {
+                    SetWindowPos(Handle, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                }
+            }
+            catch (Exception) { }
+        }
+
+        internal WinWidgetConfig CurrentConfig()
+        {
+            return _cfg;
+        }
+
+        internal string GetConfigJson()
+        {
+            return _json.Serialize(_cfg);
+        }
+
+        internal string GetDiagnosticsJson()
+        {
+            Dictionary<string, object> d = new Dictionary<string, object>();
+            d["platform"] = "windows";
+            d["visible"] = Visible && _cfg.enabled;
+            d["clickThrough"] = _cfg.clickThrough;
+            d["locked"] = _cfg.locked;
+            d["updatedAt"] = _updatedAtMs;
+            d["hasPayload"] = _payload.Count > 0;
+            d["dateText"] = Str(_payload, "dateText");
+            return _json.Serialize(d);
+        }
+
+        public void SetDarkTheme(bool dark)
+        {
+            _forceDark = dark;
+            Invalidate();
+        }
+
+        public void UpdatePayload(string rawJson)
+        {
+            if (string.IsNullOrEmpty(rawJson)) { return; }
+            try
+            {
+                Dictionary<string, object> obj = _json.Deserialize<Dictionary<string, object>>(rawJson);
+                if (obj != null)
+                {
+                    _payload = obj;
+                    _updatedAtMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                    SavePayloadToDisk(rawJson);
+                    if (_payload.ContainsKey("theme"))
+                    {
+                        string th = Str(_payload, "theme");
+                        if (th == "dark") { _forceDark = true; }
+                        else if (th == "light") { _forceDark = false; }
+                    }
+                    Invalidate();
+                }
+            }
+            catch (Exception) { }
+        }
+
+        public void UpdateConfigJson(string rawJson)
+        {
+            if (string.IsNullOrEmpty(rawJson)) { return; }
+            try
+            {
+                Dictionary<string, object> map = _json.Deserialize<Dictionary<string, object>>(rawJson);
+                if (map == null) { return; }
+                if (map.ContainsKey("enabled")) { _cfg.enabled = Bool(map["enabled"], _cfg.enabled); }
+                if (map.ContainsKey("kind")) { _cfg.kind = NormKind(Str(map, "kind")); }
+                if (map.ContainsKey("size")) { _cfg.size = NormSize(Str(map, "size")); }
+                if (map.ContainsKey("opacity")) { _cfg.opacity = ClampInt(Int(map["opacity"], _cfg.opacity), 55, 100); }
+                if (map.ContainsKey("locked")) { _cfg.locked = Bool(map["locked"], _cfg.locked); }
+                if (map.ContainsKey("clickThrough")) { _cfg.clickThrough = Bool(map["clickThrough"], _cfg.clickThrough); }
+                if (map.ContainsKey("autoShow")) { _cfg.autoShow = Bool(map["autoShow"], _cfg.autoShow); }
+                SaveConfigToDisk();
+                ApplyConfigToWindow(true);
+                if (_onConfigChanged != null) { _onConfigChanged(); }
+            }
+            catch (Exception) { }
+        }
+
+        public void ToggleEnabled()
+        {
+            _cfg.enabled = !_cfg.enabled;
+            SaveConfigToDisk();
+            ApplyConfigToWindow(true);
+            if (_onConfigChanged != null) { _onConfigChanged(); }
+        }
+
+        public void CycleKind()
+        {
+            string[] order = new string[] { "focus", "today", "next" };
+            int idx = Array.IndexOf(order, _cfg.kind);
+            _cfg.kind = order[(idx + 1) % order.Length];
+            SaveConfigToDisk();
+            ApplyConfigToWindow(true);
+            if (_onConfigChanged != null) { _onConfigChanged(); }
+        }
+
+        public void ToggleLocked()
+        {
+            _cfg.locked = !_cfg.locked;
+            SaveConfigToDisk();
+            ApplyConfigToWindow(true);
+            if (_onConfigChanged != null) { _onConfigChanged(); }
+        }
+
+        public void ToggleClickThrough()
+        {
+            _cfg.clickThrough = !_cfg.clickThrough;
+            SaveConfigToDisk();
+            ApplyConfigToWindow(true);
+            if (_onConfigChanged != null) { _onConfigChanged(); }
+        }
+
+        private void ApplyConfigToWindow(bool syncVisibility)
+        {
+            float dpiScale = 1f;
+            try
+            {
+                using (Graphics g = Graphics.FromHwnd(IntPtr.Zero)) { dpiScale = g.DpiX / 96f; }
+            }
+            catch (Exception) { dpiScale = 1f; }
+
+            int baseW = 372, baseH = 192;
+            if (_cfg.size == "small") { baseW = 205; baseH = 200; }
+            else if (_cfg.size == "large") { baseW = 372; baseH = 386; }
+            int dragExtra = _cfg.locked ? 0 : DRAG_BAR_H;
+
+            Size targetSize = new Size(
+                (int)Math.Round(baseW * dpiScale),
+                (int)Math.Round((baseH + dragExtra) * dpiScale)
+            );
+            Size = targetSize;
+
+            Rectangle wa = Screen.PrimaryScreen != null ? Screen.PrimaryScreen.WorkingArea : new Rectangle(0, 0, 1280, 720);
+            if (_cfg.x < 0 || _cfg.y < 0)
+            {
+                _cfg.x = Math.Max(wa.Left + 16, wa.Right - Width - 28);
+                _cfg.y = Math.Max(wa.Top + 16, wa.Top + 28);
+            }
+            int cx = Math.Max(wa.Left, Math.Min(_cfg.x, wa.Right - Math.Min(Width, 120)));
+            int cy = Math.Max(wa.Top, Math.Min(_cfg.y, wa.Bottom - Math.Min(Height, 100)));
+            Location = new Point(cx, cy);
+
+            Opacity = ClampInt(_cfg.opacity, 55, 100) / 100.0;
+            ApplyRoundRegion((int)Math.Round(20 * dpiScale));
+            ApplyClickThroughStyle(_cfg.clickThrough);
+
+            if (syncVisibility)
+            {
+                if (_cfg.enabled && !Visible) { Show(); SendToDesktopBottom(); }
+                else if (!_cfg.enabled && Visible) { Hide(); }
+            }
+            Invalidate();
+        }
+
+        private void ApplyRoundRegion(int radius)
+        {
+            try
+            {
+                if (!IsHandleCreated) { return; }
+                IntPtr rgn = CreateRoundRectRgn(0, 0, Width + 1, Height + 1, radius, radius);
+                if (rgn != IntPtr.Zero)
+                {
+                    SetWindowRgn(Handle, rgn, true);
+                }
+            }
+            catch (Exception) { }
+        }
+
+        private void ApplyClickThroughStyle(bool enable)
+        {
+            try
+            {
+                if (!IsHandleCreated) { return; }
+                if (IntPtr.Size == 8)
+                {
+                    long ex = GetWindowLongPtr64(Handle, GWL_EXSTYLE).ToInt64();
+                    ex |= (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE);
+                    if (enable) { ex |= WS_EX_TRANSPARENT; } else { ex &= ~((long)WS_EX_TRANSPARENT); }
+                    SetWindowLongPtr64(Handle, GWL_EXSTYLE, new IntPtr(ex));
+                }
+                else
+                {
+                    int ex = GetWindowLong32(Handle, GWL_EXSTYLE);
+                    ex |= (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE);
+                    if (enable) { ex |= WS_EX_TRANSPARENT; } else { ex &= ~WS_EX_TRANSPARENT; }
+                    SetWindowLong32(Handle, GWL_EXSTYLE, ex);
+                }
+            }
+            catch (Exception) { }
+        }
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            ApplyRoundRegion(20);
+            ApplyClickThroughStyle(_cfg.clickThrough);
+            SendToDesktopBottom();
+        }
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            base.OnMouseDown(e);
+            if (_cfg.clickThrough) { return; }
+            if (e.Button == MouseButtons.Left && !_cfg.locked && e.Y <= (int)(DRAG_BAR_H * (DeviceDpi / 96f)))
+            {
+                _dragging = true;
+                _dragStartMouse = Cursor.Position;
+                _dragStartLoc = Location;
+                Capture = true;
+            }
+        }
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            base.OnMouseMove(e);
+            if (_dragging)
+            {
+                Point cur = Cursor.Position;
+                Location = new Point(_dragStartLoc.X + cur.X - _dragStartMouse.X, _dragStartLoc.Y + cur.Y - _dragStartMouse.Y);
+            }
+        }
+
+        protected override void OnMouseUp(MouseEventArgs e)
+        {
+            base.OnMouseUp(e);
+            if (_dragging)
+            {
+                _dragging = false;
+                Capture = false;
+                _cfg.x = Location.X;
+                _cfg.y = Location.Y;
+                SaveConfigToDisk();
+                SendToDesktopBottom();
+                return;
+            }
+            if (!_cfg.clickThrough && e.Button == MouseButtons.Left && _onOpenMain != null)
+            {
+                _onOpenMain();
+            }
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            base.OnPaint(e);
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+
+            float sc = DeviceDpi / 96f;
+            bool dark = _forceDark;
+            Color bg = dark ? Color.FromArgb(24, 29, 40) : Color.FromArgb(251, 252, 255);
+            Color surface = dark ? Color.FromArgb(35, 42, 57) : Color.FromArgb(240, 244, 251);
+            Color stroke = dark ? Color.FromArgb(46, 255, 255, 255) : Color.FromArgb(28, 17, 24, 39);
+            Color cTitle = dark ? Color.FromArgb(243, 246, 252) : Color.FromArgb(20, 26, 38);
+            Color cText = dark ? Color.FromArgb(196, 206, 224) : Color.FromArgb(72, 84, 106);
+            Color cDim = dark ? Color.FromArgb(136, 149, 173) : Color.FromArgb(124, 136, 158);
+            Color accent = ParseColor(Str(_payload, "accent"), Color.FromArgb(124, 110, 230));
+            Color accentSoft = Color.FromArgb(dark ? 44 : 28, accent.R, accent.G, accent.B);
+
+            g.Clear(bg);
+            using (Pen borderPen = new Pen(stroke, 1.2f))
+            using (GraphicsPath outerPath = RoundedPath(new RectangleF(0.6f, 0.6f, Width - 1.4f, Height - 1.4f), 20 * sc))
+            {
+                g.DrawPath(borderPen, outerPath);
+            }
+
+            float topOffset = 0f;
+            if (!_cfg.locked)
+            {
+                float barH = DRAG_BAR_H * sc;
+                using (SolidBrush barBr = new SolidBrush(surface))
+                {
+                    g.FillRectangle(barBr, 0, 0, Width, barH);
+                }
+                using (Font fBar = new Font(Font.FontFamily, 8f, FontStyle.Regular))
+                using (SolidBrush dimBr = new SolidBrush(cDim))
+                {
+                    g.DrawString("⋮⋮ 拖动贴片 · 托盘菜单可锁定或穿透", fBar, dimBr, 12 * sc, 4 * sc);
+                }
+                topOffset = barH;
+            }
+
+            float pad = 14 * sc;
+            RectangleF area = new RectangleF(pad, topOffset + pad, Width - pad * 2, Height - topOffset - pad * 2);
+
+            if (_cfg.kind == "next")
+            {
+                PaintNext(g, area, sc, accent, accentSoft, cTitle, cText, cDim);
+            }
+            else if (_cfg.kind == "today")
+            {
+                PaintToday(g, area, sc, accent, accentSoft, cTitle, cText, cDim);
+            }
+            else
+            {
+                PaintFocus(g, area, sc, accent, accentSoft, surface, cTitle, cText, cDim);
+            }
+        }
+
+        private void PaintNext(Graphics g, RectangleF area, float sc, Color accent, Color accentSoft, Color cTitle, Color cText, Color cDim)
+        {
+            string lbl = Str(_payload, "nextLabel", "下一节课");
+            string inTxt = Str(_payload, "nextIn");
+            string name = Str(_payload, "nextName");
+            string place = Str(_payload, "nextPlace");
+            string time = Str(_payload, "nextTime");
+            bool has = !string.IsNullOrEmpty(name);
+
+            using (Font fDim = new Font(Font.FontFamily, 9f, FontStyle.Regular))
+            using (Font fPill = new Font(Font.FontFamily, 8.5f, FontStyle.Bold))
+            using (Font fName = new Font(Font.FontFamily, 12.5f, FontStyle.Bold))
+            using (Font fPlace = new Font(Font.FontFamily, 11.5f, FontStyle.Bold))
+            using (Font fTime = new Font(Font.FontFamily, 9.2f, FontStyle.Regular))
+            using (SolidBrush brTitle = new SolidBrush(cTitle))
+            using (SolidBrush brText = new SolidBrush(cText))
+            using (SolidBrush brDim = new SolidBrush(cDim))
+            using (SolidBrush brAccent = new SolidBrush(accent))
+            {
+                g.DrawString(lbl, fDim, brDim, area.Left, area.Top);
+                if (!string.IsNullOrEmpty(inTxt))
+                {
+                    DrawPill(g, inTxt, fPill, accent, accentSoft, area.Right, area.Top - 1 * sc, true);
+                }
+
+                float midY = area.Top + 34 * sc;
+                g.DrawString(has ? name : "最近没有安排", fName, brTitle, new RectangleF(area.Left, midY, area.Width, 42 * sc));
+                if (has && !string.IsNullOrEmpty(place))
+                {
+                    g.DrawString(place, fPlace, brAccent, new RectangleF(area.Left, midY + 28 * sc, area.Width, 26 * sc));
+                }
+                g.DrawString(has ? time : "打开 Allegro 导入课表", fTime, brText, new RectangleF(area.Left, area.Bottom - 20 * sc, area.Width, 20 * sc));
+            }
+        }
+
+        private void PaintToday(Graphics g, RectangleF area, float sc, Color accent, Color accentSoft, Color cTitle, Color cText, Color cDim)
+        {
+            string dateTxt = Str(_payload, "dateText", "今天");
+            List<Dictionary<string, object>> rows = DictList(_payload, "today");
+            int count = rows.Count;
+            using (Font fHd = new Font(Font.FontFamily, 10.2f, FontStyle.Bold))
+            using (Font fPill = new Font(Font.FontFamily, 8.5f, FontStyle.Bold))
+            using (Font fRow = new Font(Font.FontFamily, 10f, FontStyle.Bold))
+            using (Font fMeta = new Font(Font.FontFamily, 8.5f, FontStyle.Regular))
+            using (SolidBrush brTitle = new SolidBrush(cTitle))
+            using (SolidBrush brDim = new SolidBrush(cDim))
+            {
+                g.DrawString(dateTxt, fHd, brTitle, area.Left, area.Top);
+                DrawPill(g, count > 0 ? (count + " 节课") : "无课", fPill, accent, accentSoft, area.Right, area.Top - 1 * sc, true);
+
+                float y = area.Top + 28 * sc;
+                if (count == 0)
+                {
+                    g.DrawString("今天没有课，好好休息 ☕", fRow, brDim, area.Left, y + 26 * sc);
+                    return;
+                }
+                int maxRows = _cfg.size == "large" ? 5 : (_cfg.size == "small" ? 2 : 3);
+                float rowH = Math.Min(42 * sc, (area.Bottom - y) / Math.Max(1, Math.Min(count, maxRows)));
+                for (int i = 0; i < count && i < maxRows; i++)
+                {
+                    Dictionary<string, object> r = rows[i];
+                    Color col = ParseColor(Str(r, "color"), accent);
+                    using (SolidBrush barBr = new SolidBrush(col))
+                    {
+                        FillRoundedRect(g, barBr, new RectangleF(area.Left, y + 3 * sc, 3 * sc, 24 * sc), 1.5f * sc);
+                    }
+                    g.DrawString(Str(r, "name"), fRow, brTitle, new RectangleF(area.Left + 10 * sc, y, area.Width - 10 * sc, 18 * sc));
+                    string meta = Str(r, "time");
+                    string pl = Str(r, "place");
+                    if (!string.IsNullOrEmpty(pl)) { meta = string.IsNullOrEmpty(meta) ? pl : (meta + " · " + pl); }
+                    g.DrawString(meta, fMeta, brDim, new RectangleF(area.Left + 10 * sc, y + 17 * sc, area.Width - 10 * sc, 15 * sc));
+                    y += rowH;
+                }
+            }
+        }
+
+        private void PaintFocus(Graphics g, RectangleF area, float sc, Color accent, Color accentSoft, Color surface, Color cTitle, Color cText, Color cDim)
+        {
+            Dictionary<string, object> fc = Dict(_payload, "focus");
+            string dateTxt = Str(_payload, "dateText", "今天");
+            string summary = Str(fc, "summary", "打开同步");
+            List<string> order = StrList(fc, "activeOrder");
+
+            using (Font fHd = new Font(Font.FontFamily, 10.2f, FontStyle.Bold))
+            using (Font fPill = new Font(Font.FontFamily, 8.2f, FontStyle.Bold))
+            using (Font fBoxK = new Font(Font.FontFamily, 8.5f, FontStyle.Bold))
+            using (Font fBoxMain = new Font(Font.FontFamily, 10f, FontStyle.Bold))
+            using (Font fBoxSub = new Font(Font.FontFamily, 8.3f, FontStyle.Regular))
+            using (SolidBrush brTitle = new SolidBrush(cTitle))
+            using (SolidBrush brDim = new SolidBrush(cDim))
+            using (SolidBrush brAccent = new SolidBrush(accent))
+            using (SolidBrush brSurf = new SolidBrush(surface))
+            {
+                string head = _cfg.size == "small" ? "聚焦" : ("聚焦 · " + dateTxt);
+                g.DrawString(head, fHd, brTitle, area.Left, area.Top);
+                DrawPill(g, summary, fPill, accent, accentSoft, area.Right, area.Top - 1 * sc, true);
+
+                float y = area.Top + 28 * sc;
+                if (order.Count == 0)
+                {
+                    g.DrawString("当前筛选范围暂无待办", fBoxMain, brDim, area.Left, y + 26 * sc);
+                    return;
+                }
+
+                if (_cfg.size == "small")
+                {
+                    PaintFocusBox(g, new RectangleF(area.Left, y, area.Width, area.Bottom - y), order[0], fc, sc, accent, surface, cTitle, cDim, fBoxK, fBoxMain, fBoxSub);
+                    return;
+                }
+
+                if (_cfg.size == "large")
+                {
+                    float topBoxH = Math.Min(116 * sc, (area.Bottom - y - 10 * sc) * 0.45f);
+                    PaintFocusBox(g, new RectangleF(area.Left, y, area.Width, topBoxH), order[0], fc, sc, accent, surface, cTitle, cDim, fBoxK, fBoxMain, fBoxSub);
+                    y += topBoxH + 8 * sc;
+                    if (order.Count >= 2)
+                    {
+                        float remH = Math.Max(60 * sc, area.Bottom - y);
+                        if (order.Count >= 3)
+                        {
+                            float colW = (area.Width - 8 * sc) / 2f;
+                            PaintFocusBox(g, new RectangleF(area.Left, y, colW, remH), order[1], fc, sc, accent, surface, cTitle, cDim, fBoxK, fBoxMain, fBoxSub);
+                            PaintFocusBox(g, new RectangleF(area.Left + colW + 8 * sc, y, colW, remH), order[2], fc, sc, accent, surface, cTitle, cDim, fBoxK, fBoxMain, fBoxSub);
+                        }
+                        else
+                        {
+                            PaintFocusBox(g, new RectangleF(area.Left, y, area.Width, remH), order[1], fc, sc, accent, surface, cTitle, cDim, fBoxK, fBoxMain, fBoxSub);
+                        }
+                    }
+                    return;
+                }
+
+                float boxH = Math.Max(60 * sc, area.Bottom - y);
+                if (order.Count == 1)
+                {
+                    PaintFocusBox(g, new RectangleF(area.Left, y, area.Width, boxH), order[0], fc, sc, accent, surface, cTitle, cDim, fBoxK, fBoxMain, fBoxSub);
+                }
+                else
+                {
+                    float colW = (area.Width - 8 * sc) / 2f;
+                    PaintFocusBox(g, new RectangleF(area.Left, y, colW, boxH), order[0], fc, sc, accent, surface, cTitle, cDim, fBoxK, fBoxMain, fBoxSub);
+                    PaintFocusBox(g, new RectangleF(area.Left + colW + 8 * sc, y, colW, boxH), order[1], fc, sc, accent, surface, cTitle, cDim, fBoxK, fBoxMain, fBoxSub);
+                }
+            }
+        }
+
+        private void PaintFocusBox(Graphics g, RectangleF rect, string modKey, Dictionary<string, object> fc, float sc,
+            Color accent, Color surface, Color cTitle, Color cDim, Font fK, Font fMain, Font fSub)
+        {
+            using (SolidBrush sBr = new SolidBrush(surface))
+            using (SolidBrush tBr = new SolidBrush(cTitle))
+            using (SolidBrush dBr = new SolidBrush(cDim))
+            using (SolidBrush aBr = new SolidBrush(accent))
+            {
+                FillRoundedRect(g, sBr, rect, 12 * sc);
+                float p = 9 * sc;
+                float ix = rect.Left + p, iy = rect.Top + p, iw = rect.Width - p * 2;
+                if (modKey == "next")
+                {
+                    g.DrawString(Str(_payload, "nextLabel", "下节课"), fK, dBr, ix, iy);
+                    g.DrawString(Str(_payload, "nextName", "最近无课"), fMain, tBr, new RectangleF(ix, iy + 18 * sc, iw, 22 * sc));
+                    string sub = Str(_payload, "nextPlace");
+                    string tm = Str(_payload, "nextTime");
+                    if (!string.IsNullOrEmpty(sub) && !string.IsNullOrEmpty(tm)) { sub += " · " + tm; }
+                    else if (string.IsNullOrEmpty(sub)) { sub = tm; }
+                    g.DrawString(sub, fSub, aBr, new RectangleF(ix, iy + 40 * sc, iw, 28 * sc));
+                }
+                else if (modKey == "events")
+                {
+                    List<Dictionary<string, object>> evs = DictList(fc, "events");
+                    g.DrawString("日程与考试 (" + evs.Count + ")", fK, dBr, ix, iy);
+                    float ly = iy + 19 * sc;
+                    for (int i = 0; i < evs.Count && ly < rect.Bottom - 26 * sc; i++)
+                    {
+                        g.DrawString("• " + Str(evs[i], "title"), fMain, tBr, new RectangleF(ix, ly, iw, 17 * sc));
+                        g.DrawString("  " + Str(evs[i], "time"), fSub, dBr, new RectangleF(ix, ly + 16 * sc, iw, 15 * sc));
+                        ly += 34 * sc;
+                    }
+                }
+                else if (modKey == "homework")
+                {
+                    List<Dictionary<string, object>> hws = DictList(fc, "homework");
+                    g.DrawString("待交作业 (" + Int(Obj(fc, "hwCount"), hws.Count) + ")", fK, dBr, ix, iy);
+                    float ly = iy + 19 * sc;
+                    for (int i = 0; i < hws.Count && ly < rect.Bottom - 26 * sc; i++)
+                    {
+                        g.DrawString("• " + Str(hws[i], "text"), fMain, tBr, new RectangleF(ix, ly, iw, 17 * sc));
+                        g.DrawString("  " + Str(hws[i], "meta"), fSub, dBr, new RectangleF(ix, ly + 16 * sc, iw, 15 * sc));
+                        ly += 34 * sc;
+                    }
+                }
+                else
+                {
+                    List<Dictionary<string, object>> tks = DictList(fc, "tasks");
+                    g.DrawString("任务打卡 " + Int(Obj(fc, "taskDoneCount"), 0) + "/" + Int(Obj(fc, "taskTotalCount"), 0), fK, dBr, ix, iy);
+                    float ly = iy + 19 * sc;
+                    for (int i = 0; i < tks.Count && ly < rect.Bottom - 24 * sc; i++)
+                    {
+                        string tLine = Str(tks[i], "text") + " " + Str(tks[i], "done") + "/" + Str(tks[i], "target") + Str(tks[i], "unit");
+                        g.DrawString(tLine, fSub, tBr, new RectangleF(ix, ly, iw, 16 * sc));
+                        int pct = ClampInt(Int(Obj(tks[i], "pct"), 0), 0, 100);
+                        RectangleF track = new RectangleF(ix, ly + 17 * sc, iw, 4 * sc);
+                        using (SolidBrush trBr = new SolidBrush(Color.FromArgb(40, cDim.R, cDim.G, cDim.B)))
+                        {
+                            FillRoundedRect(g, trBr, track, 2 * sc);
+                        }
+                        if (pct > 0)
+                        {
+                            RectangleF fill = new RectangleF(ix, ly + 17 * sc, Math.Max(4 * sc, iw * pct / 100f), 4 * sc);
+                            FillRoundedRect(g, aBr, fill, 2 * sc);
+                        }
+                        ly += 27 * sc;
+                    }
+                }
+            }
+        }
+
+        private static void DrawPill(Graphics g, string txt, Font font, Color fg, Color bg, float anchorX, float y, bool rightAlign)
+        {
+            SizeF sz = g.MeasureString(txt, font);
+            float w = sz.Width + 12f;
+            float h = sz.Height + 4f;
+            float x = rightAlign ? (anchorX - w) : anchorX;
+            using (SolidBrush bgBr = new SolidBrush(bg))
+            using (SolidBrush fgBr = new SolidBrush(fg))
+            {
+                FillRoundedRect(g, bgBr, new RectangleF(x, y, w, h), h / 2f);
+                g.DrawString(txt, font, fgBr, x + 6f, y + 2f);
+            }
+        }
+
+        private static void FillRoundedRect(Graphics g, Brush br, RectangleF r, float radius)
+        {
+            using (GraphicsPath p = RoundedPath(r, radius)) { g.FillPath(br, p); }
+        }
+
+        private static GraphicsPath RoundedPath(RectangleF r, float radius)
+        {
+            GraphicsPath p = new GraphicsPath();
+            float d = Math.Max(1f, Math.Min(radius * 2f, Math.Min(r.Width, r.Height)));
+            p.AddArc(r.Left, r.Top, d, d, 180, 90);
+            p.AddArc(r.Right - d, r.Top, d, d, 270, 90);
+            p.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
+            p.AddArc(r.Left, r.Bottom - d, d, d, 90, 90);
+            p.CloseFigure();
+            return p;
+        }
+
+        private string ConfigPath() { return Path.Combine(AppPaths.Root, "widget-config.json"); }
+        private string PayloadPath() { return Path.Combine(AppPaths.Root, "widget-payload.json"); }
+
+        private void LoadConfigFromDisk()
+        {
+            try
+            {
+                string p = ConfigPath();
+                if (File.Exists(p))
+                {
+                    WinWidgetConfig loaded = _json.Deserialize<WinWidgetConfig>(File.ReadAllText(p, Encoding.UTF8));
+                    if (loaded != null) { _cfg = loaded; }
+                }
+            }
+            catch (Exception) { }
+        }
+
+        private void SaveConfigToDisk()
+        {
+            try
+            {
+                Directory.CreateDirectory(AppPaths.Root);
+                File.WriteAllText(ConfigPath(), _json.Serialize(_cfg), new UTF8Encoding(false));
+            }
+            catch (Exception) { }
+        }
+
+        private void LoadPayloadFromDisk()
+        {
+            try
+            {
+                string p = PayloadPath();
+                if (File.Exists(p))
+                {
+                    Dictionary<string, object> obj = _json.Deserialize<Dictionary<string, object>>(File.ReadAllText(p, Encoding.UTF8));
+                    if (obj != null) { _payload = obj; }
+                }
+            }
+            catch (Exception) { }
+        }
+
+        private void SavePayloadToDisk(string json)
+        {
+            try
+            {
+                Directory.CreateDirectory(AppPaths.Root);
+                File.WriteAllText(PayloadPath(), json, new UTF8Encoding(false));
+            }
+            catch (Exception) { }
+        }
+
+        private static string NormKind(string k) { return (k == "today" || k == "next") ? k : "focus"; }
+        private static string NormSize(string s) { return (s == "small" || s == "large") ? s : "medium"; }
+        private static int ClampInt(int v, int lo, int hi) { return v < lo ? lo : (v > hi ? hi : v); }
+        private static Color ParseColor(string hex, Color fallback)
+        {
+            try
+            {
+                if (string.IsNullOrEmpty(hex)) { return fallback; }
+                return ColorTranslator.FromHtml(hex.StartsWith("#") ? hex : ("#" + hex));
+            }
+            catch (Exception) { return fallback; }
+        }
+        private static object Obj(Dictionary<string, object> d, string k) { return (d != null && d.ContainsKey(k)) ? d[k] : null; }
+        private static string Str(Dictionary<string, object> d, string k, string def = "")
+        {
+            object v = Obj(d, k);
+            return v == null ? def : Convert.ToString(v);
+        }
+        private static int Int(object v, int def)
+        {
+            try { return v == null ? def : Convert.ToInt32(v); } catch (Exception) { return def; }
+        }
+        private static bool Bool(object v, bool def)
+        {
+            try { return v == null ? def : Convert.ToBoolean(v); } catch (Exception) { return def; }
+        }
+        private static Dictionary<string, object> Dict(Dictionary<string, object> d, string k)
+        {
+            return Obj(d, k) as Dictionary<string, object>;
+        }
+        private static List<Dictionary<string, object>> DictList(Dictionary<string, object> d, string k)
+        {
+            List<Dictionary<string, object>> outList = new List<Dictionary<string, object>>();
+            IEnumerable arr = Obj(d, k) as IEnumerable;
+            if (arr == null || arr is string) { return outList; }
+            foreach (object o in arr)
+            {
+                Dictionary<string, object> item = o as Dictionary<string, object>;
+                if (item != null) { outList.Add(item); }
+            }
+            return outList;
+        }
+        private static List<string> StrList(Dictionary<string, object> d, string k)
+        {
+            List<string> outList = new List<string>();
+            IEnumerable arr = Obj(d, k) as IEnumerable;
+            if (arr == null || arr is string) { return outList; }
+            foreach (object o in arr)
+            {
+                if (o != null) { outList.Add(Convert.ToString(o)); }
+            }
+            return outList;
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing && _refreshTimer != null)
+            {
+                _refreshTimer.Stop();
+                _refreshTimer.Dispose();
+                _refreshTimer = null;
+            }
+            base.Dispose(disposing);
+        }
+    }
+}

@@ -9,7 +9,7 @@ var AR = window.AR || (window.AR = {});
 (function () {
   'use strict';
 
-var APP_VERSION = '0.5.8b';
+var APP_VERSION = '0.5.8c';
   var SCHEMA_VERSION = 1;
   var STORAGE_KEY = 'abbeyroad.state.v1';
   var LAYOUT_KEY = 'abbeyroad.layout.v1';
@@ -315,12 +315,11 @@ var APP_VERSION = '0.5.8b';
         /** 弹窗上下栏样式：frost 默认实时磨砂 / feather 边缘渐变羽化 */
         modalBarStyle: 'frost',
         /**
-         * 背景（v0.5.2）：
-         *   blobs    = 柔光色块
-         *   plain    = 纯色（--bg-base），最干净也最省
-         *   gradient = 用主题色的极淡渐变（默认），避免深色下背景太"空"
+         * 背景：
+         *   plain    = 纯色（--bg-base，默认），干净且零额外合成开销
+         *   gradient = 用主题色的极淡渐变，给界面留一点层次
          */
-        bgStyle: 'gradient',
+        bgStyle: 'plain',
         /**
          * 作业逾期强调（v0.5.2，设置 → 外观）：
          *   both（默认）= 红底白字 + 行左侧竖条；solid / bar / bold 只取其中一种
@@ -1496,7 +1495,11 @@ function todoLongList() { return todoDailyList(); }
       form: (d.form === 'byType' || d.form === 'each') ? d.form : 'summary',
       includeUnplanned: d.includeUnplanned === true,
       maxPerNotify: (Number(d.maxPerNotify) > 0) ? Math.round(Number(d.maxPerNotify)) : 3,
-      maxEachItems: (Number(d.maxEachItems) > 0) ? Math.round(Number(d.maxEachItems)) : 8
+      maxEachItems: (Number(d.maxEachItems) > 0) ? Math.round(Number(d.maxEachItems)) : 8,
+      eventReminders: d.eventReminders !== false,
+      quietEnabled: d.quietEnabled !== false,
+      quietStart: d.quietStart || '23:00',
+      quietEnd: d.quietEnd || '07:30'
     };
   }
 
@@ -2273,8 +2276,8 @@ function todoLongList() { return todoDailyList(); }
     try { pruneEmptySemesters(s); } catch (e) { }
     defSem = firstLiveSemester(s);
     if (!s.settings.layout) { s.settings.layout = { preset: 'dual-horizontal', followDeviceSuggestion: true }; }
-    // v0.1.8：布局只保留「左右 / 上中下」，旧的「自动」「左中右」统一折算成「左右」
-    s.settings.layout.preset = (s.settings.layout.preset === 'stacked-vertical') ? 'stacked-vertical' : 'dual-horizontal';
+    // 统一为「左右」布局，旧版 stacked-vertical / auto / triple-horizontal 平滑迁移至 dual-horizontal
+    s.settings.layout.preset = 'dual-horizontal';
     // 左手模式：老数据补默认值（关），布尔值原样保留
     if (typeof s.settings.layout.leftHand !== 'boolean') { s.settings.layout.leftHand = false; }
     // 闹钟 / 系统日历提前量：老数据补默认值（15 分钟）
@@ -2301,8 +2304,10 @@ function todoLongList() { return todoDailyList(); }
     } else {
       s.settings.appearance = defaultSettings(uid()).appearance;
     }
-    /* v0.5.2：背景样式（色块 / 纯色 / 主题色渐变），缺失时补「渐变」 */
-    if (s.settings.appearance.bgStyle == null) { s.settings.appearance.bgStyle = 'gradient'; }
+    /* 背景样式（纯色 / 主题色渐变），缺失或旧版色块档统一迁至「纯色」 */
+    if (s.settings.appearance.bgStyle !== 'plain' && s.settings.appearance.bgStyle !== 'gradient') {
+      s.settings.appearance.bgStyle = 'plain';
+    }
     /* v0.5.2：作业逾期强调方式，老配置补「两者都要」 */
     if (s.settings.appearance.overdueStyle == null) { s.settings.appearance.overdueStyle = 'both'; }
     /* v0.5.3：「左侧竖条」那档换成了「左侧投影」（2px 实线太像给整行镶边），旧值迁过去 */

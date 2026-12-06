@@ -32,17 +32,18 @@ final class WidgetRenderer {
     static final int STYLE_TODAY = 3;
     static final int STYLE_WEEK = 4;
     static final int STYLE_SHORTCUTS = 5;
+    static final int STYLE_FOCUS = 6;
     private static final String TAG = "AbbeyRoadWidget";
 
     static final Class<?>[] PROVIDER_CLASSES = {
             WidgetHeadProvider.class, WidgetNextProvider.class, WidgetTodayProvider.class,
-            WidgetWeekProvider.class, WidgetShortcutProvider.class
+            WidgetWeekProvider.class, WidgetShortcutProvider.class, WidgetFocusProvider.class
     };
     static final int[] PROVIDER_STYLES = {
-            STYLE_HEAD, STYLE_NEXT, STYLE_TODAY, STYLE_WEEK, STYLE_SHORTCUTS
+            STYLE_HEAD, STYLE_NEXT, STYLE_TODAY, STYLE_WEEK, STYLE_SHORTCUTS, STYLE_FOCUS
     };
     static final String[] PROVIDER_KINDS = {
-            "head", "next", "today", "week", "shortcuts"
+            "head", "next", "today", "week", "shortcuts", "focus"
     };
 
     private static final int WEEK_ROWS = 6;
@@ -65,6 +66,7 @@ final class WidgetRenderer {
         if (style == STYLE_TODAY) { return buildToday(ctx, d); }
         if (style == STYLE_WEEK) { return buildWeek(ctx, d); }
         if (style == STYLE_SHORTCUTS) { return buildShortcuts(ctx, d); }
+        if (style == STYLE_FOCUS) { return buildFocus(ctx, d); }
         return buildHead(ctx, d);
     }
 
@@ -104,17 +106,19 @@ final class WidgetRenderer {
         }
 
         int accent = resolveAccent(ctx, d);
+        int textCol = ctx.getResources().getColor(R.color.widget_text);
         v.setTextViewText(R.id.n_label, label);
         v.setTextViewText(R.id.n_in, inText);
         v.setTextColor(R.id.n_in, accent);
         v.setTextViewText(R.id.n_name, has ? d.nextName : "最近没有安排");
         v.setTextViewText(R.id.n_time, timeText);
-        v.setTextColor(R.id.n_time, accent);
+        v.setTextColor(R.id.n_time, textCol);
         v.setTextViewText(R.id.n_place, placeText);
+        v.setTextColor(R.id.n_place, accent);
         // 0.4.1c：元素开关 —— 关掉的行隐藏
         v.setViewVisibility(R.id.n_in, d.hidden("nextIn") ? View.GONE : View.VISIBLE);
         v.setViewVisibility(R.id.n_time, d.hidden("nextTime") ? View.GONE : View.VISIBLE);
-        v.setViewVisibility(R.id.n_place, d.hidden("nextPlace") ? View.GONE : View.VISIBLE);
+        v.setViewVisibility(R.id.n_place, (d.hidden("nextPlace") || placeText.length() == 0) ? View.GONE : View.VISIBLE);
         v.setOnClickPendingIntent(R.id.n_root, open(ctx, has ? "today" : "import", 11));
         return v;
     }
@@ -229,7 +233,7 @@ final class WidgetRenderer {
             if (i < n) {
                 WidgetData.Row r = d.today.get(i);
                 v.setViewVisibility(rows[i], View.VISIBLE);
-                v.setInt(bars[i], "setBackgroundColor", color(r.color, 0xFF5B8DEF));
+                v.setInt(bars[i], "setColorFilter", color(r.color, 0xFF5B8DEF));
                 v.setTextViewText(names[i], r.name);
                 v.setTextViewText(metas[i], joinMeta(r.time, r.place));
                 // 时间/地点都关掉（或本来就是空）时，整行 meta 隐藏，不留空行
@@ -255,7 +259,7 @@ final class WidgetRenderer {
         int slot = ctx.getResources().getColor(R.color.widget_slot);
         for (int row = 0; row < WEEK_ROWS; row++) {
             for (int day = 0; day < 7; day++) {
-                v.setInt(WEEK_CELLS[row][day], "setBackgroundColor", slot);
+                v.setInt(WEEK_CELLS[row][day], "setColorFilter", slot);
             }
         }
         for (int i = 0; i < d.week.size(); i++) {
@@ -266,7 +270,7 @@ final class WidgetRenderer {
             int to = Math.min(WEEK_ROWS, Math.max(c.end, c.start)) - 1;
             int col = color(c.color, 0xFF5B8DEF);
             for (int row = from; row <= to && row < WEEK_ROWS; row++) {
-                v.setInt(WEEK_CELLS[row][day], "setBackgroundColor", col);
+                v.setInt(WEEK_CELLS[row][day], "setColorFilter", col);
             }
         }
         // 日期行：今天是星期几就高亮哪一个（跟随用户主题色）
@@ -294,6 +298,145 @@ final class WidgetRenderer {
         v.setOnClickPendingIntent(R.id.s_week, open(ctx, "week", 21));
         v.setOnClickPendingIntent(R.id.s_import, open(ctx, d.customTab ? "custom" : "import", 22));
         v.setOnClickPendingIntent(R.id.s_settings, open(ctx, "settings", 23));
+        return v;
+    }
+
+    /* ── ⑥ 聚焦看板 ───────────────────────────────────────────── */
+
+    private static void bindFocusModule(RemoteViews v, String modKey, WidgetData d, long now, int accent, boolean isLeft) {
+        int idK = isLeft ? R.id.f_l_k : R.id.f_r_k;
+        int idBadge = isLeft ? R.id.f_l_badge : R.id.f_r_badge;
+        int idL1 = isLeft ? R.id.f_l_line1 : R.id.f_r_line1;
+        int idS1 = isLeft ? R.id.f_l_sub1 : R.id.f_r_sub1;
+        int idL2 = isLeft ? R.id.f_l_line2 : R.id.f_r_line2;
+        int idS2 = isLeft ? R.id.f_l_sub2 : R.id.f_r_sub2;
+
+        v.setTextColor(idBadge, accent);
+        v.setViewVisibility(idL2, View.GONE);
+        v.setViewVisibility(idS2, View.GONE);
+
+        if ("next".equals(modKey)) {
+            boolean has = d.nextName != null && d.nextName.length() > 0;
+            String lbl = (has && d.nextStartMs > 0L) ? nextLabelText(d, now) : empty(d.nextLabel, "下一节课");
+            String inTxt = (has && d.nextStartMs > 0L) ? nextInText(d, now) : empty(d.nextIn, "");
+            v.setTextViewText(idK, lbl);
+            v.setTextViewText(idBadge, inTxt);
+            v.setTextViewText(idL1, has ? d.nextName : "最近没有课");
+            v.setTextViewText(idS1, has ? joinMeta(d.nextPlace, d.nextTime) : "可专注近期日程与待办");
+            v.setViewVisibility(idS1, View.VISIBLE);
+            if (!d.focusEvents.isEmpty()) {
+                WidgetData.FocusEvent ev0 = d.focusEvents.get(0);
+                v.setTextViewText(idL2, ev0.title);
+                v.setTextViewText(idS2, ev0.time);
+                v.setViewVisibility(idL2, View.VISIBLE);
+                v.setViewVisibility(idS2, View.VISIBLE);
+            }
+        } else if ("events".equals(modKey)) {
+            v.setTextViewText(idK, "日程与考试");
+            v.setTextViewText(idBadge, d.focusEvents.size() + " 项");
+            if (!d.focusEvents.isEmpty()) {
+                WidgetData.FocusEvent e0 = d.focusEvents.get(0);
+                v.setTextViewText(idL1, e0.title);
+                v.setTextViewText(idS1, joinMeta(e0.tag, e0.time));
+                v.setViewVisibility(idS1, View.VISIBLE);
+            } else {
+                v.setTextViewText(idL1, "暂无近期日程");
+                v.setViewVisibility(idS1, View.GONE);
+            }
+            if (d.focusEvents.size() > 1) {
+                WidgetData.FocusEvent e1 = d.focusEvents.get(1);
+                v.setTextViewText(idL2, e1.title);
+                v.setTextViewText(idS2, e1.time);
+                v.setViewVisibility(idL2, View.VISIBLE);
+                v.setViewVisibility(idS2, View.VISIBLE);
+            }
+        } else if ("homework".equals(modKey)) {
+            v.setTextViewText(idK, "待交作业");
+            v.setTextViewText(idBadge, d.focusHwCount + " 项");
+            if (!d.focusHomework.isEmpty()) {
+                WidgetData.FocusHw h0 = d.focusHomework.get(0);
+                v.setTextViewText(idL1, h0.text);
+                v.setTextViewText(idS1, h0.meta);
+                v.setViewVisibility(idS1, View.VISIBLE);
+            } else {
+                v.setTextViewText(idL1, "作业已全部完成");
+                v.setViewVisibility(idS1, View.GONE);
+            }
+            if (d.focusHomework.size() > 1) {
+                WidgetData.FocusHw h1 = d.focusHomework.get(1);
+                v.setTextViewText(idL2, h1.text);
+                v.setTextViewText(idS2, h1.meta);
+                v.setViewVisibility(idL2, View.VISIBLE);
+                v.setViewVisibility(idS2, View.VISIBLE);
+            }
+        } else {
+            v.setTextViewText(idK, "任务打卡");
+            v.setTextViewText(idBadge, d.focusTaskDone + "/" + d.focusTaskTotal);
+            if (!d.focusTasks.isEmpty()) {
+                WidgetData.FocusTask t0 = d.focusTasks.get(0);
+                v.setTextViewText(idL1, t0.text);
+                v.setTextViewText(idS1, t0.done + "/" + t0.target + t0.unit + "（" + t0.pct + "%）");
+                v.setViewVisibility(idS1, View.VISIBLE);
+            } else {
+                v.setTextViewText(idL1, "暂无今日任务");
+                v.setViewVisibility(idS1, View.GONE);
+            }
+            if (d.focusTasks.size() > 1) {
+                WidgetData.FocusTask t1 = d.focusTasks.get(1);
+                v.setTextViewText(idL2, t1.text);
+                v.setTextViewText(idS2, t1.done + "/" + t1.target + t1.unit);
+                v.setViewVisibility(idL2, View.VISIBLE);
+                v.setViewVisibility(idS2, View.VISIBLE);
+            }
+        }
+    }
+
+    private static String focusFootLine(String modKey, WidgetData d) {
+        if ("next".equals(modKey) && d.nextName != null && d.nextName.length() > 0) {
+            return "下节：" + d.nextName + (d.nextPlace != null && d.nextPlace.length() > 0 ? (" · " + d.nextPlace) : "");
+        }
+        if ("events".equals(modKey) && !d.focusEvents.isEmpty()) {
+            return "日程：" + d.focusEvents.get(0).title + "（" + d.focusEvents.get(0).time + "）";
+        }
+        if ("homework".equals(modKey) && !d.focusHomework.isEmpty()) {
+            return "作业：" + d.focusHomework.get(0).text + " · " + d.focusHomework.get(0).meta;
+        }
+        if ("tasks".equals(modKey) && !d.focusTasks.isEmpty()) {
+            WidgetData.FocusTask t = d.focusTasks.get(0);
+            return "任务：" + t.text + " " + t.done + "/" + t.target + t.unit;
+        }
+        return "";
+    }
+
+    private static RemoteViews buildFocus(Context ctx, WidgetData d) {
+        RemoteViews v = new RemoteViews(ctx.getPackageName(), R.layout.widget_focus);
+        int accent = resolveAccent(ctx, d);
+        long now = System.currentTimeMillis();
+        v.setTextViewText(R.id.f_title, "聚焦 · " + empty(d.dateText, "今天"));
+        v.setTextViewText(R.id.f_badge, empty(d.focusSummary, (d.today.size() > 0 ? (d.today.size() + " 节课") : "无课")));
+        v.setTextColor(R.id.f_badge, accent);
+
+        List<String> order = d.focusActiveOrder;
+        if (order == null || order.isEmpty()) {
+            v.setViewVisibility(R.id.f_empty, View.VISIBLE);
+            v.setViewVisibility(R.id.f_cols, View.GONE);
+            v.setViewVisibility(R.id.f_foot, View.GONE);
+        } else {
+            v.setViewVisibility(R.id.f_empty, View.GONE);
+            v.setViewVisibility(R.id.f_cols, View.VISIBLE);
+            v.setViewVisibility(R.id.f_col_left, View.VISIBLE);
+            bindFocusModule(v, order.get(0), d, now, accent, true);
+            if (order.size() >= 2) {
+                v.setViewVisibility(R.id.f_col_right, View.VISIBLE);
+                bindFocusModule(v, order.get(1), d, now, accent, false);
+            } else {
+                v.setViewVisibility(R.id.f_col_right, View.GONE);
+            }
+            String foot = order.size() >= 3 ? focusFootLine(order.get(2), d) : "";
+            v.setTextViewText(R.id.f_foot, foot);
+            v.setViewVisibility(R.id.f_foot, foot.length() > 0 ? View.VISIBLE : View.GONE);
+        }
+        v.setOnClickPendingIntent(R.id.f_root, open(ctx, "today", 24));
         return v;
     }
 

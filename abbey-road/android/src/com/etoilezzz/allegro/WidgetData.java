@@ -72,11 +72,44 @@ final class WidgetData {
     String accent = "";
     String theme = "system";
     boolean customTab = false;
+    /** 聚焦条目模型 */
+    static final class FocusEvent {
+        String title = "";
+        String time = "";
+        String tag = "";
+        boolean urgent = false;
+    }
+
+    static final class FocusHw {
+        String text = "";
+        String meta = "";
+        boolean urgent = false;
+    }
+
+    static final class FocusTask {
+        String text = "";
+        int done = 0;
+        int target = 1;
+        String unit = "";
+        int pct = 0;
+    }
+
     final List<String> dates = new ArrayList<String>();
     final List<Row> today = new ArrayList<Row>();
     final List<Cell> week = new ArrayList<Cell>();
-    /** 0.4.1c：用户关掉的元素（headSub / headBadge / nextIn / nextTime / nextPlace / todayTime / todayPlace / weekSub） */
+    /** 0.4.1c：用户关掉的元素 */
     final List<String> hide = new ArrayList<String>();
+    /** 聚焦看板数据 */
+    int focusTodayCount = 0;
+    int focusHwCount = 0;
+    int focusTaskDone = 0;
+    int focusTaskTotal = 0;
+    String focusSummary = "";
+    boolean focusShowStats = true;
+    final List<String> focusActiveOrder = new ArrayList<String>();
+    final List<FocusEvent> focusEvents = new ArrayList<FocusEvent>();
+    final List<FocusHw> focusHomework = new ArrayList<FocusHw>();
+    final List<FocusTask> focusTasks = new ArrayList<FocusTask>();
 
     boolean hidden(String key) { return hide.contains(key); }
 
@@ -219,6 +252,64 @@ final class WidgetData {
                 cell.color = c.optString("color", cell.color);
                 cell.name = c.optString("name", "");
                 week.add(cell);
+            }
+        }
+        JSONObject fc = o.optJSONObject("focus");
+        if (fc != null) {
+            focusTodayCount = fc.optInt("todayCount", today.size());
+            focusHwCount = fc.optInt("hwCount", 0);
+            focusTaskDone = fc.optInt("taskDoneCount", 0);
+            focusTaskTotal = fc.optInt("taskTotalCount", 0);
+            focusSummary = fc.optString("summary", "");
+            JSONObject fcfg = fc.optJSONObject("config");
+            if (fcfg != null) {
+                focusShowStats = fcfg.optBoolean("showStats", true);
+            }
+            JSONArray ao = fc.optJSONArray("activeOrder");
+            if (ao != null) {
+                for (int i = 0; i < ao.length(); i++) {
+                    String k = ao.optString(i, "");
+                    if (k.length() > 0) { focusActiveOrder.add(k); }
+                }
+            }
+            JSONArray fe = fc.optJSONArray("events");
+            if (fe != null) {
+                for (int i = 0; i < fe.length(); i++) {
+                    JSONObject r = fe.optJSONObject(i);
+                    if (r == null) { continue; }
+                    FocusEvent e = new FocusEvent();
+                    e.title = r.optString("title", "");
+                    e.time = r.optString("time", "");
+                    e.tag = r.optString("tag", "");
+                    e.urgent = r.optBoolean("urgent", false);
+                    focusEvents.add(e);
+                }
+            }
+            JSONArray fh = fc.optJSONArray("homework");
+            if (fh != null) {
+                for (int i = 0; i < fh.length(); i++) {
+                    JSONObject r = fh.optJSONObject(i);
+                    if (r == null) { continue; }
+                    FocusHw h = new FocusHw();
+                    h.text = r.optString("text", "");
+                    h.meta = r.optString("meta", "");
+                    h.urgent = r.optBoolean("urgent", false);
+                    focusHomework.add(h);
+                }
+            }
+            JSONArray ft = fc.optJSONArray("tasks");
+            if (ft != null) {
+                for (int i = 0; i < ft.length(); i++) {
+                    JSONObject r = ft.optJSONObject(i);
+                    if (r == null) { continue; }
+                    FocusTask t = new FocusTask();
+                    t.text = r.optString("text", "");
+                    t.done = r.optInt("done", 0);
+                    t.target = r.optInt("target", 1);
+                    t.unit = r.optString("unit", "");
+                    t.pct = r.optInt("pct", 0);
+                    focusTasks.add(t);
+                }
             }
         }
     }

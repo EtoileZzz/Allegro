@@ -14,7 +14,7 @@ var AR = window.AR || (window.AR = {});
 
   var hasAndroid = (typeof window.ARBridge !== 'undefined' && window.ARBridge);
   var hasWebView2 = !!(window.chrome && window.chrome.webview && window.chrome.webview.postMessage);
-  var PLATFORM = hasAndroid ? 'android' : (hasWebView2 ? 'windows' : 'web');
+  var PLATFORM = hasAndroid ? 'android' : (hasWebView2 ? (window.__allegroPlatform === 'macos' ? 'macos' : 'windows') : 'web');
 
   var seq = 0;
   var pending = {};
@@ -117,16 +117,14 @@ var AR = window.AR || (window.AR = {});
   }
 
   function visualPulse(kind, el) {
-    // el === false：只震动、不要视觉脉冲（弹窗自己已经有进出场动画，叠加会打架）
-    if (el === false) { return; }
+    // 只有危险/错误提示保留轻量左右晃动（.shake）；常规点击不再做整块 .pulse 放大回弹，避免按钮叠加 :active 猛弹
+    if (el === false || kind !== 'warn') { return; }
     var t = el || document.getElementById('zoneNext');
     if (!t) { return; }
-    var cls = (kind === 'warn') ? 'shake' : 'pulse';
-    t.classList.remove(cls);
-    // 强制回流，保证连续点击也能重放动画
+    t.classList.remove('shake');
     void t.offsetWidth;
-    t.classList.add(cls);
-    setTimeout(function () { t.classList.remove(cls); }, 220);
+    t.classList.add('shake');
+    setTimeout(function () { t.classList.remove('shake'); }, 220);
   }
 
   /* ── 系统集成 ─────────────────────────────────────────────── */
@@ -322,28 +320,46 @@ var AR = window.AR || (window.AR = {});
 
   function beep(kind) { return call('beep', [kind || 'light']); }
 
-  /** 桌面卡片数据同步（Android 端落盘并刷新小组件；返回 { ok, count, error }） */
+  /** 桌面卡片数据同步（Android / macOS / Windows 各自原生消费；返回 { ok, count, error }） */
   function syncWidget(json) {
-    if (!hasAndroid) { return Promise.resolve({ ok: false, count: 0, unsupported: true }); }
+    if (!hasAndroid && !hasWebView2) { return Promise.resolve({ ok: false, count: 0, unsupported: true }); }
     return call('syncWidget', [String(json || '')]).then(function (raw) {
       if (raw && typeof raw === 'object') { return raw; }
       if (typeof raw === 'string' && raw.charAt(0) === '{') {
         try { return JSON.parse(raw); } catch (e) { }
       }
-      return { ok: true, count: 0, error: '' };
+      return { ok: true, count: 1, error: '' };
     });
   }
   function setWidgetAppearance(accentHex, themeMode, customTab) {
-    if (!hasAndroid) { return Promise.resolve(false); }
+    if (!hasAndroid && !hasWebView2) { return Promise.resolve(false); }
     return call('setWidgetAppearance', [String(accentHex || ''), String(themeMode || 'system'), !!customTab]);
   }
   function widgetDiagnostics() {
-    if (!hasAndroid) { return Promise.resolve(null); }
+    if (!hasAndroid && !hasWebView2) { return Promise.resolve(null); }
     return call('widgetDiagnostics', []).then(function (raw) {
       if (!raw) { return null; }
       if (typeof raw === 'object') { return raw; }
       try { return JSON.parse(String(raw)); } catch (e) { return null; }
     });
+  }
+  function setWinWidgetConfig(cfg) {
+    if (!hasWebView2 || PLATFORM !== 'windows') { return Promise.resolve(false); }
+    var str = typeof cfg === 'string' ? cfg : JSON.stringify(cfg || {});
+    return call('setWinWidgetConfig', [str]).then(function (raw) {
+      if (typeof raw === 'string' && raw.charAt(0) === '{') {
+        try { return JSON.parse(raw); } catch (e) { }
+      }
+      return raw || true;
+    }, function () { return false; });
+  }
+  function getWinWidgetConfig() {
+    if (!hasWebView2 || PLATFORM !== 'windows') { return Promise.resolve(null); }
+    return call('getWinWidgetConfig', []).then(function (raw) {
+      if (!raw) { return null; }
+      if (typeof raw === 'object') { return raw; }
+      try { return JSON.parse(String(raw)); } catch (e) { return null; }
+    }, function () { return null; });
   }
   function requestPinWidget(kind) {
     if (!hasAndroid) { return Promise.resolve(false); }
@@ -513,6 +529,8 @@ var AR = window.AR || (window.AR = {});
     setWidgetAppearance: setWidgetAppearance,
     widgetDiagnostics: widgetDiagnostics,
     requestPinWidget: requestPinWidget,
+    setWinWidgetConfig: setWinWidgetConfig,
+    getWinWidgetConfig: getWinWidgetConfig,
     scheduleReminders: scheduleReminders,
     cancelReminders: cancelReminders,
     requestNotificationPermission: requestNotificationPermission,

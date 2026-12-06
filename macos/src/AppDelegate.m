@@ -3,6 +3,8 @@
 #import <QuartzCore/QuartzCore.h>
 #import <UserNotifications/UserNotifications.h>
 
+extern void allegro_reload_widgets(void);
+
 @interface AllegroWebView : WKWebView
 @end
 
@@ -29,6 +31,9 @@ static const unsigned long long kMaxImportBytes = 8ULL * 1024ULL * 1024ULL;
 
 - (void)applicationDidFinishLaunching:(NSNotification *)notification {
     [self setupMainMenu];
+    @try {
+        [UNUserNotificationCenter currentNotificationCenter].delegate = self;
+    } @catch (NSException *ex) { }
 
     NSRect frame = NSMakeRect(0, 0, 1320, 860);
     NSWindowStyleMask style = NSWindowStyleMaskTitled
@@ -46,7 +51,6 @@ static const unsigned long long kMaxImportBytes = 8ULL * 1024ULL * 1024ULL;
     [self.window center];
 
     NSView *contentView = self.window.contentView;
-    contentView.wantsLayer = YES;
 
     WKWebViewConfiguration *config = [[WKWebViewConfiguration alloc] init];
     config.websiteDataStore = [WKWebsiteDataStore defaultDataStore];
@@ -56,6 +60,7 @@ static const unsigned long long kMaxImportBytes = 8ULL * 1024ULL * 1024ULL;
     [ucc addScriptMessageHandler:self name:@"allegroNative"];
 
     NSString *shimJS =
+        @"window.__allegroPlatform = 'macos';\n"
         @"window.chrome = window.chrome || {};\n"
         @"window.chrome.webview = {\n"
         @"  _listeners: [],\n"
@@ -141,7 +146,6 @@ static const unsigned long long kMaxImportBytes = 8ULL * 1024ULL * 1024ULL;
     self.webView.allowsMagnification = NO;
     self.webView.navigationDelegate = self;
     self.webView.UIDelegate = self;
-    self.webView.wantsLayer = YES;
     [contentView addSubview:self.webView];
 
     NSString *resPath = [[NSBundle mainBundle] resourcePath];
@@ -191,6 +195,18 @@ static const unsigned long long kMaxImportBytes = 8ULL * 1024ULL * 1024ULL;
         [self.window makeKeyAndOrderFront:nil];
     }
     return YES;
+}
+
+- (void)application:(NSApplication *)application openURLs:(NSArray<NSURL *> *)urls {
+    if (self.window) {
+        [self.window makeKeyAndOrderFront:nil];
+        [NSApp activateIgnoringOtherApps:YES];
+    }
+    NSURL *u = urls.firstObject;
+    NSString *host = u.host ?: @"today";
+    NSString *view = ([host isEqualToString:@"week"] || [host isEqualToString:@"settings"] || [host isEqualToString:@"import"] || [host isEqualToString:@"custom"]) ? host : @"today";
+    NSString *js = [NSString stringWithFormat:@"try{if(window.AR&&AR.UI&&AR.UI.show){AR.UI.show('%@');}}catch(e){}", view];
+    [self.webView evaluateJavaScript:js completionHandler:nil];
 }
 
 - (void)windowDidResize:(NSNotification *)notification {
@@ -391,6 +407,20 @@ completionHandler:(void (^)(NSArray<NSURL *> * _Nullable))completionHandler {
         [self replyToId:msgId result:@"ok" error:nil];
     } else if ([m isEqualToString:@"notify"]) {
         [self handleNotifyTitle:[self strArg:args at:0] body:[self strArg:args at:1] msgId:msgId];
+    } else if ([m isEqualToString:@"schedulereminders"]) {
+        [self handleScheduleReminders:[self strArg:args at:0] msgId:msgId];
+    } else if ([m isEqualToString:@"cancelreminders"]) {
+        [self handleCancelReminders:msgId];
+    } else if ([m isEqualToString:@"requestnotificationpermission"]) {
+        [self handleRequestNotifPermission:msgId];
+    } else if ([m isEqualToString:@"reminderdiagnostics"]) {
+        [self handleReminderDiagnostics:msgId];
+    } else if ([m isEqualToString:@"syncwidget"]) {
+        [self handleSyncWidget:[self strArg:args at:0] msgId:msgId];
+    } else if ([m isEqualToString:@"widgetdiagnostics"]) {
+        [self handleWidgetDiagnostics:msgId];
+    } else if ([m isEqualToString:@"setwidgetappearance"]) {
+        [self replyToId:msgId result:@YES error:nil];
     } else if ([m isEqualToString:@"setautostart"]) {
         [self replyToId:msgId result:@"unsupported" error:nil];
     } else if ([m isEqualToString:@"getautostart"]) {
@@ -777,6 +807,209 @@ completionHandler:(void (^)(NSArray<NSURL *> * _Nullable))completionHandler {
     } @catch (NSException *ex) {
     }
     [self replyToId:msgId result:@"ok" error:nil];
+}
+
+- (void)handleRequestNotifPermission:(NSString *)msgId {
+    @try {
+        UNUserNotificationCenter *center = [UNUserNotificationCenter currentNotificationCenter];
+        [center requestAuthorizationWithOptions:(UNAuthorizationOptionAlert | UNAuthorizationOptionSound | UNAuthorizationOptionBadge)
+                              completionHandler:^(BOOL granted, NSError *error) {
+            [self replyToId:msgId result:(granted ? @"granted" : @"denied") error:nil];
+        }];
+    } @catch (NSException *ex) {
+        [self replyToId:msgId result:@"error" error:nil];
+    }
+}
+
+- (void)handleCancelReminders:(NSString *)msgId {
+    @try {
+        UNUserNotificationCenter *center = [UNUserNotificationCenter currentNotificationCenter];
+        [center getPendingNotificationRequestsWithCompletionHandler:^(NSArray<UNNotificationRequest *> *requests) {
+            NSMutableArray<NSString *> *ids = [NSMutableArray array];
+            for (UNNotificationRequest *r in requests) {
+                if ([r.identifier hasPrefix:@"allegro_rem_"]) { [ids addObject:r.identifier]; }
+            }
+            if (ids.count > 0) {
+                [center removePendingNotificationRequestsWithIdentifiers:ids];
+            }
+            if (msgId) { [self replyToId:msgId result:@"ok" error:nil]; }
+        }];
+    } @catch (NSException *ex) {
+        if (msgId) { [self replyToId:msgId result:@"error" error:nil]; }
+    }
+}
+
+- (void)handleScheduleReminders:(NSString *)jsonStr msgId:(NSString *)msgId {
+    NSData *data = [jsonStr dataUsingEncoding:NSUTF8StringEncoding];
+    id parsed = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+    if (![parsed isKindOfClass:[NSArray class]]) {
+        [self replyToId:msgId result:@"error: invalid json" error:nil];
+        return;
+    }
+    NSArray *items = (NSArray *)parsed;
+    @try {
+        UNUserNotificationCenter *center = [UNUserNotificationCenter currentNotificationCenter];
+        [center requestAuthorizationWithOptions:(UNAuthorizationOptionAlert | UNAuthorizationOptionSound | UNAuthorizationOptionBadge)
+                              completionHandler:^(BOOL granted, NSError *authErr) {
+            if (!granted || authErr) {
+                [self replyToId:msgId result:@"error: permission denied" error:nil];
+                return;
+            }
+            [center getPendingNotificationRequestsWithCompletionHandler:^(NSArray<UNNotificationRequest *> *requests) {
+                NSMutableArray<NSString *> *oldIds = [NSMutableArray array];
+                for (UNNotificationRequest *r in requests) {
+                    if ([r.identifier hasPrefix:@"allegro_rem_"]) { [oldIds addObject:r.identifier]; }
+                }
+                if (oldIds.count > 0) {
+                    [center removePendingNotificationRequestsWithIdentifiers:oldIds];
+                }
+                NSTimeInterval nowSec = [[NSDate date] timeIntervalSince1970];
+                NSCalendar *cal = [NSCalendar currentCalendar];
+                NSUInteger count = 0;
+                for (id obj in items) {
+                    if (count >= 64) { break; }
+                    if (![obj isKindOfClass:[NSDictionary class]]) { continue; }
+                    NSDictionary *d = (NSDictionary *)obj;
+                    double atSec = [d[@"atMs"] doubleValue] / 1000.0;
+                    if (atSec <= nowSec + 5.0) { continue; }
+                    NSString *rid = [d[@"id"] isKindOfClass:[NSString class]] ? d[@"id"] : [[NSUUID UUID] UUIDString];
+                    NSString *title = [d[@"title"] isKindOfClass:[NSString class]] ? d[@"title"] : @"Allegro 提醒";
+                    NSString *text = [d[@"text"] isKindOfClass:[NSString class]] ? d[@"text"] : @"";
+                    NSDate *fireDate = [NSDate dateWithTimeIntervalSince1970:atSec];
+                    NSDateComponents *comps = [cal components:(NSCalendarUnitYear | NSCalendarUnitMonth | NSCalendarUnitDay | NSCalendarUnitHour | NSCalendarUnitMinute | NSCalendarUnitSecond)
+                                                     fromDate:fireDate];
+                    UNCalendarNotificationTrigger *trigger = [UNCalendarNotificationTrigger triggerWithDateMatchingComponents:comps repeats:NO];
+                    UNMutableNotificationContent *content = [[UNMutableNotificationContent alloc] init];
+                    content.title = title.length ? title : @"Allegro 提醒";
+                    content.body = text ?: @"";
+                    content.sound = [UNNotificationSound defaultSound];
+                    NSString *reqId = [@"allegro_rem_" stringByAppendingString:rid];
+                    UNNotificationRequest *req = [UNNotificationRequest requestWithIdentifier:reqId content:content trigger:trigger];
+                    [center addNotificationRequest:req withCompletionHandler:nil];
+                    count++;
+                }
+                [self replyToId:msgId result:@"ok" error:nil];
+            }];
+        }];
+    } @catch (NSException *ex) {
+        [self replyToId:msgId result:@"error: exception" error:nil];
+    }
+}
+
+- (void)handleReminderDiagnostics:(NSString *)msgId {
+    @try {
+        UNUserNotificationCenter *center = [UNUserNotificationCenter currentNotificationCenter];
+        [center getNotificationSettingsWithCompletionHandler:^(UNNotificationSettings *settings) {
+            [center getPendingNotificationRequestsWithCompletionHandler:^(NSArray<UNNotificationRequest *> *requests) {
+                NSInteger cnt = 0;
+                for (UNNotificationRequest *r in requests) {
+                    if ([r.identifier hasPrefix:@"allegro_rem_"]) { cnt++; }
+                }
+                BOOL ok = (settings.authorizationStatus == UNAuthorizationStatusAuthorized || settings.authorizationStatus == UNAuthorizationStatusProvisional);
+                NSDictionary *res = @{
+                    @"permission": @(ok),
+                    @"scheduledCount": @(cnt),
+                    @"platform": @"macos"
+                };
+                NSData *jd = [NSJSONSerialization dataWithJSONObject:res options:0 error:nil];
+                NSString *js = jd ? [[NSString alloc] initWithData:jd encoding:NSUTF8StringEncoding] : @"{}";
+                [self replyToId:msgId result:js error:nil];
+            }];
+        }];
+    } @catch (NSException *ex) {
+        [self replyToId:msgId result:@"{}" error:nil];
+    }
+}
+
+- (void)userNotificationCenter:(UNUserNotificationCenter *)center
+       willPresentNotification:(UNNotification *)notification
+         withCompletionHandler:(void (^)(UNNotificationPresentationOptions options))completionHandler {
+    if (@available(macOS 11.0, *)) {
+        completionHandler(UNNotificationPresentationOptionBanner | UNNotificationPresentationOptionSound);
+    } else {
+        completionHandler(UNNotificationPresentationOptionAlert | UNNotificationPresentationOptionSound);
+    }
+}
+
+- (void)userNotificationCenter:(UNUserNotificationCenter *)center
+didReceiveNotificationResponse:(UNNotificationResponse *)response
+         withCompletionHandler:(void (^)(void))completionHandler {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (self.window) {
+            [self.window makeKeyAndOrderFront:nil];
+            [NSApp activateIgnoringOtherApps:YES];
+        }
+    });
+    completionHandler();
+}
+
+/* ── WidgetKit Shared Payload Sync ─────────────────────────────────── */
+
+- (NSString *)widgetPayloadPath {
+    NSArray<NSString *> *dirs = NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES);
+    NSString *base = dirs.firstObject ?: [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Application Support"];
+    NSString *dir = [base stringByAppendingPathComponent:@"Allegro"];
+    [[NSFileManager defaultManager] createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+    return [dir stringByAppendingPathComponent:@"widget-payload.json"];
+}
+
+- (void)handleSyncWidget:(NSString *)jsonStr msgId:(NSString *)msgId {
+    if (jsonStr.length == 0) {
+        [self replyToId:msgId result:@"{\"ok\":false,\"count\":0,\"error\":\"empty payload\"}" error:nil];
+        return;
+    }
+    NSString *path = [self widgetPayloadPath];
+    NSError *err = nil;
+    BOOL ok = [jsonStr writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:&err];
+    // 若扩展沙盒容器目录已存在，顺便镜像写入一份，保证不同沙盒策略下都能读到最新数据
+    NSString *containerDir = [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Containers/com.etoilezzz.allegro.widgets/Data/Library/Application Support/Allegro"];
+    if ([[NSFileManager defaultManager] fileExistsAtPath:containerDir]) {
+        NSString *cPath = [containerDir stringByAppendingPathComponent:@"widget-payload.json"];
+        [jsonStr writeToFile:cPath atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    }
+    if (ok) {
+        @try { allegro_reload_widgets(); } @catch (NSException *ex) { }
+    }
+    NSDictionary *res = @{
+        @"ok": @(ok),
+        @"count": @(ok ? 1 : 0),
+        @"error": (err ? (err.localizedDescription ?: @"write failed") : @"")
+    };
+    NSData *jd = [NSJSONSerialization dataWithJSONObject:res options:0 error:nil];
+    NSString *js = jd ? [[NSString alloc] initWithData:jd encoding:NSUTF8StringEncoding] : @"{\"ok\":true,\"count\":1}";
+    [self replyToId:msgId result:js error:nil];
+}
+
+- (void)handleWidgetDiagnostics:(NSString *)msgId {
+    NSString *path = [self widgetPayloadPath];
+    NSFileManager *fm = [NSFileManager defaultManager];
+    BOOL exists = [fm fileExistsAtPath:path];
+    long long updatedMs = 0;
+    NSString *dateText = @"";
+    NSInteger todayCount = 0;
+    if (exists) {
+        NSDictionary *attrs = [fm attributesOfItemAtPath:path error:nil];
+        NSDate *mod = attrs[NSFileModificationDate];
+        if (mod) { updatedMs = (long long)([mod timeIntervalSince1970] * 1000.0); }
+        NSData *raw = [NSData dataWithContentsOfFile:path];
+        id obj = raw ? [NSJSONSerialization JSONObjectWithData:raw options:0 error:nil] : nil;
+        if ([obj isKindOfClass:[NSDictionary class]]) {
+            NSDictionary *d = (NSDictionary *)obj;
+            if ([d[@"dateText"] isKindOfClass:[NSString class]]) { dateText = d[@"dateText"]; }
+            if ([d[@"today"] isKindOfClass:[NSArray class]]) { todayCount = [(NSArray *)d[@"today"] count]; }
+        }
+    }
+    NSDictionary *res = @{
+        @"platform": @"macos",
+        @"hasPayload": @(exists),
+        @"updatedAt": @(updatedMs),
+        @"dateText": dateText,
+        @"todayCount": @(todayCount),
+        @"total": @(3)
+    };
+    NSData *jd = [NSJSONSerialization dataWithJSONObject:res options:0 error:nil];
+    NSString *js = jd ? [[NSString alloc] initWithData:jd encoding:NSUTF8StringEncoding] : @"{}";
+    [self replyToId:msgId result:js error:nil];
 }
 
 @end

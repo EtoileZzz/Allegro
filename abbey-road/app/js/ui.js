@@ -24,7 +24,7 @@ var AR = window.AR || (window.AR = {});
 
   var Layout = {
     el: null,
-    preset: 'triple-horizontal',
+    preset: 'dual-horizontal',
     expanded: null,          // null | 'week' | 'today' | 'next'
     profileKey: 'wide',
     profiles: null
@@ -49,9 +49,7 @@ var AR = window.AR || (window.AR = {});
    * 早期版本写死 px，在窄屏手机上会把另一栏挤成一条竖缝（文字竖排、错位），
    * 改成比例后任何屏幕宽度都不会塌陷，设置里的滑块也直接显示百分比。
    *
-   *   triple-horizontal：week.w / next.w = 左右两栏的宽度占比
    *   dual-horizontal  ：next.w = 右侧「最近的课」宽度占比，week.h = 左上「本周概览」高度占比
-   *   stacked-vertical ：week.h / next.h = 上下两栏的高度占比
    */
   var DEFAULT_PROFILES = {
     wide: { preset: 'dual-horizontal', week: { w: 34, h: 32 }, next: { w: 34, h: 34 } },
@@ -76,10 +74,8 @@ var AR = window.AR || (window.AR = {});
       var k = keys[i];
       var base = U.deepCopy(DEFAULT_PROFILES[k]);
       if (p && p[k]) {
-        // v0.1.8 起只有「左右 / 上中下」两种布局，旧的 auto / 左中右一律折算成「左右」
-        if (p[k].preset) {
-          base.preset = (p[k].preset === 'stacked-vertical') ? 'stacked-vertical' : 'dual-horizontal';
-        }
+        // 统一收口为左右分栏（dual-horizontal）
+        base.preset = 'dual-horizontal';
         // 旧版本存的是像素（~200–400），比 90 大的值一律视为旧数据并回落到默认百分比
         if (p[k].week) {
           base.week = { w: asPercent(p[k].week.w, base.week.w), h: asPercent(p[k].week.h, base.week.h) };
@@ -106,9 +102,7 @@ var AR = window.AR || (window.AR = {});
   }
 
   function resolvedPreset() {
-    // v0.1.8：设置里只有「左右」与「上中下」两种，旧的 auto / 左中右都折算成「左右」
-    var pref = (S.settings.layout && S.settings.layout.preset) || 'dual-horizontal';
-    return (pref === 'stacked-vertical') ? 'stacked-vertical' : 'dual-horizontal';
+    return 'dual-horizontal';
   }
 
   /**
@@ -190,37 +184,12 @@ var AR = window.AR || (window.AR = {});
   }
 
   /**
-   * 算出三栏的像素矩形 {x, y, w, h}。
-   *
-   * 为什么改回 px：
-   *   ① 浏览器不能补间 grid 轨道。之前为了"看起来在放大"，只能对整栏做
-   *      transform: scale()，实测最夸张的一帧是 scale(2.06, 0.64)——
-   *      面板和文字一起被横向拉长、纵向压扁，观感诡异，栅格化还特别贵。
-   *   ② 矩形在 JS 手里，"展开"就只是三个矩形换个位置。补间 left/top/width/height
-   *      时文字始终按最终宽度排版，只会自然重排，不会被拉伸变形。
-   * 占比来源仍然是设置里的滑块（百分比），所以窄屏、折叠屏、平板都是同一套规则。
+   * 算出三栏的像素矩形 {x, y, w, h}（统一左右布局 dual-horizontal）。
+   * 占比来源是设置里的滑块（百分比），宽窄屏共用同一套自适应逻辑。
    */
   function rectsFor(preset, ex, p, W, H) {
     var gap = Layout.gap;
     var out = {};
-
-    if (preset === 'stacked-vertical') {
-      // 上中下：三行，行间距有两条
-      var ch = Math.max(60, H - gap * 2);
-      var t = U.clamp(Number(p.week.h) || 30, 14, 62);
-      var b = U.clamp(Number(p.next.h) || 30, 14, 62);
-      if (!ex && t + b > 78) { var kb = 78 / (t + b); t *= kb; b *= kb; }
-      var mid = 100 - t - b;
-      if (ex === 'week') { t = 56; mid = 26; b = 18; }
-      else if (ex === 'today') { t = 16; mid = 66; b = 18; }
-      else if (ex === 'next') { t = 16; mid = 26; b = 58; }
-      var hs = pctParts(ch, [t, mid, b]);
-      out.week = { x: 0, y: 0, w: W, h: hs[0] };
-      out.today = { x: 0, y: hs[0] + gap, w: W, h: hs[1] };
-      out.next = { x: 0, y: hs[0] + hs[1] + gap * 2, w: W, h: hs[2] };
-      return out;
-    }
-
     // 左右（默认）：右侧「最近的课」上下通高，左上「本周概览」+ 左下「今日日程」
     var cw = Math.max(60, W - gap);
     var chh = Math.max(60, H - gap);
@@ -265,12 +234,6 @@ var AR = window.AR || (window.AR = {});
     if (!ex) { return out; }
     var W = Number(availW) || (Layout.el ? Layout.el.clientWidth : 1200) || 1200;
     var NEED = 250;                 // 完整内容至少需要的宽度（含内边距）
-    if (preset === 'stacked-vertical') {
-      out.week = (ex !== 'week');
-      out.today = (ex !== 'today');
-      out.next = (ex !== 'next');
-      return out;
-    }
     out.week = (ex !== 'week');
     out.today = (ex !== 'today');
     // 左右布局：右栏在"别人展开"时只有 30%，自己展开时是 68%
@@ -280,62 +243,46 @@ var AR = window.AR || (window.AR = {});
   }
 
   /**
-   * 应用布局：算出目标矩形 → 打标记 → 要么直接落位，要么补间过去。
-   * 矩形来源只有一个（rectsFor），所以滑块微调、预设切换、聚焦放大
-   * 走的是同一条路径，不会出现"某条路径忘了同步"的错位。
+   * 应用布局：算出目标矩形 → 打标记 → 要么直接落位，要么走 GPU 合成补间。
+   * 严格"先读后写"，消除同帧连续多次强制同步回流。
    */
   function applyLayout(animate, opts) {
     opts = opts || {};
     var el = Layout.el;
     if (!el) { return; }
-    /**
-     * 栏间距跟着视口走：窄屏 10px、中等 12px、宽屏 14px。
-     * 以前是读一次 CSS 变量就缓存，改成按宽度实时算并写回变量，
-     * 这样 JS 算矩形和 CSS 的观感永远一致（旋转屏幕 / 折叠展开都不会错位）。
-     */
     var vw = document.documentElement.clientWidth || window.innerWidth || 0;
+    var W = el.clientWidth, H = el.clientHeight;
+    if (!W || !H) { return; }                    // 视图隐藏时量不到尺寸，等下次 show()
+    var weekNode = $('zoneWeek');
+    var pad = weekNode ? (parseFloat(getComputedStyle(weekNode).paddingLeft) || 14) : 14;
+
     Layout.gap = vw && vw < 560 ? 10 : (vw && vw < 900 ? 12 : 14);
-    el.style.setProperty('--layout-gap', Layout.gap + 'px');
     var preset = resolvedPreset();
     Layout.preset = preset;
     var p = Layout.profiles[Layout.profileKey];
     var ex = Layout.expanded;
-
-    var W = el.clientWidth, H = el.clientHeight;
-    if (!W || !H) { return; }                    // 视图隐藏时量不到尺寸，等下次 show()
     var target = rectsFor(preset, ex, p, W, H);
 
+    // 若调用方需要动态当前矩形，先在改写 DOM 前读好（先读后写）
+    var from = animate ? (opts.from || currentRects()) : Layout.rects;
+
+    el.style.setProperty('--layout-gap', Layout.gap + 'px');
     el.setAttribute('data-preset', preset);
     el.setAttribute('data-expand', ex || 'none');
 
-    updateZoneClasses(ex, preset);
-    applyZoneWidthClasses(target);
+    if (!opts.skipClasses) { updateZoneClasses(ex, preset); }
+    applyZoneWidthClasses(target, pad);
 
-    /**
-     * 补间的起点要用"此刻真实画在哪"：
-     * 连续快点时上一段动画可能只播到一半，如果拿 Layout.rects（上一次的
-     * 目标值）当起点，画面会瞬间跳一下再继续。
-     * 若调用方（setExpanded）在改 DOM 前已经量好 opts.from，则直接复用，避免同一帧二次强制回流。
-     */
-    var from = animate ? (opts.from || currentRects()) : Layout.rects;
     Layout.rects = target;
     if (animate && from && from.week && target.week && from.next && target.next) {
-      morphRects(from, target, { collapse: !ex, expandKey: ex });
+      morphRects(from, target, { collapse: !ex, expandKey: ex, snap: opts.snap || null });
     } else {
       setRects(target);
     }
   }
 
-  /**
-   * 按"每一栏自己的内容宽度"打档位（w-xs / w-s / w-m / w-l / w-xl）。
-   *
-   * 为什么不用容器查询：Android 12 时代不少机器的 WebView 还停在
-   * Chrome 101（我们手上这台模拟器就是 101），@container 完全不支持。
-   * 矩形本来就是 JS 算的，顺手打个类，CSS 里按类调字号/内边距最稳，
-   * 而且聚焦放大后"栏变宽 → 档位升级"也是同一套逻辑。
-   */
-  function applyZoneWidthClasses(rects) {
-    var pad = null;
+  function applyZoneWidthClasses(rects, knownPad) {
+    var pad = knownPad;
     for (var k in ZONE_IDS) {
       if (!Object.prototype.hasOwnProperty.call(ZONE_IDS, k)) { continue; }
       var z = $(ZONE_IDS[k]);
@@ -374,6 +321,7 @@ var AR = window.AR || (window.AR = {});
   function updateZoneClasses(ex, preset) {
     var compactMap = compactZones(ex, preset);
     var zones = { week: $('zoneWeek'), today: $('zoneToday'), next: $('zoneNext') };
+    var rm = !!(AR.Motion && AR.Motion.reduceMotion && AR.Motion.reduceMotion());
     for (var key in zones) {
       if (!Object.prototype.hasOwnProperty.call(zones, key)) { continue; }
       var z = zones[key];
@@ -396,10 +344,11 @@ var AR = window.AR || (window.AR = {});
         btn.innerHTML = isOpen
           ? '<svg class="zt-svg" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>'
           : '<svg class="zt-svg" viewBox="0 0 16 16" aria-hidden="true"><path d="M6.2 2.8H2.8v3.4M9.8 13.2h3.4V9.8M2.8 2.8l4 4M13.2 13.2l-4-4" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"/></svg>';
-        if (wasOpen !== isOpen && !(AR.Motion && AR.Motion.reduceMotion && AR.Motion.reduceMotion())) {
-          btn.classList.remove('zt-anim');
-          void btn.offsetWidth;
-          btn.classList.add('zt-anim');
+        if (wasOpen !== isOpen && !rm && btn.animate) {
+          btn.animate(
+            [{ transform: 'rotate(-45deg) scale(.85)' }, { transform: 'none' }],
+            { duration: 220, easing: 'cubic-bezier(.18,1,.28,1)' }
+          );
         }
       }
     }
@@ -446,18 +395,10 @@ var AR = window.AR || (window.AR = {});
       if (body.__cAnim) { try { body.__cAnim.cancel(); } catch (e) { } body.__cAnim = null; }
       var isNext = next ? (k === next) : (k === prevEx);
       if (isNext && fx) { playContentFx(body, fx, zStyle, speed); }
-      /**
-       * 「本周概览」的内容是一张表格：整块淡入看不出结构，所以额外让
-       * 日期格与课程块**按列错峰**浮入（周一到周日依次出现）。
-       * 参数同样取自 AR.Motion 的「卡片内容 · 浮入」，开发者模式换样式时
-       * 这张表跟着一起变 —— 放大和收起走的是同一套接口。
-       */
-      if (k === 'week') { playWeekCells(node, isNext, style, speed); }
       if (skipFade) { continue; }
       /**
        * 关键帧里 opacity 先冲到 1（默认 45% 处），剩下的时间只留给位移/缩放收尾：
        * 这样内容不会在整段动画里一直半透明 —— "内容淡入太慢"看起来像蒙了一层灰。
-       * 具体位移/缩放/时长由 AR.Motion 的 contentIn 样式决定（开发者模式可换）。
        */
       var m = style || { dur: isNext ? 300 : 220, ease: 'expo', y: 10, s: .986, hold: .45, x: 0 };
       var y = isNext ? (m.y || 0) : Math.min(m.y || 0, 4);
@@ -476,56 +417,6 @@ var AR = window.AR || (window.AR = {});
         fill: 'none'
       });
       body.__cAnim.onfinish = (function (b) { return function () { b.__cAnim = null; }; })(body);
-    }
-  }
-
-  /**
-   * 「本周概览」放大 / 收起时，表格内容按列错峰浮入。
-   *
-   *   · 时长 / 曲线 / 位移 / 缩放全部取自 AR.Motion 的「卡片内容 · 浮入」场景，
-   *     开发者模式里换样式，这张表跟着一起变（和其它页面同一套接口）；
-   *   · 错峰按"列"走（周一 → 周日依次出现），不是按元素顺序 ——
-   *     一列里 4 个课程块同时出现，读起来才是"哪天有课"而不是"一堆砖头"；
-   *   · 只动 opacity / transform，一行 7 列最多 26 个元素，手机上也很轻。
-   */
-  function playWeekCells(zone, next, style, speed) {
-    var table = zone && zone.querySelector ? zone.querySelector('.mini-table, .week-table') : null;
-    if (!table) { return; }
-    var m = style || { dur: 300, ease: 'expo', y: 10, s: .986 };
-    var dur = Math.round((m.dur || 0) / (speed || 1));
-    if (!dur) { return; }                        // 「不要内容动画」样式：直接落位
-    var ease = AR.Motion ? AR.Motion.ease(m.ease) : 'cubic-bezier(.16,1,.30,1)';
-    var gap = Math.round(((m.fxStagger != null ? m.fxStagger : (m.stagger != null ? m.stagger : 34))) / (speed || 1));
-    var y = next ? (m.y || 0) : Math.min(m.y || 0, 6);
-    var s = next ? (m.s == null ? 1 : m.s) : 1;
-    var from = [];
-    if (y) { from.push('translate3d(0,' + y + 'px,0)'); }
-    if (s !== 1) { from.push('scale(' + s + ')'); }
-    var frames = [
-      { opacity: 0, transform: from.length ? from.join(' ') : 'none' },
-      { opacity: 1, transform: 'none' }
-    ];
-    /**
-     * 只动课程块和事件块（日期格 / 节次列保持不动，它们本来就该是"标尺"），
-     * 并且整组延后 70ms 起步：
-     *   · 放大那一帧要做的事最多（重建三栏 + 补间几何），内容晚一拍再进，
-     *     重活和"内容动起来"就不挤在同一帧里，观感明显更顺；
-     *   · 栏框已经在长了，内容随后落定，节奏本身也更像"盒子长开、内容填进来"。
-     */
-    var cells = table.querySelectorAll('.mg-block, .wt-block, .ev-chip');
-    if (!cells.length) { return; }
-    var base = Math.round(70 / (speed || 1));
-    for (var i = 0; i < cells.length; i++) {
-      var node = cells[i];
-      if (!node.animate) { continue; }
-      var col = parseInt(String(node.style.gridColumn || '1').split(/[\s\/]/)[0], 10) || 1;
-      if (node.__wAnim) { try { node.__wAnim.cancel(); } catch (e) { } }
-      node.__wAnim = node.animate(frames, {
-        duration: dur,
-        delay: base + Math.max(0, Math.min(col - 1, 6)) * gap,
-        easing: ease,
-        fill: 'backwards'
-      });
     }
   }
 
@@ -675,25 +566,172 @@ var AR = window.AR || (window.AR = {});
   var ZONE_IDS = { week: 'zoneWeek', today: 'zoneToday', next: 'zoneNext' };
 
   /**
+   * 采集栏内共享元素 [data-fk] 坐标（相对 .zone border-box 左上角）。
+   * 若存在整张周表 wk-table，仅采集 wk-table 本身，跳过内部子课程块，避免双重缩放。
+   */
+  function collectZoneFks(node, zoneRect) {
+    var map = {};
+    if (!node || !node.querySelector || !zoneRect) { return map; }
+    var wkTbl = node.querySelector('.zone-body [data-fk="wk-table"]');
+    if (wkTbl) {
+      var wr = wkTbl.getBoundingClientRect();
+      if (wr.width > 0 && wr.height > 0) {
+        map['wk-table'] = {
+          el: wkTbl,
+          x: wr.left - zoneRect.left,
+          y: wr.top - zoneRect.top,
+          w: wr.width,
+          h: wr.height,
+          scaleFk: true
+        };
+      }
+      return map;
+    }
+    var els = node.querySelectorAll('.zone-body [data-fk]');
+    var count = 0;
+    for (var i = 0; i < els.length && count < 16; i++) {
+      var elNode = els[i];
+      var key = elNode.getAttribute('data-fk');
+      if (!key || Object.prototype.hasOwnProperty.call(map, key)) { continue; }
+      var er = elNode.getBoundingClientRect();
+      if (er.width <= 0 || er.height <= 0) { continue; }
+      map[key] = {
+        el: elNode,
+        x: er.left - zoneRect.left,
+        y: er.top - zoneRect.top,
+        w: er.width,
+        h: er.height,
+        scaleFk: elNode.getAttribute('data-scale-fk') === '1'
+      };
+      count++;
+    }
+    return map;
+  }
+
+  /**
+   * 改 DOM 前一次性批量读取三栏视觉矩形、compact 态、body 几何、共享元素与消失工具条坐标。
+   */
+  function snapshotZones() {
+    var host = Layout.el;
+    if (!host) { return null; }
+    var base = host.getBoundingClientRect();
+    var availW = host.clientWidth || base.width || 1200;
+    var rects = {};
+    var zones = {};
+    for (var k in ZONE_IDS) {
+      if (!Object.prototype.hasOwnProperty.call(ZONE_IDS, k)) { continue; }
+      var z = $(ZONE_IDS[k]);
+      if (!z) { continue; }
+      var zr = z.getBoundingClientRect();
+      rects[k] = { x: zr.left - base.left, y: zr.top - base.top, w: zr.width, h: zr.height };
+      var inner = z.querySelector('.zone-inner');
+      var body = z.querySelector('.zone-body');
+      var ir = inner ? inner.getBoundingClientRect() : zr;
+      var br = body ? body.getBoundingClientRect() : ir;
+      if (k === 'week' && body) {
+        var prevWrap = body.querySelector('.wt-scroll');
+        if (prevWrap) { railScrollX = prevWrap.scrollLeft; }
+      }
+      var extras = [];
+      if (body && inner) {
+        var extraEls = body.querySelectorAll('[data-zone-extra="1"]');
+        for (var ei = 0; ei < extraEls.length; ei++) {
+          var exEl = extraEls[ei];
+          var exr = exEl.getBoundingClientRect();
+          if (exr.width <= 0 || exr.height <= 0) { continue; }
+          extras.push({
+            el: exEl,
+            left: exr.left - ir.left,
+            top: exr.top - ir.top,
+            width: exr.width,
+            height: exr.height
+          });
+        }
+      }
+      zones[k] = {
+        compact: z.classList.contains('compact'),
+        wasCompact: z.classList.contains('compact'),
+        bodyBox: {
+          left: br.left - ir.left,
+          top: br.top - ir.top,
+          width: br.width,
+          height: br.height
+        },
+        fks: collectZoneFks(z, zr),
+        extras: extras,
+        ghostEl: null,
+        extraGhostEls: null
+      };
+    }
+    return { availW: availW, rects: rects, zones: zones };
+  }
+
+  /**
    * 展开/收起某一栏（'week' | 'today' | 'next' | null）。
-   * 展开的栏会放大细化，另外两栏同时缩小简略。
-   *
-   * 顺序很重要：在改动任何 DOM 前读一次当前真实矩形 → 换内容 → 从旧矩形补间到新矩形 → 播内容淡入。
+   * 严格先批量读快照 → 零克隆保全幽灵层/待淡出工具条 → 更新状态与 DOM → GPU Counter-Scale 补间。
    */
   function setExpanded(zone) {
     if (Layout.expanded === zone) { zone = null; }   // 再点一次同一栏 = 收起
     var prevEx = Layout.expanded;
-    var fromRects = currentRects();
+    var snap = snapshotZones();
+    var nextCompactMap = compactZones(zone, 'dual-horizontal', snap ? snap.availW : 0);
+
+    if (snap && snap.zones) {
+      for (var k in ZONE_IDS) {
+        if (!Object.prototype.hasOwnProperty.call(ZONE_IDS, k)) { continue; }
+        var zNode = $(ZONE_IDS[k]);
+        var zSnap = snap.zones[k];
+        if (!zNode || !zSnap) { continue; }
+        var nextCompact = !!nextCompactMap[k];
+        var oldBody = zNode.querySelector('.zone-body');
+        var weekStructFlip = (k === 'week') && ((prevEx === 'week') !== (zone === 'week'));
+        if (oldBody && (zSnap.compact !== nextCompact || weekStructFlip) && oldBody.firstChild) {
+          var ghost = document.createElement('div');
+          ghost.className = 'zone-ghost' + (zSnap.compact ? ' is-compact' : '');
+          ghost.setAttribute('aria-hidden', 'true');
+          ghost.style.left = zSnap.bodyBox.left + 'px';
+          ghost.style.top = zSnap.bodyBox.top + 'px';
+          ghost.style.width = Math.max(40, zSnap.bodyBox.width) + 'px';
+          ghost.style.height = Math.max(40, zSnap.bodyBox.height) + 'px';
+          while (oldBody.firstChild) { ghost.appendChild(oldBody.firstChild); }
+          zSnap.ghostEl = ghost;
+        } else if (zSnap.compact === nextCompact && !nextCompact && zone !== k && zSnap.extras.length) {
+          var exOut = [];
+          for (var xi = 0; xi < zSnap.extras.length; xi++) {
+            var item = zSnap.extras[xi];
+            item.el.removeAttribute('data-zone-extra');
+            item.el.classList.add('zone-extra-ghost');
+            item.el.setAttribute('aria-hidden', 'true');
+            item.el.style.left = item.left + 'px';
+            item.el.style.top = item.top + 'px';
+            item.el.style.width = item.width + 'px';
+            item.el.style.height = item.height + 'px';
+            if (item.el.parentNode) { item.el.parentNode.removeChild(item.el); }
+            exOut.push(item.el);
+          }
+          zSnap.extraGhostEls = exOut;
+        }
+      }
+    }
+
     Layout.expanded = zone;
     document.body.setAttribute('data-expand', zone || 'off');
-    // 视觉脉冲（scale）会和几何补间抢同一个元素，导致头 140ms 动画被顶掉、随后突然跳一下。
-    // 这里只保留震动 / 提示音，视觉反馈交给放大动画本身。
     AR.Bridge.haptic(zone ? 'medium' : 'light', false);
-    updateZoneClasses(zone, Layout.preset);
-    renderToday({ fromExpand: true });               // 先把内容换成新状态
-    applyLayout(true, { from: fromRects });          // 再从旧矩形补间到新矩形
-    playZoneContent(zone, prevEx);                   // 同时把内容轻轻淡入
-    syncDayPillSoon();                               // 卡片尺寸变了，日期滑块要重新贴一次
+    updateZoneClasses(zone, 'dual-horizontal');
+    if (Layout.el && Layout.el.clientWidth > 0 && Layout.el.clientHeight > 0) {
+      var preTarget = rectsFor('dual-horizontal', zone, Layout.profiles[Layout.profileKey], Layout.el.clientWidth, Layout.el.clientHeight);
+      applyZoneWidthClasses(preTarget);
+    }
+    renderToday({ fromExpand: true });
+    applyLayout(true, { from: snap ? snap.rects : null, snap: snap, skipClasses: true });
+
+    var zStyle = AR.Motion ? AR.Motion.dir('zoneFocus', zone ? 'in' : 'out') : null;
+    var cStyle = AR.Motion ? AR.Motion.get('contentIn') : null;
+    if ((zStyle && (zStyle.fx || (zStyle.content && zStyle.content !== 'none')))
+      || (cStyle && cStyle.fx)) {
+      playZoneContent(zone, prevEx);
+    }
+    syncDayPillSoon();
   }
 
   function sameRect(a, b) {
@@ -702,13 +740,13 @@ var AR = window.AR || (window.AR = {});
   }
 
   /**
-   * 收尾：取消补间、解冻内容层、把玻璃层收回 inset:0 的自然状态。
-   * 所有「取消 / 结束 / 被新动画打断」的路径都必须走这里，
-   * 否则会留下一个被固定尺寸的内容层，下次排班就错位了。
+   * 收尾：取消所有外框/Counter-Scale/共享元素/幽灵层动画并恢复自然排版状态。
    */
   function clearMorph(node) {
     if (!node) { return; }
+    node.classList.remove('zone-morphing');
     if (node.__morph) { try { node.__morph.cancel(); } catch (e) { } node.__morph = null; }
+    node.style.transform = '';
     if (node.__frozenInner) {
       var f = node.__frozenInner;
       node.__frozenInner = null;
@@ -719,47 +757,55 @@ var AR = window.AR || (window.AR = {});
       f.style.height = '';
       f.style.flex = '';
     }
+    var inner = node.querySelector ? node.querySelector('.zone-inner') : null;
+    if (inner) {
+      if (inner.__cScale) { try { inner.__cScale.cancel(); } catch (e) { } inner.__cScale = null; }
+      inner.style.transform = '';
+      inner.style.transformOrigin = '';
+      var head = inner.querySelector('.zone-head');
+      if (head) { head.style.width = ''; }
+      var headR = inner.querySelector('.zone-head-right');
+      if (headR) {
+        if (headR.__hAnim) { try { headR.__hAnim.cancel(); } catch (e) { } headR.__hAnim = null; }
+        var badge = headR.querySelector('.zone-badge');
+        if (badge && badge.__badgeAnim) { try { badge.__badgeAnim.cancel(); } catch (e) { } badge.__badgeAnim = null; }
+      }
+      var body = inner.querySelector('.zone-body');
+      if (body) {
+        if (body.__bAnim) { try { body.__bAnim.cancel(); } catch (e) { } body.__bAnim = null; }
+        body.style.width = '';
+        body.style.height = '';
+        body.style.flex = '';
+        body.style.transformOrigin = '';
+        var fks = body.querySelectorAll('[data-fk], [data-zone-extra]');
+        for (var i = 0; i < fks.length; i++) {
+          if (fks[i].__fkAnim) { try { fks[i].__fkAnim.cancel(); } catch (e) { } fks[i].__fkAnim = null; }
+          fks[i].style.transformOrigin = '';
+        }
+      }
+    }
+    if (node.__morphGhost) {
+      if (node.__morphGhost.__gAnim) { try { node.__morphGhost.__gAnim.cancel(); } catch (e) { } }
+      if (node.__morphGhost.parentNode) { node.__morphGhost.parentNode.removeChild(node.__morphGhost); }
+      node.__morphGhost = null;
+    }
+    if (node.__extraGhosts && node.__extraGhosts.length) {
+      for (var j = 0; j < node.__extraGhosts.length; j++) {
+        var eg = node.__extraGhosts[j];
+        if (eg.__egAnim) { try { eg.__egAnim.cancel(); } catch (e) { } }
+        if (eg.parentNode) { eg.parentNode.removeChild(eg); }
+      }
+      node.__extraGhosts = null;
+    }
     var gl = glassOf(node);
     if (gl) {
-      if (gl.__glassAnim) {
-        try { gl.__glassAnim.cancel(); } catch (e) { }
-        gl.__glassAnim = null;
-      }
+      if (gl.__glassAnim) { try { gl.__glassAnim.cancel(); } catch (e) { } gl.__glassAnim = null; }
       gl.style.transform = '';
     }
   }
 
   /**
-   * 把内容层按"最终尺寸"钉住。
-   *
-   * 这是"框在长、字在跳"的根治办法：内容一次性按最终宽度排好版，
-   * 动画期间它一动不动，只是被父级的 overflow:hidden 一点点露出来。
-   * left/top 用栏自身的内边距，严格扣除边框宽，解冻后与正常流量布局误差 0px。
-   */
-  function freezeInner(node, rect, metrics) {
-    var inner = node.querySelector ? node.querySelector('.zone-inner') : null;
-    if (!inner) { return; }
-    var m = metrics;
-    if (!m) {
-      var cs = getComputedStyle(node);
-      m = {
-        padL: parseFloat(cs.paddingLeft) || 0,
-        padT: parseFloat(cs.paddingTop) || 0,
-        bw: (parseFloat(cs.borderLeftWidth) || 0) + (parseFloat(cs.borderRightWidth) || 0),
-        bh: (parseFloat(cs.borderTopWidth) || 0) + (parseFloat(cs.borderBottomWidth) || 0)
-      };
-    }
-    inner.style.position = 'absolute';
-    inner.style.left = m.padL + 'px';
-    inner.style.top = m.padT + 'px';
-    inner.style.width = Math.max(40, rect.w - m.bw - m.padL * 2) + 'px';
-    inner.style.height = Math.max(40, rect.h - m.bh - m.padT * 2) + 'px';
-    inner.style.flex = 'none';
-    node.__frozenInner = inner;
-  }
-
-  /**
-   * 单栏落位（无动画）：矩形 + 毛玻璃层 + 内容层都回到自然状态。
+   * 单栏落位（无动画）：矩形 + 玻璃层 + 内容层都回到自然状态。
    */
   function setRectsOne(node, r) {
     clearMorph(node);
@@ -769,97 +815,323 @@ var AR = window.AR || (window.AR = {});
     node.style.height = r.h + 'px';
     var gl = glassOf(node);
     if (gl) {
-      gl.style.left = '0px';
-      gl.style.top = '0px';
-      gl.style.width = r.w + 'px';
-      gl.style.height = r.h + 'px';
+      gl.style.left = '';
+      gl.style.top = '';
+      gl.style.width = '';
+      gl.style.height = '';
       gl.style.transform = '';
     }
   }
 
   /**
-   * 毛玻璃层的"冻结"动画。
-   *
-   * 关键点：让玻璃层的**尺寸在整个动画期间保持不变**，只用与外框同线程的 left/top
-   * 反向偏移（不走独立合成线程的 translate3d），于是 backdrop-filter 只需要算一次模糊，
-   * 也不会与父级 .zone 的 left/top/width/height 补间产生 1~2 帧错拍闪烁。
+   * 采样 20 帧 Counter-Scale 关键帧：围绕 .zone 原点精确抵消外框 scale，保持内部 1:1 无文字压扁。
    */
-  function morphGlass(node, a, b, dur, ease, delay) {
-    var gl = glassOf(node);
-    if (!gl || !gl.animate) { return; }
-    var pad = 6;
-    var ux = Math.min(a.x, b.x) - pad;
-    var uy = Math.min(a.y, b.y) - pad;
-    var uw = Math.max(a.x + a.w, b.x + b.w) + pad - ux;
-    var uh = Math.max(a.y + a.h, b.y + b.h) + pad - uy;
-    gl.style.width = uw + 'px';
-    gl.style.height = uh + 'px';
-    gl.style.transform = '';
-    if (gl.__glassAnim) { try { gl.__glassAnim.cancel(); } catch (e) { } gl.__glassAnim = null; }
-    gl.__glassAnim = gl.animate(
-      [
-        { left: (ux - a.x) + 'px', top: (uy - a.y) + 'px' },
-        { left: (ux - b.x) + 'px', top: (uy - b.y) + 'px' }
-      ],
-      { duration: dur, delay: delay || 0, easing: ease, fill: 'both' }
-    );
+  function buildCounterScaleFrames(sx0, sy0, sx1, sy1, easeName) {
+    var kf = [];
+    var steps = 20;
+    for (var i = 0; i <= steps; i++) {
+      var u = i / steps;
+      var e = (AR.Motion && AR.Motion.cubicAt)
+        ? AR.Motion.cubicAt(easeName, u)
+        : (1 - Math.pow(1 - u, 3));
+      var curSx = Math.max(0.05, sx0 + (sx1 - sx0) * e);
+      var curSy = Math.max(0.05, sy0 + (sy1 - sy0) * e);
+      kf.push({
+        offset: u,
+        transform: 'scale(' + (1 / curSx).toFixed(4) + ',' + (1 / curSy).toFixed(4) + ')'
+      });
+    }
+    return kf;
   }
 
   /**
-   * 聚焦放大 / 收起：三栏矩形一起补间，保留原有强调/强回弹曲线。
-   * 只补间 left/top/width/height —— 不碰 transform，所以文字不会被拉伸；
-   * 玻璃层同步反向偏移，不挂 contain:strict 避免合成层重建卡顿。
+   * 聚焦放大 / 收起：全端 GPU Max-Box Counter-Scale 合成 + 全元素同步联动 + 零克隆交错溶解。
    */
   function morphRects(from, to, opts) {
+    opts = opts || {};
     var speed = Number((S.settings.appearance && S.settings.appearance.animationSpeed) || 1) || 1;
-    var collapse = !!(opts && opts.collapse);
+    var collapse = !!opts.collapse;
     var style = AR.Motion ? AR.Motion.dir('zoneFocus', collapse ? 'out' : 'in') : null;
-    var dur = Math.round(((style && style.dur) || (collapse ? 330 : 380)) / speed);
-    var ease = AR.Motion ? AR.Motion.ease(style && style.ease) : 'cubic-bezier(.18,1,.28,1)';
-    if (!dur) {                       // 「无动画」样式：直接落位
+    var dur = Math.round(((style && style.dur != null) ? style.dur : (collapse ? 260 : 420)) / speed);
+    var easeName = (style && style.ease) || (collapse ? 'quint' : 'emphasized');
+    var ease = AR.Motion ? AR.Motion.ease(easeName) : 'cubic-bezier(.05,.70,.10,1)';
+    if (!dur) {
       setRects(to);
       return;
     }
-    var padMetrics = {};
+
+    var snap = opts.snap || null;
+    var useFlipSync = !(style && style.fx);
+    var stagger = Math.round(((style && style.stagger) || 0) / speed);
+    var extraOutDur = Math.round(130 / speed);
+
+    /* 1) 读阶段：一次性量出需变形栏的边框/内边距/栏头高度 */
+    var metricsMap = {};
+    var activeKeys = [];
     for (var rk in ZONE_IDS) {
       if (!Object.prototype.hasOwnProperty.call(ZONE_IDS, rk)) { continue; }
       var rn = $(ZONE_IDS[rk]);
       var ra = from[rk], rb = to[rk];
-      if (!rn || !ra || !rb || sameRect(ra, rb)) { continue; }
-      if (Math.abs(rb.w - ra.w) > 0.5 || Math.abs(rb.h - ra.h) > 0.5) {
-        var rcs = getComputedStyle(rn);
-        padMetrics[rk] = {
-          padL: parseFloat(rcs.paddingLeft) || 0,
-          padT: parseFloat(rcs.paddingTop) || 0,
-          bw: (parseFloat(rcs.borderLeftWidth) || 0) + (parseFloat(rcs.borderRightWidth) || 0),
-          bh: (parseFloat(rcs.borderTopWidth) || 0) + (parseFloat(rcs.borderBottomWidth) || 0)
-        };
+      if (!rn || !ra || !rb) { continue; }
+      if (sameRect(ra, rb) || !rn.animate) {
+        setRectsOne(rn, rb);
+        continue;
+      }
+      var rcs = getComputedStyle(rn);
+      var rHead = rn.querySelector('.zone-head');
+      var rInner = rn.querySelector('.zone-inner');
+      var rBody = rn.querySelector('.zone-body');
+      var padL = parseFloat(rcs.paddingLeft) || 0;
+      var padR = parseFloat(rcs.paddingRight) || padL;
+      var padT = parseFloat(rcs.paddingTop) || 0;
+      var padB = parseFloat(rcs.paddingBottom) || padT;
+      var bL = parseFloat(rcs.borderLeftWidth) || 0;
+      var bT = parseFloat(rcs.borderTopWidth) || 0;
+      var bw = bL + (parseFloat(rcs.borderRightWidth) || 0);
+      var bh = bT + (parseFloat(rcs.borderBottomWidth) || 0);
+      metricsMap[rk] = {
+        node: rn, a: ra, b: rb,
+        inner: rInner, head: rHead, body: rBody,
+        headR: rHead ? rHead.querySelector('.zone-head-right') : null,
+        titleEl: rHead ? rHead.querySelector('.zone-title') : null,
+        padL: padL, padR: padR, padT: padT, padB: padB, bw: bw, bh: bh,
+        ox: padL + bL, oy: padT + bT, headGap: null
+      };
+      activeKeys.push(rk);
+    }
+
+    if (!activeKeys.length) { return; }
+
+    /* 2) 写阶段：统一清上轮残留、设置 Max-Box Anchor、锁定终态宽度与挂回幽灵层 */
+    for (var i = 0; i < activeKeys.length; i++) {
+      var ak = activeKeys[i];
+      var m = metricsMap[ak];
+      var zNode = m.node;
+      clearMorph(zNode);
+
+      var mw = Math.max(m.a.w, m.b.w);
+      var mh = Math.max(m.a.h, m.b.h);
+      var contentW = Math.max(40, m.b.w - m.bw - m.padL - m.padR);
+
+      zNode.classList.add('zone-morphing');
+      zNode.style.left = m.b.x + 'px';
+      zNode.style.top = m.b.y + 'px';
+      zNode.style.width = mw + 'px';
+      zNode.style.height = mh + 'px';
+
+      if (m.inner) {
+        m.inner.style.transformOrigin = (-m.ox) + 'px ' + (-m.oy) + 'px';
+      }
+      if (m.head) { m.head.style.width = contentW + 'px'; }
+      if (m.body) {
+        m.body.style.width = contentW + 'px';
+        m.body.style.flex = 'none';
+      }
+      var zSnap = snap && snap.zones && snap.zones[ak];
+      if (zSnap && zSnap.ghostEl && m.inner) {
+        m.inner.appendChild(zSnap.ghostEl);
+        zNode.__morphGhost = zSnap.ghostEl;
+      }
+      if (zSnap && zSnap.extraGhostEls && zSnap.extraGhostEls.length && m.inner) {
+        for (var egi = 0; egi < zSnap.extraGhostEls.length; egi++) {
+          m.inner.appendChild(zSnap.extraGhostEls[egi]);
+        }
+        zNode.__extraGhosts = zSnap.extraGhostEls;
+      }
+      m.mw = mw;
+      m.mh = mh;
+      m.contentW = contentW;
+      m.zSnap = zSnap;
+      m.isSameStruct = !!(zSnap && !zSnap.ghostEl && zSnap.compact === zNode.classList.contains('compact'));
+    }
+
+    /* 3) 第二次读阶段：在终态宽度下精确计算 head 高度与安全间距，锁定 body 高度后再批量采集共享元素 */
+    for (var hIdx = 0; hIdx < activeKeys.length; hIdx++) {
+      var hk = activeKeys[hIdx];
+      var hm = metricsMap[hk];
+      if (hm.head && hm.body) {
+        var targetHeadUsed = (hm.head.offsetHeight || 28) + (parseFloat(getComputedStyle(hm.head).marginBottom) || 0);
+        var bodyH = Math.max(40, hm.b.h - hm.bh - hm.padT - hm.padB - targetHeadUsed);
+        hm.body.style.height = bodyH + 'px';
+      }
+      if (hm.titleEl && hm.headR) {
+        var tr = hm.titleEl.getBoundingClientRect();
+        var hrr = hm.headR.getBoundingClientRect();
+        hm.headGap = hrr.left - tr.right;
       }
     }
-    var stagger = Math.round(((style && style.stagger) || 0) / speed);
-    var slot = 0;
-    for (var k in ZONE_IDS) {
-      if (!Object.prototype.hasOwnProperty.call(ZONE_IDS, k)) { continue; }
-      var node = $(ZONE_IDS[k]);
-      var a = from[k], b = to[k];
-      if (!node || !a || !b) { continue; }
-      if (sameRect(a, b)) { setRectsOne(node, b); continue; }
-      clearMorph(node);
-      if (!node.animate) { setRectsOne(node, b); continue; }
-      if (padMetrics[k]) { freezeInner(node, b, padMetrics[k]); }
+    var newFksMap = {};
+    if (useFlipSync && snap) {
+      for (var j = 0; j < activeKeys.length; j++) {
+        var fkKey = activeKeys[j];
+        var fm = metricsMap[fkKey];
+        if (!fm.isSameStruct) { continue; }
+        newFksMap[fkKey] = collectZoneFks(fm.node, fm.node.getBoundingClientRect());
+      }
+    }
+
+    /* 4) 动画启动阶段：在 WebKit 下先批量 flush 起点布局，再让 WAAPI 同批起跑 */
+    for (var fIdx = 0; fIdx < activeKeys.length; fIdx++) {
+      var fnNode = metricsMap[activeKeys[fIdx]].node;
+      if (fnNode) { void fnNode.offsetWidth; }
+    }
+    var totalAnims = activeKeys.length;
+    var finishedAnims = 0;
+    for (var p = 0; p < activeKeys.length; p++) {
+      var pk = activeKeys[p];
+      var pm = metricsMap[pk];
+      var node = pm.node, a = pm.a, b = pm.b;
+      var delay = stagger * p;
+      var dx = a.x - b.x, dy = a.y - b.y;
+      var sx0 = Math.max(0.05, a.w / pm.mw), sy0 = Math.max(0.05, a.h / pm.mh);
+      var sx1 = Math.max(0.05, b.w / pm.mw), sy1 = Math.max(0.05, b.h / pm.mh);
+
       node.__morph = node.animate(
         [
-          { left: a.x + 'px', top: a.y + 'px', width: a.w + 'px', height: a.h + 'px' },
-          { left: b.x + 'px', top: b.y + 'px', width: b.w + 'px', height: b.h + 'px' }
+          { transform: 'translate3d(' + dx + 'px,' + dy + 'px,0) scale(' + sx0.toFixed(4) + ',' + sy0.toFixed(4) + ')' },
+          { transform: 'translate3d(0,0,0) scale(' + sx1.toFixed(4) + ',' + sy1.toFixed(4) + ')' }
         ],
-        { duration: dur, delay: stagger * slot, easing: ease, fill: 'both' }
+        { duration: dur, delay: delay, easing: ease, fill: 'both' }
       );
-      morphGlass(node, a, b, dur, ease, stagger * slot);
-      slot++;
+      if (pm.inner && pm.inner.animate) {
+        pm.inner.__cScale = pm.inner.animate(
+          buildCounterScaleFrames(sx0, sy0, sx1, sy1, easeName),
+          { duration: dur, delay: delay, easing: 'linear', fill: 'both' }
+        );
+      }
+      if (pm.headR && pm.headR.animate && Math.abs(a.w - b.w) > 1) {
+        var rawShift = a.w - b.w;
+        var maxLeft = (pm.headGap != null) ? Math.max(0, pm.headGap - 8) : Math.abs(rawShift);
+        var shiftX = rawShift < 0 ? -Math.min(-rawShift, maxLeft) : rawShift;
+        if (Math.abs(shiftX) > 1) {
+          pm.headR.__hAnim = pm.headR.animate(
+            [
+              { transform: 'translate3d(' + shiftX.toFixed(1) + 'px,0,0)' },
+              { transform: 'translate3d(0,0,0)' }
+            ],
+            { duration: dur, delay: delay, easing: ease, fill: 'both' }
+          );
+        }
+      }
+      if (pm.zSnap && pm.zSnap.wasCompact && !node.classList.contains('compact') && pm.headR) {
+        var headBadge = pm.headR.querySelector('.zone-badge');
+        if (headBadge && headBadge.animate) {
+          headBadge.__badgeAnim = headBadge.animate(
+            [{ opacity: 0, offset: 0 }, { opacity: 0, offset: 0.25 }, { opacity: 1, offset: 0.85 }, { opacity: 1, offset: 1 }],
+            { duration: dur, delay: delay, easing: ease, fill: 'both' }
+          );
+        }
+      }
+
+      if (pm.zSnap && !pm.isSameStruct && node.__morphGhost && pm.body) {
+        /* 异结构栏（compact 切换 / 本周概览折叠与展开）：微缩放 + 交错溶解 */
+        var growing = (b.w * b.h) >= (a.w * a.h);
+        var ghostCompact = node.__morphGhost.classList.contains('is-compact');
+        var bodyCompact = node.classList.contains('compact');
+        node.__morphGhost.style.transformOrigin = ghostCompact ? 'center center' : 'top center';
+        node.__morphGhost.__gAnim = node.__morphGhost.animate(
+          [
+            { opacity: 1, transform: 'translate3d(0,0,0) scale(1)' },
+            { opacity: 0, transform: growing ? 'translate3d(0,-4px,0) scale(1.04)' : 'translate3d(0,4px,0) scale(0.96)' }
+          ],
+          { duration: Math.round(dur * 0.44), delay: delay, easing: 'ease-out', fill: 'forwards' }
+        );
+        node.__morphGhost.__gAnim.onfinish = (function (gEl, zRef) {
+          return function () {
+            if (gEl.parentNode) { gEl.parentNode.removeChild(gEl); }
+            if (zRef.__morphGhost === gEl) { zRef.__morphGhost = null; }
+          };
+        })(node.__morphGhost, node);
+        pm.body.style.transformOrigin = bodyCompact ? 'center center' : 'top center';
+        var inTrans = growing ? 'translate3d(0,8px,0) scale(0.95)' : 'translate3d(0,-6px,0) scale(1.04)';
+        pm.body.__bAnim = pm.body.animate(
+          [
+            { opacity: 0, transform: inTrans, offset: 0 },
+            { opacity: 0, transform: inTrans, offset: 0.14 },
+            { opacity: 1, transform: 'translate3d(0,0,0) scale(1)', offset: 0.85 },
+            { opacity: 1, transform: 'translate3d(0,0,0) scale(1)', offset: 1 }
+          ],
+          { duration: dur, delay: delay, easing: ease, fill: 'both' }
+        );
+      } else if (pm.isSameStruct) {
+        /* 同结构栏：消失工具条原地淡出 + 共享元素 FLIP + 新增工具条错峰淡入 */
+        if (node.__extraGhosts && node.__extraGhosts.length) {
+          for (var gi = 0; gi < node.__extraGhosts.length; gi++) {
+            var egNode = node.__extraGhosts[gi];
+            egNode.__egAnim = egNode.animate(
+              [
+                { opacity: 1, transform: 'translate3d(0,0,0)' },
+                { opacity: 0, transform: 'translate3d(0,-4px,0)' }
+              ],
+              { duration: extraOutDur, delay: delay, easing: 'ease-out', fill: 'forwards' }
+            );
+            egNode.__egAnim.onfinish = (function (elOut, zRef) {
+              return function () {
+                if (elOut.parentNode) { elOut.parentNode.removeChild(elOut); }
+                if (zRef.__extraGhosts) {
+                  zRef.__extraGhosts = zRef.__extraGhosts.filter(function (x) { return x !== elOut; });
+                }
+              };
+            })(egNode, node);
+          }
+        }
+        if (useFlipSync && pm.zSnap && pm.zSnap.fks && pm.body) {
+          var oldMap = pm.zSnap.fks;
+          var curMap = newFksMap[pk] || {};
+          for (var fk in curMap) {
+            if (!Object.prototype.hasOwnProperty.call(curMap, fk)) { continue; }
+            var prevFk = oldMap[fk], curFk = curMap[fk];
+            if (!prevFk || !curFk) { continue; }
+            var fx = prevFk.x - curFk.x, fy = prevFk.y - curFk.y;
+            var fsx = curFk.w > 4 ? (prevFk.w / curFk.w) : 1;
+            var fsy = curFk.h > 4 ? (prevFk.h / curFk.h) : 1;
+            if (curFk.scaleFk && curFk.w > 4 && curFk.h > 4) {
+              curFk.el.style.transformOrigin = '0 0';
+              curFk.el.__fkAnim = curFk.el.animate(
+                [
+                  { transform: 'translate3d(' + fx.toFixed(1) + 'px,' + fy.toFixed(1) + 'px,0) scale(' + fsx.toFixed(4) + ',' + fsy.toFixed(4) + ')' },
+                  { transform: 'translate3d(0,0,0) scale(1,1)' }
+                ],
+                { duration: dur, delay: delay, easing: ease, fill: 'both' }
+              );
+            } else if (Math.abs(fsx - 1) > 0.02) {
+              curFk.el.style.transformOrigin = '0 0';
+              curFk.el.__fkAnim = curFk.el.animate(
+                [
+                  { transform: 'translate3d(' + fx.toFixed(1) + 'px,' + fy.toFixed(1) + 'px,0) scale(' + fsx.toFixed(4) + ',1)' },
+                  { transform: 'translate3d(0,0,0) scale(1,1)' }
+                ],
+                { duration: dur, delay: delay, easing: ease, fill: 'both' }
+              );
+            } else if (Math.abs(fx) > 1 || Math.abs(fy) > 1) {
+              curFk.el.__fkAnim = curFk.el.animate(
+                [
+                  { transform: 'translate3d(' + fx.toFixed(1) + 'px,' + fy.toFixed(1) + 'px,0)' },
+                  { transform: 'translate3d(0,0,0)' }
+                ],
+                { duration: dur, delay: delay, easing: ease, fill: 'both' }
+              );
+            }
+          }
+          var extrasIn = pm.body.querySelectorAll('[data-zone-extra="1"]');
+          for (var eiIn = 0; eiIn < extrasIn.length; eiIn++) {
+            extrasIn[eiIn].__fkAnim = extrasIn[eiIn].animate(
+              [
+                { opacity: 0, transform: 'translate3d(0,-6px,0)', offset: 0 },
+                { opacity: 0, transform: 'translate3d(0,-6px,0)', offset: 0.16 },
+                { opacity: 1, transform: 'translate3d(0,0,0)', offset: 1 }
+              ],
+              { duration: dur, delay: delay, easing: ease, fill: 'both' }
+            );
+          }
+        }
+      }
+
       node.__morph.onfinish = (function (target, rect) {
         return function () {
-          setRectsOne(target, rect);          // 精确落位，清掉补间的浮点误差
-          syncDayPillSoon();                  // 真实布局落定后，把日期滑块贴回去
+          setRectsOne(target, rect);
+          finishedAnims++;
+          if (finishedAnims >= totalAnims) { syncDayPillSoon(); }
         };
       })(node, b);
     }
@@ -1309,19 +1581,27 @@ var AR = window.AR || (window.AR = {});
         + '</div>'));
       var listEl = el('<div class="fc-sec-list' + (key === 'homework' ? ' hw-list' : '') + '"></div>');
       var expanded = !!focusMore[key];
-      var showN = (expanded || items.length <= 5) ? items.length : 5;
-      for (var i = 0; i < showN; i++) {
+      var headN = Math.min(items.length, 5);
+      for (var i = 0; i < headN; i++) {
         listEl.appendChild(buildRow(items[i]));
       }
       sec.appendChild(listEl);
       if (items.length > 5) {
-        var moreBtn = el('<button class="fc-more" type="button">'
+        var extraList = el('<div class="fc-sec-list' + (key === 'homework' ? ' hw-list' : '') + '" style="margin-top:4px"></div>');
+        for (var ei = 5; ei < items.length; ei++) {
+          extraList.appendChild(buildRow(items[ei]));
+        }
+        var extraAcc = wrapAccordion(extraList, expanded);
+        sec.appendChild(extraAcc);
+        var moreBtn = el('<button class="fc-more" type="button" aria-expanded="' + (expanded ? 'true' : 'false') + '">'
           + (expanded ? '收起' : ('展开其余 ' + (items.length - 5) + ' 项'))
           + '</button>');
         moreBtn.addEventListener('click', function () {
-          focusMore[key] = !expanded;
+          focusMore[key] = !focusMore[key];
+          moreBtn.setAttribute('aria-expanded', focusMore[key] ? 'true' : 'false');
+          moreBtn.textContent = focusMore[key] ? '收起' : ('展开其余 ' + (items.length - 5) + ' 项');
           AR.Bridge.haptic('light', moreBtn);
-          refreshHomework();
+          animateAccordion(extraAcc, focusMore[key], { reveal: true });
         });
         sec.appendChild(moreBtn);
       }
@@ -1371,26 +1651,39 @@ var AR = window.AR || (window.AR = {});
         + '<span class="fc-sec-cnt"> · ' + hwOpen.length + '</span>'
         + hwExtra + '</div>'));
       var hwListEl = el('<div class="fc-sec-list hw-list"></div>');
+      var hwExtraEl = el('<div class="fc-sec-list hw-list" style="margin-top:5px"></div>');
       var hwExpanded = !!focusMore.homework;
-      var hwLimit = (hwExpanded || hwOpen.length <= 5) ? hwOpen.length : 5;
       var hwShown = 0;
-      for (var gi = 0; gi < hwGrouped.length && hwShown < hwLimit; gi++) {
+      for (var gi = 0; gi < hwGrouped.length; gi++) {
         var grp = hwGrouped[gi];
-        hwListEl.appendChild(hwGroupHead(grp));
-        for (var gj = 0; gj < grp.items.length && hwShown < hwLimit; gj++) {
-          hwListEl.appendChild(hwRow(grp.items[gj]));
+        var placedHeadInTop = false, placedHeadInExtra = false;
+        for (var gj = 0; gj < grp.items.length; gj++) {
+          if (hwShown < 5) {
+            if (!placedHeadInTop) { hwListEl.appendChild(hwGroupHead(grp)); placedHeadInTop = true; }
+            hwListEl.appendChild(hwRow(grp.items[gj]));
+          } else {
+            if (!placedHeadInTop && !placedHeadInExtra) {
+              hwExtraEl.appendChild(hwGroupHead(grp));
+              placedHeadInExtra = true;
+            }
+            hwExtraEl.appendChild(hwRow(grp.items[gj]));
+          }
           hwShown++;
         }
       }
       hwSec.appendChild(hwListEl);
       if (hwOpen.length > 5) {
-        var hwMoreBtn = el('<button class="fc-more" type="button">'
+        var hwExtraAcc = wrapAccordion(hwExtraEl, hwExpanded);
+        hwSec.appendChild(hwExtraAcc);
+        var hwMoreBtn = el('<button class="fc-more" type="button" aria-expanded="' + (hwExpanded ? 'true' : 'false') + '">'
           + (hwExpanded ? '收起' : ('展开其余 ' + (hwOpen.length - 5) + ' 项'))
           + '</button>');
         hwMoreBtn.addEventListener('click', function () {
-          focusMore.homework = !hwExpanded;
+          focusMore.homework = !focusMore.homework;
+          hwMoreBtn.setAttribute('aria-expanded', focusMore.homework ? 'true' : 'false');
+          hwMoreBtn.textContent = focusMore.homework ? '收起' : ('展开其余 ' + (hwOpen.length - 5) + ' 项');
           AR.Bridge.haptic('light', hwMoreBtn);
-          refreshHomework();
+          animateAccordion(hwExtraAcc, focusMore.homework, { reveal: true });
         });
         hwSec.appendChild(hwMoreBtn);
       }
@@ -1600,7 +1893,6 @@ var AR = window.AR || (window.AR = {});
     } else {
       acts.push({
         label: '取消星标', onClick: function (close) {
-          close();
           openModal({
             title: '取消星标？', sub: ev.title || '',
             body: '<p class="muted">取消后它会从「星标日程」移走，日程列表里还在。</p>',
@@ -1609,8 +1901,10 @@ var AR = window.AR || (window.AR = {});
               {
                 label: '确认取消星标', kind: 'danger', onClick: function (c2) {
                   patchEvent(ev, { star: false });
-                  AR.Bridge.haptic('warn', $('modalCard'));
-                  c2(); afterEventChange();
+                  AR.Bridge.haptic('warn', false);
+                  c2();
+                  close();
+                  afterEventChange();
                   toast('已取消星标');
                 }
               }
@@ -1620,13 +1914,13 @@ var AR = window.AR || (window.AR = {});
       });
     }
     acts.push({
-      label: ev.archived ? '取消归档' : '归档', onClick: function (close) {
-        close();
+      label: ev.archived ? '取消归档' : '归档', onClick: function () {
         if (ev.archived) {
           confirmDanger({
             title: '取消归档？', sub: ev.title || '',
             text: '取消后它会回到日程列表。',
             okLabel: '找回这条日程',
+            closeParent: true,
             onOk: function () { patchEvent(ev, { archived: false }); afterEventChange(); toast('已找回：' + (ev.title || '')); }
           });
           return;
@@ -1635,9 +1929,10 @@ var AR = window.AR || (window.AR = {});
           title: '归档这条日程？', sub: ev.title || '',
           text: '归档后会从日程和周表里隐藏，随时能在「已归档」里找回。',
           okLabel: '确认归档',
+          closeParent: true,
           onOk: function () {
             patchEvent(ev, { archived: true });
-            AR.Bridge.haptic('medium', $('modalCard'));
+            AR.Bridge.haptic('medium', false);
             afterEventChange();
             toastUndo('已归档：' + (ev.title || ''), '撤销', function () {
               patchEvent(ev, { archived: false });
@@ -1648,17 +1943,17 @@ var AR = window.AR || (window.AR = {});
       }
     });
     acts.push({
-      label: '删除', kind: 'danger', onClick: function (close) {
-        close();
+      label: '删除', kind: 'danger', onClick: function () {
         // 星标日程：删除必须"按住确认"（比点一下更难误触）
         confirmDanger({
           title: '删除这条日程？', sub: ev.title || '',
           text: '删了就找不回来了' + (ev.star ? '。这条是星标日程，需要按住确认。' : '。'),
           okLabel: '确认删除',
           hold: ev.star ? 2000 : 0,
+          closeParent: true,
           onOk: function () {
             AR.Store.removeEvent(ev.id);
-            AR.Bridge.haptic('warn', $('modalCard'));
+            AR.Bridge.haptic('warn', false);
             afterEventChange();
             // v0.4.1：5 秒内可撤销；过期后到「设置 → 数据与同步 → 回收站」找回
             toastUndo('已删除日程：' + (ev.title || ''), '撤销', function () {
@@ -1669,13 +1964,20 @@ var AR = window.AR || (window.AR = {});
         });
       }
     });
-    acts.push({ label: '编辑', onClick: function (close) { close(); openEventForm(ev); } });
+    acts.push({ label: '编辑', onClick: function () { openEventForm(ev); } });
     acts.push({ label: '关闭', onClick: function (close) { close(); } });
     openModal({
       title: ev.title || '日程',
       sub: ev.date + (ev.start ? ' ' + ev.start : ''),
       body: '<p class="muted">选一个操作。</p>',
-      actions: acts
+      actions: acts,
+      entityAlive: function () {
+        var list = (S && S.events) || [];
+        for (var i = 0; i < list.length; i++) {
+          if (list[i].id === ev.id && !list[i].deletedAt) { return true; }
+        }
+        return false;
+      }
     });
   }
 
@@ -2182,10 +2484,40 @@ var AR = window.AR || (window.AR = {});
       })(groups[g]);
     }
 
-    // ③ 已归档（默认收起）
+    // ③ 已归档（默认收起，按日程类型分类）
     if (archList.length) {
       var ag = groupHead('已归档', archList.length, 'archived', false);
-      for (var ai = 0; ai < archList.length; ai++) { ag.wrap.appendChild(archivedRow(archList[ai])); }
+      var tOrder = AR.Store.typeList ? AR.Store.typeList() : [];
+      var archBuckets = {};
+      for (var ai = 0; ai < archList.length; ai++) {
+        var aev = archList[ai];
+        var aty = AR.Store.eventType ? AR.Store.eventType(aev.type || 'other') : { key: 'other', label: '其他', hex: '#8E8E93' };
+        var ak = aty.key || 'other';
+        if (!archBuckets[ak]) { archBuckets[ak] = { key: ak, type: aty, items: [] }; }
+        archBuckets[ak].items.push(aev);
+      }
+      var archGroups = [];
+      for (var ti2 = 0; ti2 < tOrder.length; ti2++) {
+        var tk2 = tOrder[ti2].key;
+        if (archBuckets[tk2]) { archGroups.push(archBuckets[tk2]); delete archBuckets[tk2]; }
+      }
+      var restKeys = Object.keys(archBuckets);
+      for (var rk = 0; rk < restKeys.length; rk++) { archGroups.push(archBuckets[restKeys[rk]]); }
+      for (var agi = 0; agi < archGroups.length; agi++) {
+        (function (grp) {
+          var subKey = 'archived:' + grp.key;
+          var subOpen = (archGroups.length === 1);
+          var sg2 = groupHead(grp.type.label || '其他', grp.items.length, subKey, subOpen);
+          sg2.head.classList.add('cm-group-sub');
+          sg2.head.insertBefore(
+            el('<span class="cm-arch-dot" aria-hidden="true" style="background:' + U.escapeHtml(AR.Util.cssColor(grp.type.hex)) + '"></span>'),
+            sg2.head.children[1] || null
+          );
+          for (var si2 = 0; si2 < grp.items.length; si2++) { sg2.wrap.appendChild(archivedRow(grp.items[si2])); }
+          ag.wrap.appendChild(sg2.head);
+          ag.wrap.appendChild(sg2.acc);
+        })(archGroups[agi]);
+      }
       bodyEl.appendChild(ag.head);
       bodyEl.appendChild(ag.acc);
     }
@@ -2745,12 +3077,12 @@ var AR = window.AR || (window.AR = {});
     if (!isNew) {
       acts.unshift({
         label: '删除', kind: 'danger',
-        onClick: function (close) {
-          close();
+        onClick: function () {
           confirmDanger({
             title: '删除这条速记？', sub: cur.text || '',
             text: '删了会进回收站，5 秒内可以撤销，之后也能在回收站找回。',
             okLabel: '确认删除',
+            closeParent: true,
             onOk: function () {
               AR.Store.quickTodoRemove(cur.id);
               refreshHomework();
@@ -2820,7 +3152,7 @@ var AR = window.AR || (window.AR = {});
   /** compact 态的摘要块：收起的那一栏只显示一两行，绝不出现被挤成竖排的文字 */
   function compactBlock(big, small, hint, accent) {
     var bar = accent ? '<span class="zc-bar" style="background:' + AR.Util.cssColor(accent) + '"></span>' : '';
-    return el('<div class="zone-compact' + (accent ? ' has-accent' : '') + '">' + bar
+    return el('<div class="zone-compact' + (accent ? ' has-accent' : '') + '" data-fk="zc-main">' + bar
       + '<div class="zc-big">' + U.escapeHtml(big) + '</div>'
       + '<div class="zc-small">' + U.escapeHtml(small || '') + '</div>'
       + (hint ? '<div class="zc-hint">' + U.escapeHtml(hint) + '</div>' : '')
@@ -3449,7 +3781,7 @@ var AR = window.AR || (window.AR = {});
        */
       var railAvail = Math.max(0, railBodyHeightOpen(body) - 40);
       var railW = Math.max(0, body.clientWidth);
-      var railWrap = el('<div class="wt-scroll"></div>');
+      var railWrap = el('<div class="wt-scroll" data-fk="wk-table" data-scale-fk="1"></div>');
       railWrap.appendChild(weekTableNode(sem, Math.max(weekNo, 1),
         { narrow: true, clickDays: true, fitH: railAvail, fitW: railW, detailOnly: true }));
       /**
@@ -3489,6 +3821,8 @@ var AR = window.AR || (window.AR = {});
     var mini = weekTableNode(sem, Math.max(weekNo, 1),
       { mini: true, fitH: Math.max(90, railBodyHeight(body) - 26) });
     mini.classList.add('rail-mini');
+    mini.setAttribute('data-fk', 'wk-table');
+    mini.setAttribute('data-scale-fk', '1');
     body.appendChild(mini);
     fitMiniRows(mini);
     /**
@@ -4839,7 +5173,6 @@ var AR = window.AR || (window.AR = {});
           + '<span class="er-meta">' + U.escapeHtml(meta.join(' · ')) + '</span></button>');
         row.addEventListener('click', function () {
           AR.Bridge.haptic('light', row);
-          closeModal();
           if (opts.detailOnly) { openCourseModal(it, { readOnly: true }); }
           else { openBlockEditor(it); }
         });
@@ -5759,71 +6092,69 @@ var AR = window.AR || (window.AR = {});
 
   /** 类型管理：重命名 / 改色 / 删除（内置类型只读） */
   function openTypeManage(backTo) {
-    var types = AR.Store.typeList ? AR.Store.typeList() : [];
     var body = el('<div class="lt-edit"></div>');
-    for (var i = 0; i < types.length; i++) {
-      (function (t) {
-        var row = el('<div class="cm-line">'
-          + '<span class="cm-tag" style="background:' + U.escapeHtml(t.hex) + '">' + U.escapeHtml(t.mark || '事') + '</span>'
-          + '<span class="cm-name">' + U.escapeHtml(t.label)
-          + (t.builtIn ? '<span class="cm-sub">内置</span>' : '') + '</span></div>');
-        if (!t.builtIn) {
-          var refreshTypeViews = function () {
-            afterEventChange();
-            if (AR.Panels && AR.Panels.renderSettings) { AR.Panels.renderSettings(); }
-          };
-          var editB = el('<button class="chip-btn cm-type-act" type="button" title="编辑类型" aria-label="编辑类型">' + arSvg('edit') + '</button>');
-          editB.addEventListener('click', function () {
-            openTypeDialog(t, function () { refreshTypeViews(); openTypeManage(backTo); }, {
-              onClose: function () { openTypeManage(backTo); }
-            });
-          });
-          var delB = el('<button class="chip-btn cm-type-act cm-type-del" type="button" title="删除类型" aria-label="删除类型">' + arSvg('trash') + '</button>');
-          delB.addEventListener('click', function () {
-            // v0.4.0：删类型会让相关日程变成「其他」，也走二次确认
-            confirmDanger({
-              title: '删除这个类型？', sub: t.label,
-              text: '删掉后，用这个类型的日程会变成「其他」，日程本身不会丢。',
-              okLabel: '确认删除',
-              onOk: function () {
-                AR.Store.typeRemove(t.key);
-                AR.Bridge.haptic('warn', $('modalCard'));
-                refreshTypeViews();
-                openTypeManage(backTo);
-                toastUndo('已删除类型：' + t.label, '撤销', function () {
-                  AR.Store.restore('types', t.key);
-                  refreshTypeViews();
-                  openTypeManage(backTo);
-                });
-              }
-            });
-          });
-          row.appendChild(editB);
-          row.appendChild(delB);
-        }
-        body.appendChild(row);
-      })(types[i]);
+    function refreshTypeViews() {
+      afterEventChange();
+      if (AR.Panels && AR.Panels.renderSettings) { AR.Panels.renderSettings(); }
     }
-    var add = el('<button class="btn" type="button" style="margin-top:8px">＋ 新建类型</button>');
-    add.addEventListener('click', function () {
-      openTypeDialog(null, function () {
-        afterEventChange();
-        if (AR.Panels && AR.Panels.renderSettings) { AR.Panels.renderSettings(); }
-        openTypeManage(backTo);
-      }, {
-        onClose: function () { openTypeManage(backTo); }
+    function paintList() {
+      body.innerHTML = '';
+      var types = AR.Store.typeList ? AR.Store.typeList() : [];
+      for (var i = 0; i < types.length; i++) {
+        (function (t) {
+          var row = el('<div class="cm-line">'
+            + '<span class="cm-tag" style="background:' + U.escapeHtml(t.hex) + '">' + U.escapeHtml(t.mark || '事') + '</span>'
+            + '<span class="cm-name">' + U.escapeHtml(t.label)
+            + (t.builtIn ? '<span class="cm-sub">内置</span>' : '') + '</span></div>');
+          if (!t.builtIn) {
+            var editB = el('<button class="chip-btn cm-type-act" type="button" title="编辑类型" aria-label="编辑类型">' + arSvg('edit') + '</button>');
+            editB.addEventListener('click', function () {
+              openTypeDialog(t, function () { refreshTypeViews(); paintList(); });
+            });
+            var delB = el('<button class="chip-btn cm-type-act cm-type-del" type="button" title="删除类型" aria-label="删除类型">' + arSvg('trash') + '</button>');
+            delB.addEventListener('click', function () {
+              // v0.4.0：删类型会让相关日程变成「其他」，也走二次确认
+              confirmDanger({
+                title: '删除这个类型？', sub: t.label,
+                text: '删掉后，用这个类型的日程会变成「其他」，日程本身不会丢。',
+                okLabel: '确认删除',
+                onOk: function () {
+                  AR.Store.typeRemove(t.key);
+                  AR.Bridge.haptic('warn', false);
+                  refreshTypeViews();
+                  paintList();
+                  toastUndo('已删除类型：' + t.label, '撤销', function () {
+                    AR.Store.restore('types', t.key);
+                    refreshTypeViews();
+                    paintList();
+                  });
+                }
+              });
+            });
+            row.appendChild(editB);
+            row.appendChild(delB);
+          }
+          body.appendChild(row);
+        })(types[i]);
+      }
+      var add = el('<button class="btn" type="button" style="margin-top:8px">＋ 新建类型</button>');
+      add.addEventListener('click', function () {
+        openTypeDialog(null, function () {
+          refreshTypeViews();
+          paintList();
+        });
       });
-    });
-    body.appendChild(add);
+      body.appendChild(add);
+    }
+    paintList();
     openModal({
       title: '管理类型', body: body,
+      onResume: function () { paintList(); },
       actions: [{
         label: backTo ? '返回日程' : '完成', kind: 'primary',
         onClick: function (close) {
           close();
-          afterEventChange();
-          if (AR.Panels && AR.Panels.renderSettings) { AR.Panels.renderSettings(); }
-          if (backTo) { openEventForm(backTo); }
+          refreshTypeViews();
         }
       }]
     });
@@ -5904,14 +6235,7 @@ var AR = window.AR || (window.AR = {});
         syncV();
         openTypeDialog(null, function (saved) {
           if (saved) { v.type = saved.key; }
-          openEventForm(v);
-        }, {
-          /**
-           * U9：点 ✕ / 遮罩 / 返回 关掉「新建类型」时，回到日程表单。
-           * v 里已经 syncV() 过（标题 / 日期 / 时间都在），不会再丢。
-           * 另两个调用方（管理类型里的「改 / 新建」）不传 opts，行为不变。
-           */
-          onClose: function () { openEventForm(v); }
+          paintTypes();
         });
       });
       tbox.appendChild(addT);
@@ -5949,19 +6273,19 @@ var AR = window.AR || (window.AR = {});
         }
       });
       actions.push({
-        label: v.archived ? '取消归档' : '归档', onClick: function (close) {
+        label: v.archived ? '取消归档' : '归档', onClick: function () {
           syncV();
           var curRec = Object.assign({}, cur, {
             title: v.title || cur.title, type: v.type, date: v.date || cur.date,
             start: v.start, end: v.end, place: v.place, note: v.note,
             star: v.star, showOnTimetable: v.showOn, archived: v.archived
           });
-          close();
           if (v.archived) {
             confirmDanger({
               title: '取消归档？', sub: v.title,
               text: '取消后它会回到日程列表。',
               okLabel: '找回这条日程',
+              closeParent: true,
               onOk: function () { patchEvent(curRec, { archived: false }); afterEventChange(); toast('已找回：' + v.title); }
             });
             return;
@@ -5970,9 +6294,10 @@ var AR = window.AR || (window.AR = {});
             title: '归档这条日程？', sub: v.title,
             text: '归档后会从日程和周表里隐藏，随时能在「已归档」里找回。',
             okLabel: '确认归档',
+            closeParent: true,
             onOk: function () {
               patchEvent(curRec, { archived: true });
-              AR.Bridge.haptic('medium', $('modalCard'));
+              AR.Bridge.haptic('medium', false);
               afterEventChange();
               toast('已归档：' + v.title);
             }
@@ -5980,18 +6305,18 @@ var AR = window.AR || (window.AR = {});
         }
       });
       actions.push({
-        label: '删除', kind: 'danger', onClick: function (close) {
+        label: '删除', kind: 'danger', onClick: function () {
           syncV();
-          close();
           // 星标日程删除：按住确认（比点一下更难误触）
           confirmDanger({
             title: '删除这条日程？', sub: v.title,
             text: '删了就找不回来了' + (cur.star ? '。这条是星标日程，需要按住确认。' : '。'),
             okLabel: '确认删除',
             hold: cur.star ? 2000 : 0,
+            closeParent: true,
             onOk: function () {
               AR.Store.removeEvent(cur.id);
-              AR.Bridge.haptic('warn', $('modalCard'));
+              AR.Bridge.haptic('warn', false);
               afterEventChange();
               toastUndo('已删除日程：' + (cur.title || ''), '撤销', function () {
                 AR.Store.restore('events', cur.id);
@@ -6022,7 +6347,7 @@ var AR = window.AR || (window.AR = {});
               title: '该日已有同名日程', sub: v.title + ' · ' + v.date,
               body: '<p class="muted">合成一条（保留原日程已有信息），还是再加一条新的？</p>',
               actions: [
-                { label: '返回修改', onClick: function (c2) { c2(); openEventForm(v); } },
+                { label: '返回修改', onClick: function (c2) { c2(); } },
                 {
                   label: '合并为一条', kind: 'primary', onClick: function (c2) {
                     var mergedStart = v.start || dup.start || '';
@@ -6037,13 +6362,14 @@ var AR = window.AR || (window.AR = {});
                       showOnTimetable: (v.showOn || !!dup.showOnTimetable) && !!mergedStart,
                       archived: !!dup.archived
                     });
-                    AR.Bridge.haptic('medium', $('modalCard'));
+                    AR.Bridge.haptic('medium', false);
                     c2();
+                    close();
                     afterEventChange();
                     toast('已合并为一条');
                   }
                 },
-                { label: '仍然添加', onClick: function (c2) { c2(); doSave(function () { }); } }
+                { label: '仍然添加', onClick: function (c2) { c2(); doSave(close); } }
               ]
             });
             return;
@@ -6057,7 +6383,15 @@ var AR = window.AR || (window.AR = {});
       title: cur ? '编辑日程' : '添加日程',
       sub: cur ? v.title : '考试 / 讲座 / 活动 / 小目标，一张表全收',
       body: body,
-      actions: actions
+      actions: actions,
+      onResume: function () { paintTypes(); },
+      entityAlive: cur ? function () {
+        var list = (S && S.events) || [];
+        for (var i = 0; i < list.length; i++) {
+          if (list[i].id === cur.id && !list[i].deletedAt) { return true; }
+        }
+        return false;
+      } : null
     });
     setTimeout(blurSoftInputs, 0);
   }
@@ -6240,8 +6574,9 @@ var AR = window.AR || (window.AR = {});
 
   var modalStack = [];
   var modalBarsRO = null;      // v0.4.1：量标题带 / 按钮条高度用
-  var modalCloseTimer = null;
-  var modalPrevFocus = null;   // 无障碍：关闭弹窗后把焦点还给触发元素
+  var modalInRaf = 0;          // 兼容非层节点调用时的首帧 rAF
+  var modalAnimSeq = 0;
+  var modalPrevFocus = null;   // 无障碍：关闭根弹窗后把焦点还给触发元素
 
   function restoreFocus(node) {
     if (!node || typeof node.focus !== 'function') { return; }
@@ -6322,23 +6657,61 @@ var AR = window.AR || (window.AR = {});
     return false;
   }
 
-  function cancelModalChildFades(node) {
-    if (!node || !node.__popFades) { return; }
-    for (var i = 0; i < node.__popFades.length; i++) {
-      try { node.__popFades[i].cancel(); } catch (e) { }
+  function clearModalPrehide(card, scrim) {
+    if (scrim) { scrim.style.opacity = ''; }
+    if (!card) { return; }
+    card.style.opacity = '';
+    if (card.children) {
+      for (var i = 0; i < card.children.length; i++) {
+        if (card.children[i] && card.children[i].style) {
+          card.children[i].style.opacity = '';
+        }
+      }
     }
-    node.__popFades = null;
+  }
+
+  function cancelModalInRaf(target) {
+    if (target) {
+      target.__animSeq = (target.__animSeq || 0) + 1;
+      if (target.__inRaf && typeof cancelAnimationFrame === 'function') {
+        try { cancelAnimationFrame(target.__inRaf); } catch (e) { }
+      }
+      target.__inRaf = 0;
+      return;
+    }
+    modalAnimSeq++;
+    if (modalInRaf && typeof cancelAnimationFrame === 'function') {
+      try { cancelAnimationFrame(modalInRaf); } catch (e) { }
+    }
+    modalInRaf = 0;
+  }
+
+  function cancelModalChildFades(node) {
+    if (node && node.__popFades) {
+      for (var i = 0; i < node.__popFades.length; i++) {
+        try { node.__popFades[i].cancel(); } catch (e) { }
+      }
+      node.__popFades = null;
+    }
+    if (node && node.__childFx) {
+      for (var j = 0; j < node.__childFx.length; j++) {
+        try { node.__childFx[j].cancel(); } catch (e) { }
+      }
+      node.__childFx = null;
+    }
   }
 
   /**
    * 播放弹窗卡片本体动画：
-   *   · 带 .modal-glass 的弹窗在进场时，卡片容器只做 transform（绝不对容器做 opacity 或无意义的 filter:none），
-   *     避免动画期间卡片变成 Backdrop Root 导致 .modal-glass 在最后一帧骤变穿帮；
-   *   · 透明度淡入下放到卡片的直接子层（.modal-glass / .modal-head / .modal-scroll / .modal-actions 等）同步执行。
+   *   · 带 .modal-glass 的弹窗在进退场时，卡片容器只做 transform（绝不对容器做 opacity 或无意义的 filter:none），
+   *     避免动画期间卡片变成 Backdrop Root 导致 .modal-glass 在进场末帧或退场首帧骤变穿帮；
+   *   · 透明度淡入/淡出下放到卡片的直接子层（.modal-glass / .modal-head / .modal-scroll / .modal-actions 等）同步执行。
    */
-  function animateModalCard(node, from, to, dur, ease, dir) {
+  function animateModalCard(node, from, to, dur, ease, dir, opts) {
     cancelModalChildFades(node);
-    var decouple = (dir !== 'out') && hasModalGlass(node);
+    var isOut = dir === 'out';
+    var skipBodyFade = !!(opts && opts.skipBodyFade);
+    var decouple = hasModalGlass(node);
     var hasFilter = (from.filter && from.filter !== 'none') || (to.filter && to.filter !== 'none');
     var restTf = 'translate3d(0,0,0)';
     var tfFrom = (!from.transform || from.transform === 'none') ? restTf : from.transform;
@@ -6351,38 +6724,42 @@ var AR = window.AR || (window.AR = {});
         kfFrom.filter = from.filter || 'none';
         kfTo.filter = to.filter || 'none';
       }
-      var opFrom = from.opacity == null ? 0 : from.opacity;
-      var opTo = to.opacity == null ? 1 : to.opacity;
+      var opFrom = from.opacity == null ? (isOut ? 1 : 0) : from.opacity;
+      var opTo = to.opacity == null ? (isOut ? 0 : 1) : to.opacity;
       var fades = [];
       for (var i = 0; i < node.children.length; i++) {
         var ch = node.children[i];
         if (!ch || !ch.animate) { continue; }
+        if (skipBodyFade && ch.classList && (ch.classList.contains('modal-scroll') || ch.classList.contains('modal-body'))) {
+          continue;
+        }
         try {
           fades.push(ch.animate(
             [{ opacity: opFrom }, { opacity: opTo }],
-            { duration: dur, easing: ease, fill: 'backwards' }
+            { duration: dur, easing: ease, fill: isOut ? 'forwards' : 'backwards' }
           ));
         } catch (e) { }
       }
       node.__popFades = fades;
     } else {
-      kfFrom = { opacity: from.opacity == null ? (dir === 'out' ? 1 : 0) : from.opacity, transform: tfFrom };
-      kfTo = { opacity: to.opacity == null ? (dir === 'out' ? 0 : 1) : to.opacity, transform: tfTo };
+      kfFrom = { opacity: from.opacity == null ? (isOut ? 1 : 0) : from.opacity, transform: tfFrom };
+      kfTo = { opacity: to.opacity == null ? (isOut ? 0 : 1) : to.opacity, transform: tfTo };
       if (hasFilter) {
         kfFrom.filter = from.filter || 'none';
         kfTo.filter = to.filter || 'none';
       }
     }
     node.__popAnim = node.animate([kfFrom, kfTo], {
-      duration: dur, easing: ease, fill: dir === 'out' ? 'forwards' : 'backwards'
+      duration: dur, easing: ease, fill: isOut ? 'forwards' : 'backwards'
     });
-    if (dir !== 'out') {
+    if (!isOut) {
       node.__popAnim.onfinish = function () {
         node.__popAnim = null;
         node.__popFades = null;
         node.style.transform = '';
         node.style.filter = '';
         node.style.transformOrigin = '';
+        node.style.transition = '';
       };
     }
   }
@@ -6394,7 +6771,7 @@ var AR = window.AR || (window.AR = {});
       node.__popAnim = null;
     }
     cancelModalChildFades(node);
-    node.style.opacity = '';
+    clearModalPrehide(node, null);
     node.style.transform = '';
   }
 
@@ -6431,8 +6808,9 @@ var AR = window.AR || (window.AR = {});
    * 播放弹层进出场。card 与遮罩用同一时长、同一曲线，保证"一起动"。
    * 不支持 WAAPI 的老 WebView：退回 CSS 类（transition 已在 CSS 里定义好）。
    */
-  function playModal(root, card, dir) {
-    var scrim = $('modalScrim');
+  function playModal(layerEl, card, dir, scrimEl) {
+    var scrim = scrimEl || (layerEl && layerEl.querySelector ? layerEl.querySelector('.modal-scrim') : null) || $('modalScrim');
+    cancelModalInRaf(layerEl);
     /**
      * 弹窗进/退场：姿势（位移/缩放/旋转/模糊）和曲线时长都来自 AR.Motion，
      * 开发者模式里换一个样式，今日页时间弹窗、周表课程弹窗、引导卡片一起变。
@@ -6444,10 +6822,13 @@ var AR = window.AR || (window.AR = {});
     var canAnimate = !!(card && card.animate && !window.__noWaapi) && dur > 0;
 
     if (!canAnimate) {
+      clearModalPrehide(card, scrim);
       if (card) { card.style.transition = ''; }
       if (scrim) { scrim.style.transition = ''; }
-      if (dir === 'out') { root.classList.remove('open'); root.classList.add('closing'); }
-      else { root.classList.remove('closing'); root.classList.add('open'); }
+      if (layerEl) {
+        if (dir === 'out') { layerEl.classList.remove('open'); layerEl.classList.add('closing'); }
+        else { layerEl.classList.remove('closing'); layerEl.classList.add('open'); }
+      }
       return;
     }
 
@@ -6455,58 +6836,102 @@ var AR = window.AR || (window.AR = {});
     stopModalAnim(scrim);
     if (card) { card.style.transition = 'none'; }
     if (scrim) { scrim.style.transition = 'none'; }
-    root.classList.remove('closing');
-    root.classList.add('open');
+    if (layerEl) {
+      layerEl.classList.remove('closing');
+      layerEl.classList.add('open');
+    }
 
-    var from = dir === 'out'
-      ? { opacity: 1, transform: 'translate3d(0,0,0) scale(1)' }
-      : { opacity: 0, transform: 'translate3d(0,14px,0) scale(.94)' };
-    var to = dir === 'out'
-      ? { opacity: 0, transform: 'translate3d(0,6px,0) scale(.975)' }
-      : { opacity: 1, transform: 'translate3d(0,0,0) scale(1)' };
+    function startPlay() {
+      clearModalPrehide(card, scrim);
+      var from = dir === 'out'
+        ? { opacity: 1, transform: 'translate3d(0,0,0) scale(1)' }
+        : { opacity: 0, transform: 'translate3d(0,12px,0) scale(1)' };
+      var to = dir === 'out'
+        ? { opacity: 0, transform: 'translate3d(0,6px,0) scale(1)' }
+        : { opacity: 1, transform: 'translate3d(0,0,0) scale(1)' };
 
-    if (card) {
-      if (AR.Motion) {
-        if (dir === 'out') {
-          from = AR.Motion.pose(null);
-          to = AR.Motion.pose(m && m.to);
-        } else {
-          from = AR.Motion.pose(m && m.from);
-          to = AR.Motion.pose(null);
+      if (card) {
+        if (AR.Motion) {
+          if (dir === 'out') {
+            from = AR.Motion.pose(null);
+            to = AR.Motion.pose(m && m.to);
+          } else {
+            from = AR.Motion.pose(m && m.from);
+            to = AR.Motion.pose(null);
+          }
+        }
+        if (m && m.origin) { card.style.transformOrigin = m.origin; }
+        if (m && m.origin === 'click') {
+          var cr = card.getBoundingClientRect();
+          var px = (lastPointer.x || 0) - cr.left;
+          var side = (!cr.width || px < cr.width / 2) ? 'left' : 'right';
+          card.style.transformOrigin = (side === 'left' ? '0%' : '100%') + ' 50%';
+          var sign = (side === 'left' ? -1 : 1);
+          if (dir === 'out') {
+            to = AR.Motion.pose({ o: 0, ry: sign * 88, s: .96 });
+          } else {
+            from = AR.Motion.pose({ o: 0, ry: sign * 96, s: .92 });
+            to = AR.Motion.pose(null);
+          }
+        }
+        var staggerKids = (dir !== 'out' && m && m.childStagger) ? collectModalKids(card) : [];
+        animateModalCard(card, from, to, dur, ease, dir, { skipBodyFade: staggerKids.length > 0 });
+        if (staggerKids.length) {
+          playModalChildren(card, m, dur, staggerKids);
         }
       }
-      if (m && m.origin) { card.style.transformOrigin = m.origin; }
-      /**
-       * 磁贴翻转的弹窗：轴放在"你点的那一侧"。
-       * 点右半屏 → 弹窗以右边缘为轴、从右往左翻开；配合 ry 的 3D 旋转，
-       * 和今日页的磁贴翻转是同一种语言。
-       */
-      if (m && m.origin === 'click') {
-        var cr = card.getBoundingClientRect();
-        var px = (lastPointer.x || 0) - cr.left;
-        var side = (!cr.width || px < cr.width / 2) ? 'left' : 'right';
-        card.style.transformOrigin = (side === 'left' ? '0%' : '100%') + ' 50%';
-        var sign = (side === 'left' ? -1 : 1);
-        if (dir === 'out') {
-          to = AR.Motion.pose({ o: 0, ry: sign * 88, s: .96 });
-        } else {
-          from = AR.Motion.pose({ o: 0, ry: sign * 96, s: .92 });
-          to = AR.Motion.pose(null);
+      if (scrim) {
+        scrim.__popAnim = scrim.animate(
+          [{ opacity: dir === 'out' ? 1 : 0 }, { opacity: dir === 'out' ? 0 : 1 }],
+          { duration: Math.round(dur * 0.9), easing: ease, fill: dir === 'out' ? 'forwards' : 'backwards' }
+        );
+        if (dir !== 'out') {
+          scrim.__popAnim.onfinish = function () {
+            scrim.__popAnim = null;
+            scrim.style.transition = '';
+          };
         }
-      }
-      animateModalCard(card, from, to, dur, ease, dir);
-      if (dir !== 'out' && m && m.childStagger) {
-        playModalChildren(card, m, dur);
       }
     }
-    if (scrim) {
-      scrim.__popAnim = scrim.animate(
-        [{ opacity: dir === 'out' ? 1 : 0 }, { opacity: dir === 'out' ? 0 : 1 }],
-        { duration: Math.round(dur * 0.9), easing: ease, fill: dir === 'out' ? 'forwards' : 'backwards' }
-      );
-      if (dir !== 'out') {
-        scrim.__popAnim.onfinish = function () { scrim.__popAnim = null; };
+
+    /* 进场延至下一帧 rAF 启动：等 openModal 首帧建树/布局/聚焦消化完再开启 WAAPI 时间轴，防止掉帧或 WKWebView 合并吞帧 */
+    if (dir !== 'out' && typeof requestAnimationFrame === 'function') {
+      if (scrim) { scrim.style.opacity = '0'; }
+      if (card) {
+        if (hasModalGlass(card)) {
+          for (var ci = 0; ci < card.children.length; ci++) {
+            if (card.children[ci] && card.children[ci].style) {
+              card.children[ci].style.opacity = '0';
+            }
+          }
+        } else {
+          card.style.opacity = '0';
+        }
       }
+      if (layerEl) { void layerEl.offsetWidth; }
+      var seqHost = layerEl || card;
+      var seq = seqHost ? ((seqHost.__animSeq || 0) + 1) : 1;
+      if (seqHost) {
+        seqHost.__animSeq = seq;
+        var launchInRaf = function () {
+          seqHost.__inRaf = 0;
+          if (seq !== seqHost.__animSeq || !layerEl || !layerEl.parentNode || (layerEl.parentNode && layerEl.parentNode.hidden)) {
+            clearModalPrehide(card, scrim);
+            return;
+          }
+          startPlay();
+        };
+        if (isSafariWebKit()) {
+          seqHost.__inRaf = requestAnimationFrame(function () {
+            if (seq !== seqHost.__animSeq) { return; }
+            seqHost.__inRaf = requestAnimationFrame(launchInRaf);
+          });
+        } else {
+          seqHost.__inRaf = requestAnimationFrame(launchInRaf);
+        }
+      }
+    } else {
+      startPlay();
     }
   }
 
@@ -6521,76 +6946,209 @@ var AR = window.AR || (window.AR = {});
     if (!hasModalGlass(card)) {
       card.insertBefore(el('<div class="modal-glass" aria-hidden="true"></div>'), card.firstChild);
     }
+    var lastHh = -1, lastAh = -1, lastTop = null, lastBot = null;
+    var scrollRaf = 0;
     var syncScroll = function () {
       try {
         var topOn = bodyNode.scrollTop > 4;
         var botOn = !!actions && ((bodyNode.scrollTop + bodyNode.clientHeight) < (bodyNode.scrollHeight - 4));
-        card.classList.toggle('is-scrolled-top', topOn);
-        card.classList.toggle('is-scrolled-bottom', botOn);
+        if (topOn !== lastTop) {
+          lastTop = topOn;
+          card.classList.toggle('is-scrolled-top', topOn);
+        }
+        if (botOn !== lastBot) {
+          lastBot = botOn;
+          card.classList.toggle('is-scrolled-bottom', botOn);
+        }
       } catch (e) { }
     };
-    var measureBars = function () {
+    var scheduleSyncScroll = function () {
+      if (scrollRaf) { return; }
+      if (typeof requestAnimationFrame === 'function') {
+        scrollRaf = requestAnimationFrame(function () {
+          scrollRaf = 0;
+          syncScroll();
+        });
+      } else {
+        syncScroll();
+      }
+    };
+    var measureBars = function (deferScroll) {
       try {
         var hh = head ? (head.offsetHeight || 0) : 0;
         var ah = actions ? (actions.offsetHeight || 0) : 0;
-        card.style.setProperty('--m-head-h', hh + 'px');
-        card.style.setProperty('--m-acts-h', ah + 'px');
-        card.style.setProperty('--m-pad-top', (hh + 10) + 'px');
-        card.style.setProperty('--m-pad-bottom', (actions ? (ah + 10) : 16) + 'px');
-        syncScroll();
+        if (hh !== lastHh) {
+          lastHh = hh;
+          card.style.setProperty('--m-head-h', hh + 'px');
+          card.style.setProperty('--m-pad-top', (hh + 10) + 'px');
+        }
+        if (ah !== lastAh) {
+          lastAh = ah;
+          card.style.setProperty('--m-acts-h', ah + 'px');
+          card.style.setProperty('--m-pad-bottom', (actions ? (ah + 10) : 16) + 'px');
+        }
+        if (deferScroll) { scheduleSyncScroll(); } else { syncScroll(); }
       } catch (e) { }
     };
-    bodyNode.addEventListener('scroll', syncScroll, { passive: true });
-    measureBars();
-    if (typeof requestAnimationFrame === 'function') { requestAnimationFrame(measureBars); }
+    var onScroll = function () { syncScroll(); };
+    bodyNode.addEventListener('scroll', onScroll, { passive: true });
+    measureBars(true);
+    var rafId = 0;
+    if (typeof requestAnimationFrame === 'function') {
+      rafId = requestAnimationFrame(function () {
+        rafId = 0;
+        measureBars(false);
+      });
+    }
     var ro = null;
     if (typeof ResizeObserver === 'function') {
-      ro = new ResizeObserver(measureBars);
+      ro = new ResizeObserver(function () { measureBars(false); });
       if (head) { ro.observe(head); }
       if (actions) { ro.observe(actions); }
       ro.observe(bodyNode);
     }
     return function () {
-      try { bodyNode.removeEventListener('scroll', syncScroll); } catch (e) { }
+      if (rafId && typeof cancelAnimationFrame === 'function') {
+        try { cancelAnimationFrame(rafId); } catch (e) { }
+        rafId = 0;
+      }
+      if (scrollRaf && typeof cancelAnimationFrame === 'function') {
+        try { cancelAnimationFrame(scrollRaf); } catch (e) { }
+        scrollRaf = 0;
+      }
+      try { bodyNode.removeEventListener('scroll', onScroll); } catch (e) { }
       if (ro) { try { ro.disconnect(); } catch (e) { } ro = null; }
     };
   }
 
-  /** 弹窗内容的"逐条拼合"：进场的卡片里，各块内容再错峰落位 */
-  function playModalChildren(card, m, dur) {
-    /* 仅对正文直接子元素做逐条拼合：不动 .modal-head / .modal-actions（避免与毛玻璃上下栏冲突和末尾闪烁），
-       且最多只对前 8 个可见块错峰，防止长列表创建几十个并发 WAAPI 合成层。 */
+  /** 收集弹窗正文里的可见拼合子项：若被外层容器单层包裹，自动下钻（最多两层） */
+  function collectModalKids(card) {
+    if (!card || !card.querySelectorAll) { return []; }
     var kids = card.querySelectorAll('.modal-body > *');
+    if (kids.length === 1 && kids[0] && kids[0].children && kids[0].children.length > 1) {
+      kids = kids[0].children;
+      if (kids.length === 1 && kids[0] && kids[0].children && kids[0].children.length > 1) {
+        kids = kids[0].children;
+      }
+    }
+    var out = [];
+    for (var i = 0; i < kids.length && out.length < 6; i++) {
+      var k = kids[i];
+      if (!k || k.nodeType !== 1 || k.hidden || !k.animate) { continue; }
+      if (k.style && k.style.display === 'none') { continue; }
+      if (k.offsetHeight === 0 && k.offsetWidth === 0) { continue; }
+      out.push(k);
+    }
+    return out;
+  }
+
+  /** 弹窗内容的"逐条拼合"：进场的卡片里，各块内容再错峰落位 */
+  function playModalChildren(card, m, dur, preKids) {
+    var kids = preKids || collectModalKids(card);
+    if (!kids.length) { return; }
     var speed = motionSpeed();
-    var gap = Math.round((m.childStagger || 28) / speed);
-    var itemDur = Math.round(210 / speed);
-    var maxN = Math.min(kids.length, 8);
-    for (var i = 0; i < maxN; i++) {
+    var baseDelay = Math.round(18 / speed);
+    var gap = Math.round((m.childStagger || 22) / speed);
+    var itemDur = Math.round(180 / speed);
+    var anims = [];
+    for (var i = 0; i < kids.length; i++) {
       var k = kids[i];
       if (!k || !k.animate) { continue; }
       if (k.__fx) { try { k.__fx.cancel(); } catch (e) { } k.__fx = null; }
       k.__fx = k.animate(
-        [{ opacity: 0, transform: 'translate3d(0,10px,0)' }, { opacity: 1, transform: 'translate3d(0,0,0)' }],
-        { duration: itemDur, delay: i * gap, easing: AR.Motion.ease('expo'), fill: 'backwards' }
+        [{ opacity: 0, transform: 'translate3d(0,14px,0)' }, { opacity: 1, transform: 'translate3d(0,0,0)' }],
+        { duration: itemDur, delay: baseDelay + i * gap, easing: AR.Motion ? AR.Motion.ease('emphasized') : 'cubic-bezier(.05,.70,.10,1)', fill: 'backwards' }
       );
+      anims.push(k.__fx);
       k.__fx.onfinish = (function (n) { return function () { n.__fx = null; }; })(k);
+    }
+    card.__childFx = anims;
+  }
+
+  /** 始终只把 #modalCard 挂在当前最顶层弹窗上，其余底层压暗退后且禁点 */
+  function syncTopModalId() {
+    var topIdx = modalStack.length - 1;
+    for (var i = 0; i < modalStack.length; i++) {
+      var ent = modalStack[i];
+      if (!ent) { continue; }
+      var isTop = (i === topIdx);
+      if (ent.cardEl) {
+        if (isTop) { ent.cardEl.id = 'modalCard'; }
+        else if (ent.cardEl.id === 'modalCard' && ent.cardEl.removeAttribute) { ent.cardEl.removeAttribute('id'); }
+      }
+      if (ent.layerEl) {
+        if (ent.layerEl.classList) { ent.layerEl.classList.toggle('is-under', !isTop); }
+        if (isTop) {
+          if (ent.layerEl.removeAttribute) { ent.layerEl.removeAttribute('aria-hidden'); }
+        } else {
+          if (ent.layerEl.setAttribute) { ent.layerEl.setAttribute('aria-hidden', 'true'); }
+        }
+      }
+    }
+  }
+
+  function disposeModalEntry(entry) {
+    if (!entry) { return; }
+    if (entry.closeTimer) { clearTimeout(entry.closeTimer); entry.closeTimer = null; }
+    if (entry.layerEl) { cancelModalInRaf(entry.layerEl); }
+    if (entry.chromeStop) { try { entry.chromeStop(); } catch (e) { } entry.chromeStop = null; }
+    stopModalAnim(entry.cardEl);
+    stopModalAnim(entry.scrimEl);
+    if (entry.cardEl && entry.cardEl.id === 'modalCard') { entry.cardEl.removeAttribute('id'); }
+    if (entry.layerEl && entry.layerEl.parentNode) { entry.layerEl.parentNode.removeChild(entry.layerEl); }
+  }
+
+  function exposeTopModalEntry(restoredFocus) {
+    if (!modalStack.length) { return; }
+    syncTopModalId();
+    var topEnt = modalStack[modalStack.length - 1];
+    if (topEnt && topEnt.layerEl) {
+      topEnt.layerEl.classList.remove('is-under');
+      topEnt.layerEl.classList.add('is-restoring');
+      setTimeout(function () {
+        if (topEnt.layerEl) { topEnt.layerEl.classList.remove('is-restoring'); }
+      }, 240);
+    }
+    if (topEnt && topEnt.opts && typeof topEnt.opts.onResume === 'function') {
+      try { topEnt.opts.onResume(); } catch (e) { console.error('弹窗 onResume 失败', e); }
+    }
+    if (restoredFocus && topEnt && topEnt.cardEl && topEnt.cardEl.contains(restoredFocus)) {
+      restoreFocus(restoredFocus);
+    } else if (topEnt && topEnt.cardEl) {
+      try { topEnt.cardEl.focus({ preventScroll: true }); } catch (e2) { }
     }
   }
 
   function openModal(opts) {
+    opts = opts || {};
     var root = $('modalRoot');
-    var card = $('modalCard');
-    if (root.hidden) { modalPrevFocus = document.activeElement || null; }
-    if (modalCloseTimer) { clearTimeout(modalCloseTimer); modalCloseTimer = null; }
-    root.classList.remove('closing');
-    card.setAttribute('role', 'dialog');
-    card.setAttribute('aria-modal', 'true');
-    card.setAttribute('tabindex', '-1');
+    if (!root) { return; }
+    if (root.hidden || !modalStack.length) {
+      modalPrevFocus = document.activeElement || null;
+    }
+    var parentFocus = modalStack.length ? (document.activeElement || null) : null;
+    // 清掉 index.html 自带的静态占位，避免和多层 .modal-layer 出现双 #modalCard / 双遮罩
+    var legacyScrim = $('modalScrim');
+    if (legacyScrim && legacyScrim.parentNode === root) { root.removeChild(legacyScrim); }
+    var legacyCard = $('modalCard');
+    if (legacyCard && legacyCard.parentNode === root) { root.removeChild(legacyCard); }
+    if (modalBarsRO) { try { modalBarsRO.disconnect(); } catch (e) { } modalBarsRO = null; }
+
+    if (opts.replace && modalStack.length > 0) {
+      var replaced = modalStack.pop();
+      disposeModalEntry(replaced);
+    }
+
+    var layerEl = el('<div class="modal-layer' + (modalStack.length > 0 ? ' is-sub' : '') + '"></div>');
+    var scrimEl = el('<div class="modal-scrim"></div>');
+    scrimEl.addEventListener('click', function () { closeModal(); });
+    var card = el('<div class="modal-card glass" role="dialog" aria-modal="true" tabindex="-1"></div>');
+    layerEl.appendChild(scrimEl);
+    layerEl.appendChild(card);
+
     // 表单类弹窗（课程编辑）要宽一点，普通弹窗保持窄卡片
     card.classList[opts.wide ? 'add' : 'remove']('modal-wide');
     card.classList[opts.fixed ? 'add' : 'remove']('modal-fixed');
-    if (card.__chromeStop) { try { card.__chromeStop(); } catch (e) { } card.__chromeStop = null; }
-    card.innerHTML = '';
     var dotHtml = opts.titleDot
       ? '<span class="modal-title-dot" aria-hidden="true" style="display:inline-block;width:10px;height:10px;border-radius:50%;background:'
         + U.escapeHtml(AR.Util.cssColor(opts.titleDot))
@@ -6629,12 +7187,12 @@ var AR = window.AR || (window.AR = {});
       return lb && lb !== '取消' && lb !== '关闭';
     });
     if (actList.length) {
-      var actions = el('<div class="modal-actions"></div>');
+      actions = el('<div class="modal-actions"></div>');
       for (var i = 0; i < actList.length; i++) {
         (function (a) {
           var b = el('<button class="btn ' + (a.kind || '') + '" type="button">' + U.escapeHtml(a.label) + '</button>');
           b.addEventListener('click', function () {
-            AR.Bridge.haptic(a.kind === 'danger' ? 'warn' : 'light', $('modalCard'));
+            AR.Bridge.haptic(a.kind === 'danger' ? 'warn' : 'light', false);
             a.onClick && a.onClick(closeModal);
           });
           actions.appendChild(b);
@@ -6642,18 +7200,23 @@ var AR = window.AR || (window.AR = {});
       }
       card.appendChild(actions);
     }
+    root.appendChild(layerEl);
     root.hidden = false;
-    if (modalBarsRO) { try { modalBarsRO.disconnect(); } catch (e) { } modalBarsRO = null; }
-    card.__chromeStop = setupModalChrome(card, head, bodyNode, actions);
-    /**
-     * v0.2.0 修复：弹窗内容永远是原地替换（同一张卡片），
-     * 所以栈里只能留最后一个 —— 之前从「课程详情」再开「设置颜色」时，
-     * 选完颜色关闭只会弹掉一层，卡片变透明但没隐藏，
-     * 全屏遮罩留在地面上，点哪里都没反应。
-     */
-    modalStack.length = 0;
-    modalStack.push(opts);
-    playModal(root, card, 'in');
+    root.classList.remove('closing');
+    root.classList.add('open');
+    var chromeStop = setupModalChrome(card, head, bodyNode, actions);
+    var entry = {
+      opts: opts,
+      layerEl: layerEl,
+      scrimEl: scrimEl,
+      cardEl: card,
+      chromeStop: chromeStop,
+      parentFocus: parentFocus,
+      closeTimer: null
+    };
+    modalStack.push(entry);
+    syncTopModalId();
+    playModal(layerEl, card, 'in', scrimEl);
     try { card.focus({ preventScroll: true }); } catch (e) { }
     // 只震动、不再给卡片加视觉脉冲：脉冲的 scale 会和上面的进场动画抢 transform
     AR.Bridge.haptic('light', false);
@@ -6661,25 +7224,39 @@ var AR = window.AR || (window.AR = {});
 
   function closeModal() {
     var root = $('modalRoot');
-    if (root.hidden) { return false; }
-    var top = modalStack[modalStack.length - 1];
-    modalStack.pop();
-    /**
-     * U9：带 onClose 的弹窗（目前只有「新建类型」）被 ✕ / 遮罩 / 系统返回关掉时，
-     * 必须把"关闭"这件事交回调用方 —— 日程表单里新建类型，关掉后要回到那张
-     * 还填着标题/日期/时间的表单，而不是整层消失、内容全丢。
-     *
-     * 这条路径不走退场动画：onClose 里通常会立刻 openModal 出新表单，
-     * 若先播 out 再延时隐藏，新弹窗会被这层的退场动画和隐藏定时器盖掉。
-     */
+    if (!root || root.hidden || !modalStack.length) {
+      if (root) { root.hidden = true; root.classList.remove('open', 'closing'); }
+      return false;
+    }
+    var entry = modalStack.pop();
+    var top = entry.opts;
+    cancelModalInRaf(entry.layerEl);
+
+    /* 若底层弹窗对应的对象已被删掉等原因失效，静默一并回收，不露出空壳 */
+    while (modalStack.length > 0) {
+      var cand = modalStack[modalStack.length - 1];
+      if (cand.opts && typeof cand.opts.entityAlive === 'function') {
+        var alive = true;
+        try { alive = !!cand.opts.entityAlive(); } catch (e0) { alive = true; }
+        if (!alive) {
+          modalStack.pop();
+          disposeModalEntry(cand);
+          continue;
+        }
+      }
+      break;
+    }
+
     if (top && typeof top.onClose === 'function') {
-      if (modalCloseTimer) { clearTimeout(modalCloseTimer); modalCloseTimer = null; }
-      root.classList.remove('closing');
-      var mc0 = $('modalCard');
-      if (mc0 && mc0.__chromeStop) { try { mc0.__chromeStop(); } catch (e) { } mc0.__chromeStop = null; }
-      stopModalAnim(mc0);
-      stopModalAnim($('modalScrim'));
-      root.hidden = true;
+      disposeModalEntry(entry);
+      if (modalStack.length > 0) {
+        exposeTopModalEntry(entry.parentFocus);
+      } else {
+        if (!root.querySelector('.modal-layer')) {
+          root.classList.remove('open', 'closing');
+          root.hidden = true;
+        }
+      }
       try { top.onClose(); } catch (e) { console.error('弹窗 onClose 失败', e); }
       if (root.hidden && !modalStack.length) {
         var pf0 = modalPrevFocus; modalPrevFocus = null;
@@ -6687,16 +7264,20 @@ var AR = window.AR || (window.AR = {});
       }
       return true;
     }
-    playModal(root, $('modalCard'), 'out');
-    if (modalCloseTimer) { clearTimeout(modalCloseTimer); }
-    modalCloseTimer = setTimeout(function () {
-      modalCloseTimer = null;
-      root.classList.remove('closing');
-      var mc1 = $('modalCard');
-      stopModalAnim(mc1);
-      stopModalAnim($('modalScrim'));
-      if (!modalStack.length) {
-        if (mc1 && mc1.__chromeStop) { try { mc1.__chromeStop(); } catch (e) { } mc1.__chromeStop = null; }
+
+    if (modalStack.length > 0) {
+      exposeTopModalEntry(entry.parentFocus);
+    } else {
+      root.classList.remove('open');
+      root.classList.add('closing');
+    }
+    playModal(entry.layerEl, entry.cardEl, 'out', entry.scrimEl);
+    if (entry.closeTimer) { clearTimeout(entry.closeTimer); }
+    entry.closeTimer = setTimeout(function () {
+      entry.closeTimer = null;
+      disposeModalEntry(entry);
+      if (!modalStack.length && !root.querySelector('.modal-layer')) {
+        root.classList.remove('open', 'closing');
         root.hidden = true;
         var pf = modalPrevFocus; modalPrevFocus = null;
         restoreFocus(pf);
@@ -6705,9 +7286,17 @@ var AR = window.AR || (window.AR = {});
     return true;
   }
 
+  function closeAllModals() {
+    while (modalStack.length > 1) {
+      var under = modalStack.shift();
+      disposeModalEntry(under);
+    }
+    if (modalStack.length === 1) { closeModal(); }
+  }
+
   /**
    * v0.4.0：统一的危险操作二次确认。
-   *   confirmDanger({ title, sub, text, okLabel, hold, onOk })
+   *   confirmDanger({ title, sub, text, okLabel, hold, closeParent, onOk })
    * hold 传毫秒数时，确认按钮变成「按住 N 秒」（进度条）——
    * 用于不可逆 / 敏感对象（星标日程删除等）。onOk 只在真正确认后调用。
    */
@@ -6735,8 +7324,9 @@ var AR = window.AR || (window.AR = {});
       actions.push({
         label: opts.okLabel || '确认删除', kind: 'danger', onClick: function (c) {
           c();
-          AR.Bridge.haptic('warn', $('modalCard'));
+          AR.Bridge.haptic('warn', false);
           if (opts.onOk) { opts.onOk(); }
+          if (opts.closeParent && modalStack.length > 0) { closeModal(); }
         }
       });
     }
@@ -6759,8 +7349,9 @@ var AR = window.AR || (window.AR = {});
         if (!fired) {
           fired = true;
           closeModal();
-          AR.Bridge.haptic('warn', btn);
+          AR.Bridge.haptic('warn', false);
           if (opts.onOk) { opts.onOk(); }
+          if (opts.closeParent && modalStack.length > 0) { closeModal(); }
         }
         return;
       }
@@ -7091,9 +7682,8 @@ var AR = window.AR || (window.AR = {});
     var ebDelCourse = body.querySelector('#ebDelCourse');
     if (ebDelCourse) {
       ebDelCourse.addEventListener('click', function () {
-        AR.Bridge.haptic('warn', ebDelCourse);
-        closeModal();
-        deleteCourse(course.id);
+        AR.Bridge.haptic('warn', false);
+        deleteCourse(course.id, { closeParent: true });
       });
     }
 
@@ -7618,8 +8208,7 @@ var AR = window.AR || (window.AR = {});
     /** 调到另一天（v0.4.1a）：另开专用调课弹窗，用紧凑周表挑目标日 */
     var shiftAction = [{
       label: '调到另一天',
-      onClick: function (close) {
-        close();
+      onClick: function () {
         openCourseShiftModal(item);
       }
     }];
@@ -7630,6 +8219,10 @@ var AR = window.AR || (window.AR = {});
         + ' · ' + U.escapeHtml(item.periodLabel || ''),
       body: body,
       wide: true,
+      entityAlive: function () {
+        var c2 = AR.Store.courseById ? AR.Store.courseById(course.id) : null;
+        return !!(c2 && !c2.deletedAt);
+      },
       actions: [
         {
           /**
@@ -7641,8 +8234,7 @@ var AR = window.AR || (window.AR = {});
           label: (scope === 'once' && (hasOneOff || item.kind === 'moved-in')) ? '删除这一次课'
             : (scope === 'once' ? '取消这一天的课' : '删除这个每周时段'),
           kind: 'danger',
-          onClick: function (close) {
-            close();   // 先关编辑器，再弹确认（openModal 是原地替换）
+          onClick: function () {
             var onceOnly = scope === 'once';
             var isSingle = onceOnly && (hasOneOff || item.kind === 'moved-in');
             var dateKeyNow = U.dateKey(day);
@@ -7656,6 +8248,7 @@ var AR = window.AR || (window.AR = {});
                 : '这个每周时段的所有周都会删掉（其它星期/节次的时段不动）。'
                   + '5 秒内可撤销，之后也能在回收站恢复。',
               okLabel: isSingle ? '确认删除' : (onceOnly ? '取消这一天' : '确认删除'),
+              closeParent: true,
               onOk: function () {
                 var undoEntity = null, undoId = null, undoParent = null;
                 if (isSingle) {
@@ -7672,7 +8265,7 @@ var AR = window.AR || (window.AR = {});
                   AR.Store.removeOverride(item.override.id);
                   undoEntity = 'overrides'; undoId = item.override.id;
                 }
-                AR.Bridge.haptic('warn', $('modalCard'));
+                AR.Bridge.haptic('warn', false);
                 if (AR.Panels && AR.Panels.refreshAll) { AR.Panels.refreshAll(); }
                 else {
                   renderToday();
@@ -7749,7 +8342,7 @@ var AR = window.AR || (window.AR = {});
       }
     } else {
       body += '<div class="muted" style="margin-top:14px">课程名、颜色、单双周、本课备注等都能在「编辑课程」里改。</div>';
-      actions.push({ label: '编辑课程', kind: 'primary', onClick: function (close) { close(); openBlockEditor(item); } });
+      actions.push({ label: '编辑课程', kind: 'primary', onClick: function () { openBlockEditor(item); } });
       if (placeRaw) {
         actions.push({ label: '打开导航', onClick: openNav });
       }
@@ -7782,9 +8375,8 @@ var AR = window.AR || (window.AR = {});
       var delBar = el('<div style="margin-top:14px;padding-top:10px;border-top:1px solid var(--divider);display:flex;justify-content:flex-end">'
         + '<button class="chip-btn" type="button" style="color:var(--danger);border-color:transparent;background:transparent">删除这门课…</button></div>');
       delBar.querySelector('button').addEventListener('click', function () {
-        AR.Bridge.haptic('warn', delBar);
-        closeModal();
-        deleteCourse(item.course.id);
+        AR.Bridge.haptic('warn', false);
+        deleteCourse(item.course.id, { closeParent: true });
       });
       bodyBox.appendChild(delBar);
     }
@@ -7794,7 +8386,11 @@ var AR = window.AR || (window.AR = {});
       titleDot: courseColor,
       sub: opts.readOnly ? '课程详情 · 只读' : '课程详情',
       body: bodyBox,
-      actions: actions
+      actions: actions,
+      entityAlive: courseId ? function () {
+        var c2 = AR.Store.courseById ? AR.Store.courseById(courseId) : null;
+        return !!(c2 && !c2.deletedAt);
+      } : null
     });
   }
 
@@ -7862,13 +8458,14 @@ var AR = window.AR || (window.AR = {});
    * 删掉整门课：先二次确认，再走 AR.Store.removeCourse（课程 + 时段 + 单次调整 + 墓碑）。
    * v0.4.0 修复：以前这里直接删、没有确认，课程也没进 tombstones（导入时会被旧存档复活）。
    */
-  function deleteCourse(courseId) {
+  function deleteCourse(courseId, opts) {
     var c = null;
     for (var i = 0; i < S.courses.length; i++) { if (S.courses[i].id === courseId) { c = S.courses[i]; } }
     confirmDanger({
       title: '删除这门课？', sub: c ? c.name : '',
       text: '这门课的所有时段和单次调整会一起删掉，删了就找不回来了。',
       okLabel: '确认删除',
+      closeParent: !!(opts && opts.closeParent),
       onOk: function () {
         if (AR.Store.removeCourse) { AR.Store.removeCourse(courseId); }
         AR.Bridge.haptic('warn', $('zoneNext'));
@@ -7980,7 +8577,7 @@ var AR = window.AR || (window.AR = {});
       actions: [
         {
           // v0.2.0：时间 / 节次本身也能改（写回这门课的排课）
-          label: '编辑时间 / 节次', onClick: function (close) { close(); openBlockEditor(item, { focus: 'time' }); }
+          label: '编辑时间 / 节次', onClick: function () { openBlockEditor(item, { focus: 'time' }); }
         },
         {
           label: '添加到系统日历', kind: 'primary', onClick: function () {
@@ -8383,43 +8980,52 @@ var AR = window.AR || (window.AR = {});
       + '<span class="er-name">编辑…</span>'
       + '<span class="er-meta">改文字 / 课程 / 布置日 / 截止日</span></button>');
     rowEdit.addEventListener('click', function () {
-      AR.Bridge.haptic('light', rowEdit);
-      closeModal();
+      AR.Bridge.haptic('light', false);
       openHomeworkEdit(task);
     });
     var rowDue = el('<button class="export-row" type="button">'
       + '<span class="er-name">设截止日…</span>'
       + '<span class="er-meta">' + (task.due ? ('现在是 ' + U.escapeHtml(task.due)) : '现在没有截止日') + '</span></button>');
     rowDue.addEventListener('click', function () {
-      AR.Bridge.haptic('light', rowDue);
-      closeModal();
+      AR.Bridge.haptic('light', false);
       openHomeworkDue(task);
     });
     var rowDel = el('<button class="export-row danger" type="button">'
       + '<span class="er-name">删除</span>'
       + '<span class="er-meta">备注里那一行不会动，删掉也不会再自动长回来</span></button>');
     rowDel.addEventListener('click', function () {
-      AR.Bridge.haptic('warn', rowDel);
-      closeModal();
-      deleteHomework(task);
+      AR.Bridge.haptic('warn', false);
+      deleteHomework(task, { closeParent: true });
     });
     list.appendChild(rowEdit);
     list.appendChild(rowDue);
     list.appendChild(rowDel);
     body.appendChild(list);
-    openModal({ title: '这条作业', sub: task.text || '', body: body });
+    openModal({
+      title: '这条作业',
+      sub: task.text || '',
+      body: body,
+      onResume: function () {
+        var dm = rowDue.querySelector('.er-meta');
+        if (dm) { dm.textContent = task.due ? ('现在是 ' + task.due) : '现在没有截止日'; }
+      },
+      entityAlive: function () {
+        return !task.deletedAt;
+      }
+    });
   }
 
   /** 删除一条作业（软删除 + 撤销） */
-  function deleteHomework(task) {
+  function deleteHomework(task, opts) {
     if (!task) { return; }
     confirmDanger({
       title: '删除这条作业？', sub: task.text || '',
       text: '删了可以在回收站里找回；备注里那一行不被改动。',
       okLabel: '确认删除',
+      closeParent: !!(opts && opts.closeParent),
       onOk: function () {
         AR.Store.removeTask(task.id);
-        AR.Bridge.haptic('warn', $('modalCard'));
+        AR.Bridge.haptic('warn', false);
         refreshHomework();
         toastUndo('已删除作业：' + (task.text || ''), '撤销', function () {
           AR.Store.restore('tasks', task.id);
@@ -8942,8 +9548,19 @@ var AR = window.AR || (window.AR = {});
   }
 
   var _gridRowAnimOk = null;
+  function isSafariWebKit() {
+    try {
+      var ua = (typeof navigator !== 'undefined' && navigator.userAgent) ? navigator.userAgent : '';
+      return /AppleWebKit/i.test(ua) && !/Chrom(?:e|ium)|Edg|OPR|Android/i.test(ua);
+    } catch (e) { return false; }
+  }
+
   function supportsGridRowTransition() {
     if (_gridRowAnimOk !== null) { return _gridRowAnimOk; }
+    if (isSafariWebKit()) {
+      _gridRowAnimOk = false;
+      return false;
+    }
     if (typeof CSS === 'undefined' || !CSS.supports || !CSS.supports('grid-template-rows', '0fr')) {
       _gridRowAnimOk = false;
       return false;
@@ -9262,7 +9879,7 @@ var AR = window.AR || (window.AR = {});
       body: body,
       actions: [
         {
-          label: '编辑目标', onClick: function (close) { close(); openLongTaskEdit(cur); }
+          label: '编辑目标', onClick: function () { openLongTaskEdit(cur); }
         },
         {
           label: '保存', kind: 'primary', onClick: function (close) {
@@ -11083,6 +11700,7 @@ var AR = window.AR || (window.AR = {});
     pill.style.width = from.w + 'px';
     pill.style.height = from.h + 'px';
     void pill.offsetWidth;               // 让浏览器拿"起点"当第一帧
+    var wk = isSafariWebKit();
     var anim = pill.animate(
       [
         { transform: fx, top: from.y + 'px', width: from.w + 'px', height: from.h + 'px' },
@@ -11091,12 +11709,17 @@ var AR = window.AR || (window.AR = {});
       {
         duration: dur,
         easing: AR.Motion ? AR.Motion.ease('emphasized') : 'cubic-bezier(.05,.70,.10,1)',
-        fill: 'none'
+        fill: wk ? 'both' : 'none'
       }
     );
     writePill(pill, to);                 // 落位（动画盖在上面播）
     pill.__anim = anim;
-    anim.onfinish = function () { if (pill.__anim === anim) { pill.__anim = null; } };
+    anim.onfinish = function () {
+      if (pill.__anim === anim) {
+        pill.__anim = null;
+        if (wk) { try { anim.cancel(); } catch (e) { } }
+      }
+    };
     return anim;
   }
 
@@ -11384,7 +12007,8 @@ var AR = window.AR || (window.AR = {});
         });
       })(toggles[tg]);
     }
-    $('modalScrim').addEventListener('click', closeModal);
+    var initScrim = $('modalScrim');
+    if (initScrim) { initScrim.addEventListener('click', closeModal); }
 
     // 冲突检测：右上角按钮 → 弹窗看清单（不再占一整块面板）
     var ctBtn = $('btnConflicts');
@@ -11557,7 +12181,7 @@ var AR = window.AR || (window.AR = {});
 
   /**
    * v0.4.1c：弹窗玻璃的可调参数（长按底部「设置」→ 开发者模式 → 弹窗玻璃）。
-   * 默认：内容层 88% / 覆盖层 深色 34% 浅色 36% / 覆盖层模糊 14px。写在 body 行内变量上，CSS 直接吃。
+   * 默认：内容层 88% / 覆盖层 深色 34% 浅色 36% / 覆盖层轻磨砂 9px。写在 body 行内变量上，CSS 直接吃。
    */
   function applyModalTuning() {
     if (typeof document === 'undefined' || !document.body) { return; }
@@ -11568,7 +12192,7 @@ var AR = window.AR || (window.AR = {});
     var dark = effectiveDark();
     bs.setProperty('--modal-card-a', String(ap.modalCardA == null ? 0.88 : ap.modalCardA));
     bs.setProperty('--modal-bar-a', String(ap.modalBarA == null ? (dark ? 0.34 : 0.36) : ap.modalBarA));
-    bs.setProperty('--modal-bar-blur', (ap.modalBarBlur == null ? 14 : Number(ap.modalBarBlur)) + 'px');
+    bs.setProperty('--modal-bar-blur', (ap.modalBarBlur == null ? 9 : Number(ap.modalBarBlur)) + 'px');
   }
 
   function applyTheme() {
@@ -11631,9 +12255,6 @@ var AR = window.AR || (window.AR = {});
     bs.setProperty('--bg-grad-b', hexA(accent, dark ? 0.14 : 0.12));
     // 用户明确要求主按钮保持纯白文字
     bs.setProperty('--accent-contrast', '#ffffff');
-    // 背景柔光斑跟着主题色走，毛玻璃后面才有对应的色相（暗色下更亮一点）
-    bs.setProperty('--blob-a', hexA(accent, dark ? 0.30 : 0.26));
-    bs.setProperty('--blob-b', hexA(accent, dark ? 0.20 : 0.16));
   }
 
   /* ══════════════════════════════════════════════════════════════
@@ -11656,8 +12277,7 @@ var AR = window.AR || (window.AR = {});
   var THEME_TWEEN_TOKENS = ['--bg-base', '--bg-subtle', '--glass-surface', '--glass-card',
     '--glass-modal', '--glass-border', '--glass-stroke', '--divider',
     '--text-primary', '--text-secondary', '--text-tertiary',
-    '--bg-grad-a', '--bg-grad-b',
-    '--blob-a', '--blob-b', '--blob-c'];
+    '--bg-grad-a', '--bg-grad-b'];
 
   var themeTween = null;        // { raf, from, to, t0, dur }
   var colorProbe = null;        // 专门用来把 calc()/hex 之类解析成 rgba 的探针元素
@@ -11717,7 +12337,7 @@ var AR = window.AR || (window.AR = {});
     clearInlineThemeTokens();
   }
 
-  /** 清掉逐帧插值留下的行内令牌（含 --blob-a/b，它们本该由 applyAccentInline 管） */
+  /** 清掉逐帧插值留下的行内令牌（含 --bg-grad-a/b，它们本该由 applyAccentInline 管） */
   function clearInlineThemeTokens() {
     for (var j = 0; j < THEME_TWEEN_TOKENS.length; j++) {
       document.body.style.removeProperty(THEME_TWEEN_TOKENS[j]);
@@ -11752,8 +12372,7 @@ var AR = window.AR || (window.AR = {});
     '--glass-border', '--glass-stroke', '--shadow-card', '--shadow-panel', '--shadow-modal',
     '--text-primary', '--text-secondary', '--text-tertiary', '--divider',
     '--accent', '--accent-2', '--accent-soft', '--accent-glow', '--accent-contrast',
-    '--bg-grad-a', '--bg-grad-b',
-    '--blob-a', '--blob-b', '--blob-c'];
+    '--bg-grad-a', '--bg-grad-b'];
 
   var themeInk = null;      // 正在扩散的"墨滴"层
   var themeSnap = null;     // 铺在下面的旧主题快照
@@ -12521,14 +13140,13 @@ var AR = window.AR || (window.AR = {});
   }
 
   /**
-   * 背景样式（v0.5.2）：色块 / 纯色 / 主题色渐变。
-   * 只往 body 上挂 data-bg，样式全交给 app.css 两条规则 ——
-   * 这样切主题色 / 深浅色时不用重跑（渐变用的是 --accent-* 变量）。
+   * 背景样式：纯色（默认）/ 主题色渐变。
+   * 只往 body 上挂 data-bg，样式全交给 app.css ——
+   * 这样切主题色 / 深浅色时不用重跑（渐变用的是 --bg-grad-* / --accent-* 变量）。
    */
   function applyBgStyle() {
     if (typeof document === 'undefined' || !document.body) { return; }
-    var v = appearanceCfg().bgStyle || 'gradient';
-    if (v !== 'plain' && v !== 'gradient') { document.body.removeAttribute('data-bg'); return; }
+    var v = appearanceCfg().bgStyle === 'gradient' ? 'gradient' : 'plain';
     document.body.setAttribute('data-bg', v);
   }
 
@@ -13164,6 +13782,10 @@ var AR = window.AR || (window.AR = {});
     deleteCourse: deleteCourse,
     openTypeManage: openTypeManage,
     confirmDanger: confirmDanger,
+    closeModal: closeModal,
+    closeAllModals: closeAllModals,
+    wrapAccordion: wrapAccordion,
+    animateAccordion: animateAccordion,
     toastUndo: toastUndo,
     devApply: devApply,
     devFlags: devFlags,
@@ -14175,9 +14797,17 @@ var AR = window.AR || (window.AR = {});
   }
   function tkRecCloseDetail(row) {
     var d = row.__tkRecDetail;
-    if (d && d.parentNode) { d.parentNode.removeChild(d); }
     row.__tkRecDetail = null;
     tkRecSetArrow(row, false);
+    if (!d) { return; }
+    if (d.classList && d.classList.contains('ar-acc')) {
+      animateAccordion(d, false);
+      setTimeout(function () {
+        if (d.parentNode) { d.parentNode.removeChild(d); }
+      }, 360);
+    } else if (d.parentNode) {
+      d.parentNode.removeChild(d);
+    }
   }
   /**
    * 给「最近记录」容器绑一次事件委托。
@@ -14190,20 +14820,36 @@ var AR = window.AR || (window.AR = {});
     container.addEventListener('click', function (ev) {
       var target = ev.target;
       if (!target || !target.closest) { return; }
-      /* v0.5.1c：展开 / 收起「全部记录」——和单条展开是两件事 */
+      /* v0.5.1c：展开 / 收起「全部记录」——优先走 .ar-acc 抽屉过渡，兼容回调降级 */
       var allBtn = target.closest('[data-rec-all]');
       var cutBtn = target.closest('[data-rec-collapse]');
       if (allBtn || cutBtn) {
         var taskA = getTask();
         if (taskA && taskA.id) {
-          TK_REC_SHOW_ALL[taskA.id] = !!allBtn;
+          var expandAll = !!allBtn;
+          TK_REC_SHOW_ALL[taskA.id] = expandAll;
+          var moreAcc = container.querySelector('[data-rec-more-acc]');
+          var toggleEl = allBtn || cutBtn;
+          if (moreAcc && toggleEl) {
+            if (expandAll) {
+              toggleEl.removeAttribute('data-rec-all');
+              toggleEl.setAttribute('data-rec-collapse', '1');
+              toggleEl.textContent = '收起（只看最近 3 天）';
+            } else {
+              toggleEl.removeAttribute('data-rec-collapse');
+              toggleEl.setAttribute('data-rec-all', '1');
+              toggleEl.textContent = toggleEl.getAttribute('data-more-label') || '展开全部记录';
+            }
+            animateAccordion(moreAcc, expandAll, { reveal: true });
+            return;
+          }
           if (typeof onToggleAll === 'function') { onToggleAll(); }
         }
         return;
       }
       if (target.closest('button')) { return; }   /* 撤销 / ✕ 删掉不触发展开 */
       var row = target.closest('[data-rec-expand]');
-      if (!row || row.parentNode !== container) { return; }
+      if (!row || !container.contains(row) || target.closest('.tk-rec-detail')) { return; }
       if (row.__tkRecDetail) { tkRecCloseDetail(row); return; }   /* 再点收起 */
       var task = getTask();
       if (!task) { return; }
@@ -14230,9 +14876,11 @@ var AR = window.AR || (window.AR = {});
       }
       if (!entries.length) { return; }
       var detail = tkRecDetailBlock(entries, getUnit(task));
-      row.__tkRecDetail = detail;
-      container.insertBefore(detail, row.nextSibling);
+      var detailAcc = wrapAccordion(detail, false);
+      row.__tkRecDetail = detailAcc;
+      row.parentNode.insertBefore(detailAcc, row.nextSibling);
       tkRecSetArrow(row, true);
+      animateAccordion(detailAcc, true, { reveal: true });
       if (AR.Bridge && AR.Bridge.haptic) { AR.Bridge.haptic('light', row); }
     });
   }
@@ -14240,7 +14888,7 @@ var AR = window.AR || (window.AR = {});
   /** v0.5.1c：哪些任务点了「展开全部记录」（只存内存，弹窗关掉就复位） */
   var TK_REC_SHOW_ALL = {};
 
-  /** 最近记录（按天倒序，默认 3 行；点一行展开当天详情；底部可展开全部） */
+  /** 最近记录（按天倒序，默认 3 行；点一行展开当天详情；底部可展开全部并走统一抽屉动画） */
   function tkRecList(t) {
     /* 按天聚合：同时记条数与金额 —— 有目标单位的任务要显示 +1.6 小时，而不是 +1 次 */
     var hasUnit = !!(t && t.goal && t.goal.unit);
@@ -14261,22 +14909,26 @@ var AR = window.AR || (window.AR = {});
       if (!hasUnit) { return '+' + d.n + ' 次'; }
       return '+' + a + ' ' + U.escapeHtml(unit);
     }
-    var showAll = !!TK_REC_SHOW_ALL[t.id];
-    var shownDays = showAll ? days : days.slice(0, 3);
-    var totalEntries = 0;
-    days.forEach(function (k) { totalEntries += byDay[k].n; });
-    var html = shownDays.map(function (k) {
+    function renderDayRow(k) {
       return '<div class="tk-rec" data-rec-expand="1" data-rec-day="' + U.escapeHtml(k)
         + '" style="cursor:pointer">'
         + tkRecArrowSpan()
         + '<span class="tk-rn">' + tkRelDay(k) + ' · ' + amtText(byDay[k]) + '</span>'
         + '<button class="tk-rx undo" data-reck="' + U.escapeHtml(k) + '">撤销</button></div>';
-    }).join('');
-    if (showAll) {
-      html += '<div class="tk-rech-more" data-rec-collapse="1" style="cursor:pointer">收起（只看最近 3 天）</div>';
-    } else if (days.length > 3) {
-      html += '<div class="tk-rech-more" data-rec-all="1" style="cursor:pointer">展开全部记录（'
-        + days.length + ' 天 · ' + totalEntries + ' 笔）</div>';
+    }
+    var showAll = !!TK_REC_SHOW_ALL[t.id];
+    var totalEntries = 0;
+    days.forEach(function (k) { totalEntries += byDay[k].n; });
+    var html = days.slice(0, 3).map(renderDayRow).join('');
+    if (days.length > 3) {
+      var extraHtml = days.slice(3).map(renderDayRow).join('');
+      var moreLabel = '展开全部记录（' + days.length + ' 天 · ' + totalEntries + ' 笔）';
+      html += '<div class="ar-acc' + (showAll ? ' is-open' : '') + '" data-rec-more-acc="1" data-open="'
+        + (showAll ? '1' : '0') + '"' + (showAll ? '' : ' hidden') + '><div class="ar-acc-in">'
+        + extraHtml + '</div></div>';
+      html += '<div class="tk-rech-more" data-more-label="' + U.escapeHtml(moreLabel) + '" '
+        + (showAll ? 'data-rec-collapse="1"' : 'data-rec-all="1"') + ' style="cursor:pointer">'
+        + (showAll ? '收起（只看最近 3 天）' : moreLabel) + '</div>';
     }
     return html;
   }
@@ -14381,16 +15033,21 @@ var AR = window.AR || (window.AR = {});
 
     openModal({
       title: '任务详情', sub: cur.text || '', body: body, wide: true,
+      onResume: function () { paintTop(); paintRecs(); },
+      entityAlive: function () {
+        var live = AR.Store.todoById ? AR.Store.todoById(cur.id) : null;
+        return !!(live && !live.deletedAt);
+      },
       actions: [
-        { label: '编辑', onClick: function (close) { close(); openTaskEdit(cur); } },
+        { label: '编辑', onClick: function () { openTaskEdit(cur); } },
         {
           label: '删除', kind: 'danger',
-          onClick: function (close) {
-            close();
+          onClick: function () {
             confirmDanger({
               title: '删除这条任务？', sub: cur.text || '',
               text: '任务会进回收站（可恢复），记录也一并保留。',
               okLabel: '删除',
+              closeParent: true,
               onOk: function () {
                 AR.Store.todoRemove(cur.id);
                 if (AR.UI.refreshTasks) { AR.UI.refreshTasks(); }
@@ -14843,12 +15500,12 @@ var AR = window.AR || (window.AR = {});
     if (!isNew) {
       acts.unshift({
         label: '删除', kind: 'danger',
-        onClick: function (close) {
-          close();
+        onClick: function () {
           confirmDanger({
             title: '删除这条任务？', sub: src.text || '',
             text: '任务会进回收站（可恢复），它的记录也一并保留。',
             okLabel: '删除',
+            closeParent: true,
             onOk: function () {
               AR.Store.todoRemove(src.id);
               AR.UI.refreshTasks();

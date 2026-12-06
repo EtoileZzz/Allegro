@@ -17,11 +17,22 @@
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>0.5.8b</string>
+    <string>0.5.8c</string>
     <key>CFBundleVersion</key>
-    <string>0.5.8b</string>
+    <string>0.5.8c</string>
     <key>LSMinimumSystemVersion</key>
-    <string>10.15</string>
+    <string>11.0</string>
+    <key>CFBundleURLTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleURLName</key>
+            <string>com.etoilezzz.allegro</string>
+            <key>CFBundleURLSchemes</key>
+            <array>
+                <string>allegro</string>
+            </array>
+        </dict>
+    </array>
     <key>NSHighResolutionCapable</key>
     <true/>
     <key>NSSupportsAutomaticGraphicsSwitching</key>

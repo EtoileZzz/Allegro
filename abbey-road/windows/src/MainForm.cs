@@ -27,6 +27,11 @@ namespace Allegro
         private bool _trayIconOwned;     // false when the icon is a shared SystemIcons one
         private bool _reallyExit;        // set by the tray "退出" item -> close for real
         private bool _trayHintShown;     // the "minimized to tray" balloon is shown only once
+        private WidgetForm _widgetForm;
+        private ToolStripMenuItem _miWidgetShow;
+        private ToolStripMenuItem _miWidgetKind;
+        private ToolStripMenuItem _miWidgetLock;
+        private ToolStripMenuItem _miWidgetPass;
 
         public MainForm(string[] args)
         {
@@ -78,7 +83,30 @@ namespace Allegro
                 ContextMenuStrip menu = new ContextMenuStrip();
                 menu.Items.Add("打开", null, delegate { ShowMainWindow(); });
                 menu.Items.Add("立即同步", null, delegate { RequestSync(); });
+                menu.Items.Add(new ToolStripSeparator());
+                _miWidgetShow = new ToolStripMenuItem("显示桌面贴片", null, delegate {
+                    EnsureWidgetForm();
+                    _widgetForm.ToggleEnabled();
+                });
+                _miWidgetKind = new ToolStripMenuItem("切换贴片模式（聚焦）", null, delegate {
+                    EnsureWidgetForm();
+                    _widgetForm.CycleKind();
+                });
+                _miWidgetLock = new ToolStripMenuItem("锁定贴片位置", null, delegate {
+                    EnsureWidgetForm();
+                    _widgetForm.ToggleLocked();
+                });
+                _miWidgetPass = new ToolStripMenuItem("鼠标穿透（防误触）", null, delegate {
+                    EnsureWidgetForm();
+                    _widgetForm.ToggleClickThrough();
+                });
+                menu.Items.Add(_miWidgetShow);
+                menu.Items.Add(_miWidgetKind);
+                menu.Items.Add(_miWidgetLock);
+                menu.Items.Add(_miWidgetPass);
+                menu.Items.Add(new ToolStripSeparator());
                 menu.Items.Add("退出", null, delegate { ExitForReal(); });
+                menu.Opening += delegate { SyncWidgetTrayMenu(); };
 
                 _trayIcon = LoadTrayIcon(out _trayIconOwned);
                 _tray = new NotifyIcon();
@@ -190,6 +218,12 @@ namespace Allegro
         {
             try
             {
+                if (_widgetForm != null)
+                {
+                    _widgetForm.Close();
+                    _widgetForm.Dispose();
+                    _widgetForm = null;
+                }
                 if (_tray != null)
                 {
                     ContextMenuStrip menu = _tray.ContextMenuStrip;
@@ -219,8 +253,84 @@ namespace Allegro
                 Native.SetDarkTitleBar(Handle, dark);
                 Native.SetCaptionColor(Handle, dark);
                 BackColor = dark ? Color.FromArgb(14, 17, 22) : Color.White;
+                if (_widgetForm != null) { _widgetForm.SetDarkTheme(dark); }
             }
             catch (Exception) { }
+        }
+
+        internal WidgetForm EnsureWidgetForm()
+        {
+            if (_widgetForm == null || _widgetForm.IsDisposed)
+            {
+                _widgetForm = new WidgetForm(delegate { ShowMainWindow(); }, delegate { SyncWidgetTrayMenu(); });
+                _widgetForm.SetDarkTheme(_dark);
+            }
+            return _widgetForm;
+        }
+
+        internal void SyncWidgetTrayMenu()
+        {
+            try
+            {
+                if (_widgetForm == null || _miWidgetShow == null) { return; }
+                WinWidgetConfig c = _widgetForm.CurrentConfig();
+                _miWidgetShow.Checked = c.enabled;
+                string kLabel = c.kind == "next" ? "最近的课" : (c.kind == "today" ? "今日课程" : "聚焦");
+                _miWidgetKind.Text = "切换贴片模式（" + kLabel + "）";
+                _miWidgetLock.Checked = c.locked;
+                _miWidgetPass.Checked = c.clickThrough;
+            }
+            catch (Exception) { }
+        }
+
+        public string SyncWinWidgetPayload(string json)
+        {
+            try
+            {
+                WidgetForm wf = EnsureWidgetForm();
+                wf.UpdatePayload(json);
+                WinWidgetConfig c = wf.CurrentConfig();
+                if (_selfTestPath == null && c.enabled && c.autoShow && !wf.Visible)
+                {
+                    wf.Show();
+                }
+                return "{\"ok\":true,\"count\":" + (wf.Visible ? "1" : "0") + "}";
+            }
+            catch (Exception ex)
+            {
+                return "{\"ok\":false,\"count\":0,\"error\":\"" + (ex.Message ?? "").Replace("\"", "'") + "\"}";
+            }
+        }
+
+        public string SetWinWidgetConfig(string json)
+        {
+            try
+            {
+                WidgetForm wf = EnsureWidgetForm();
+                wf.UpdateConfigJson(json);
+                return wf.GetConfigJson();
+            }
+            catch (Exception) { return "{}"; }
+        }
+
+        public string GetWinWidgetConfig()
+        {
+            try
+            {
+                WidgetForm wf = EnsureWidgetForm();
+                return wf.GetConfigJson();
+            }
+            catch (Exception) { return "{}"; }
+        }
+
+        public string WinWidgetDiagnostics()
+        {
+            try
+            {
+                WidgetForm wf = EnsureWidgetForm();
+                return wf.GetDiagnosticsJson();
+            }
+            catch (Exception) { return "{}"; }
         }
 
         /// <summary>网页要求关闭毛玻璃时（设置里选了"关闭"）。</summary>
@@ -319,6 +429,15 @@ namespace Allegro
 
                 _bridge = new WebBridge(this, core);
                 core.WebMessageReceived += _bridge.OnMessage;
+                if (_selfTestPath == null)
+                {
+                    WidgetForm wf = EnsureWidgetForm();
+                    if (wf.CurrentConfig().enabled && wf.CurrentConfig().autoShow && !wf.Visible)
+                    {
+                        wf.Show();
+                    }
+                    SyncWidgetTrayMenu();
+                }
                 core.NavigationCompleted += delegate(object s, CoreWebView2NavigationCompletedEventArgs args)
                 {
                     Log.Write("NavigationCompleted success=" + args.IsSuccess + " status=" + args.WebErrorStatus

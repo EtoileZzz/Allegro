@@ -160,7 +160,7 @@
     return n;
   }
 
-  /** 当天作业：从布置日起每天提醒，直到勾掉（v0.5.1c 按用户选择 B） */
+  /** 当天作业：从布置日起每天提醒，按逾期/今日/更早排序 */
   function assignmentsFor(day) {
     var key = AR.Util.dateKey(day);
     var floorKey = AR.Util.dateKey(AR.Util.addDays(day, -30));
@@ -172,9 +172,47 @@
       if (!a || a.deletedAt || a.done) { continue; }
       var dk = String(a.date || '');
       if (!dk || dk > key || dk < floorKey) { continue; }
-      out.push({ id: a.id, text: a.text || '作业', day: dk });
+      var due = a.dueDate || '';
+      var overdue = !!(due && due < key);
+      var dueToday = !!(due && due === key);
+      out.push({
+        id: a.id, text: a.text || '作业', day: dk,
+        courseId: a.courseId || '', dueDate: due,
+        overdue: overdue, dueToday: dueToday,
+        rank: overdue ? 0 : (dueToday ? 1 : (dk === key ? 2 : 3))
+      });
     }
+    out.sort(function (a, b) {
+      if (a.rank !== b.rank) { return a.rank - b.rank; }
+      return String(a.day).localeCompare(String(b.day));
+    });
     return out;
+  }
+
+  /** 是否处在夜间免打扰窗口内（默认 23:00–07:30；7:30 整点允许唤醒通过） */
+  function inQuietWindow(hmStr, dl) {
+    if (!dl || dl.quietEnabled === false) { return false; }
+    var mCur = /^(\d{1,2}):(\d{2})$/.exec(String(hmStr || ''));
+    if (!mCur) { return false; }
+    var curMin = Number(mCur[1]) * 60 + Number(mCur[2]);
+    var ms = /^(\d{1,2}):(\d{2})$/.exec(String(dl.quietStart || '23:00'));
+    var me = /^(\d{1,2}):(\d{2})$/.exec(String(dl.quietEnd || '07:30'));
+    var sMin = ms ? (Number(ms[1]) * 60 + Number(ms[2])) : (23 * 60);
+    var eMin = me ? (Number(me[1]) * 60 + Number(me[2])) : (7 * 60 + 30);
+    if (sMin === eMin) { return false; }
+    if (sMin > eMin) { return curMin >= sMin || curMin < eMin; }
+    return curMin >= sMin && curMin < eMin;
+  }
+
+  function hmOfMs(ms) {
+    var dt = new Date(ms);
+    return pad2(dt.getHours()) + ':' + pad2(dt.getMinutes());
+  }
+
+  function clipTxt(s, maxLen) {
+    s = String(s || '').replace(/\s+/g, ' ').trim();
+    if (!s || s.length <= maxLen) { return s; }
+    return s.slice(0, Math.max(1, maxLen - 1)) + '…';
   }
 
   /** 当天的课（真实课程，不是日程） */
@@ -187,7 +225,7 @@
     } catch (e) { return []; }
   }
 
-  /** 当天手动加的日程 */
+  /** 当天未归档日程（含星标/类型标记） */
   function dayEvents(day) {
     var key = AR.Util.dateKey(day);
     var st = null;
@@ -198,9 +236,17 @@
       var ev = list[i];
       if (!ev || ev.deletedAt || ev.archived) { continue; }
       if (String(ev.date || '') !== key) { continue; }
-      out.push({ text: ev.title || '日程', start: ev.start || '' });
+      var isExam = (ev.type === 'exam') || (ev.type === 'quiz');
+      out.push({
+        id: ev.id, text: ev.title || '日程', start: ev.start || '', end: ev.end || '',
+        type: ev.type || '', star: !!ev.star, isExam: isExam, place: ev.location || ''
+      });
     }
-    out.sort(function (a, b) { return String(a.start).localeCompare(String(b.start)); });
+    out.sort(function (a, b) {
+      if (a.isExam !== b.isExam) { return a.isExam ? -1 : 1; }
+      if (a.star !== b.star) { return a.star ? -1 : 1; }
+      return String(a.start).localeCompare(String(b.start));
+    });
     return out;
   }
 
@@ -249,31 +295,126 @@
     return parts.join(' · ');
   }
 
+  /** 时段感知智能简报生成（早间速览 / 午后推进 / 晚间收尾 + 明日预告） */
+  function buildSmartBriefing(hmStr, snap, sharedPend, hw, dl, tomorrowSnap, skipTasks, allDone) {
+    var mHm = /^(\d{1,2}):(\d{2})$/.exec(String(hmStr || '08:00'));
+    var hmMin = mHm ? (Number(mHm[1]) * 60 + Number(mHm[2])) : 480;
+    var period = hmMin < (11 * 60 + 30) ? 'morning' : (hmMin < (18 * 60) ? 'afternoon' : 'evening');
+    var maxLines = Math.max(1, (dl && dl.maxPerNotify) || 3);
+
+    var remClasses = (snap.classes || []).filter(function (c) {
+      if (period === 'morning') { return true; }
+      if (typeof c.endMin === 'number') { return c.endMin > hmMin; }
+      return true;
+    });
+    var exams = (snap.events || []).filter(function (e) { return e.isExam || e.star; });
+    var urgentHw = (hw || []).filter(function (h) { return h.overdue || h.dueToday; });
+
+    /* 没大事时按模式静默（晚间若有明日早课仍预报） */
+    var tomClasses = (tomorrowSnap && tomorrowSnap.classes) || [];
+    var tomExams = ((tomorrowSnap && tomorrowSnap.events) || []).filter(function (e) { return e.isExam || e.star; });
+    var hasMorningTomorrow = period === 'evening' && dl.includeEvents && (tomClasses.length > 0 || tomExams.length > 0);
+    var hasUrgentOrPend = (!skipTasks && (sharedPend.length > 0 || hw.length > 0)) || exams.length > 0 || (dl.includeEvents && remClasses.length > 0);
+
+    if (!hasUrgentOrPend && !hasMorningTomorrow && !(allDone && dl.mode === 'always')) {
+      return null;
+    }
+
+    var titleParts = [];
+    var bodyParts = [];
+
+    if (period === 'morning') {
+      titleParts.push('早安');
+      if (dl.includeEvents && remClasses.length) { titleParts.push(remClasses.length + ' 节课'); }
+      if (exams.length) { titleParts.push(exams.length + ' 场考试'); }
+      else if (sharedPend.length) { titleParts.push(sharedPend.length + ' 项任务'); }
+      if (hw.length) { titleParts.push(hw.length + ' 项作业'); }
+
+      if (dl.includeEvents && remClasses.length) {
+        var c0 = remClasses[0];
+        var loc0 = c0.location && c0.location.raw ? ('(' + clipTxt(c0.location.raw, 10) + ')') : '';
+        bodyParts.push('首节 ' + (c0.start || '') + ' ' + clipTxt(c0.course && c0.course.name, 12) + loc0);
+      }
+      if (exams.length) {
+        var e0 = exams[0];
+        bodyParts.push((e0.start ? (e0.start + ' ') : '') + clipTxt(e0.text, 14));
+      }
+      if (!skipTasks && urgentHw.length) {
+        bodyParts.push((urgentHw[0].overdue ? '已逾期：' : '今日截止：') + clipTxt(urgentHw[0].text, 14));
+      } else if (!skipTasks && sharedPend.length) {
+        bodyParts.push(linesOf(sharedPend, Math.min(2, maxLines)));
+      } else if (!skipTasks && hw.length) {
+        bodyParts.push('作业：' + clipTxt(hw[0].text, 14));
+      }
+    } else if (period === 'afternoon') {
+      if (dl.includeEvents && remClasses.length) { titleParts.push('下午还有 ' + remClasses.length + ' 节课'); }
+      else { titleParts.push('午后进度'); }
+      var todoCnt = (!skipTasks ? (sharedPend.length + hw.length) : 0);
+      if (todoCnt) { titleParts.push(todoCnt + ' 项待办'); }
+      else if (exams.length) { titleParts.push(exams[0].text); }
+
+      if (dl.includeEvents && remClasses.length) {
+        var rc0 = remClasses[0];
+        var rloc0 = rc0.location && rc0.location.raw ? ('(' + clipTxt(rc0.location.raw, 10) + ')') : '';
+        bodyParts.push((rc0.start || '') + ' ' + clipTxt(rc0.course && rc0.course.name, 12) + rloc0);
+      }
+      if (!skipTasks && urgentHw.length) {
+        bodyParts.push('优先：' + clipTxt(urgentHw[0].text, 14) + (urgentHw[0].overdue ? '(逾期)' : '(今日截止)'));
+      } else if (!skipTasks && sharedPend.length) {
+        bodyParts.push('待做：' + linesOf(sharedPend, Math.min(2, maxLines)));
+      } else if (!skipTasks && hw.length) {
+        bodyParts.push('作业：' + clipTxt(hw[0].text, 14));
+      }
+    } else {
+      var eveningPend = !skipTasks ? (sharedPend.length + hw.length) : 0;
+      if (eveningPend > 0) {
+        titleParts.push('今晚还差 ' + eveningPend + ' 项');
+      } else if (allDone && dl.mode === 'always') {
+        titleParts.push('今日待办已全部完成');
+      } else if (hasMorningTomorrow) {
+        titleParts.push('明日提醒');
+      } else {
+        titleParts.push('晚间小结');
+      }
+      if (hasMorningTomorrow && tomClasses.length) {
+        var tc0 = tomClasses[0];
+        titleParts.push('明日 ' + (tc0.start || '') + ' 有早课');
+      }
+
+      if (!skipTasks && (urgentHw.length || sharedPend.length || hw.length)) {
+        var pendTxt = [];
+        if (urgentHw.length) { pendTxt.push(clipTxt(urgentHw[0].text, 12) + (urgentHw[0].overdue ? '(逾期)' : '(今日)')); }
+        if (sharedPend.length) { pendTxt.push(linesOf(sharedPend, Math.min(2, maxLines))); }
+        else if (hw.length && !urgentHw.length) { pendTxt.push('作业 ' + clipTxt(hw[0].text, 12)); }
+        bodyParts.push('收尾：' + pendTxt.join(' · '));
+      }
+      if (hasMorningTomorrow) {
+        if (tomExams.length) {
+          bodyParts.push('明天考试/重点：' + clipTxt(tomExams[0].text, 14) + (tomExams[0].start ? (' ' + tomExams[0].start) : ''));
+        } else if (tomClasses.length) {
+          bodyParts.push('明天：' + tomClasses.length + ' 节课（首节 ' + clipTxt(tomClasses[0].course && tomClasses[0].course.name, 10) + '）');
+        }
+      }
+    }
+
+    if (!titleParts.length) { titleParts.push('今日简报'); }
+    if (!bodyParts.length) { bodyParts.push(allDone ? '今天已完成所有待办，注意休息' : '保持节奏，一切尽在掌握'); }
+    return { title: titleParts.join(' · '), text: bodyParts.slice(0, maxLines).join(' ｜ ') };
+  }
+
   /** 兼容旧接口：面板的「下次提醒」预览用 */
   function summary(day) {
+    var dl = dailyCfg();
     var snap = daySnapshot(day);
+    var tomSnap = daySnapshot(AR.Util.addDays(day, 1));
     var shared = snap.tasks.filter(function (x) { return !x.hasOwnTimes; });
-    var title, text;
-    if (shared.length) {
-      title = '今天还有 ' + shared.length + ' 项任务';
-      text = linesOf(shared, 3);
-    } else if (snap.assignments.length) {
-      title = '今天 ' + snap.assignments.length + ' 项作业';
-      text = snap.assignments.slice(0, 3).map(function (x) { return x.text; }).join(' · ');
-    } else if (snap.classes.length) {
-      title = '今天 ' + snap.classes.length + ' 节课';
-      text = '今天没有待办';
-    } else {
-      title = '今天没有待办';
-      text = '轻松一天';
+    var allDone = snap.tasks.length === 0 && snap.doneCount > 0;
+    var hm = (dl.times && dl.times[0]) || '08:00';
+    var br = buildSmartBriefing(hm, snap, shared, snap.assignments, dl, tomSnap, false, allDone);
+    if (br) {
+      return { title: br.title, text: br.text, pending: snap.tasks.length, total: snap.tasks.length + snap.doneCount };
     }
-    if (dailyCfg().includeEvents) {
-      var extra = [];
-      if (snap.classes.length) { extra.push(snap.classes.length + ' 节课'); }
-      if (snap.events.length) { extra.push(snap.events.length + ' 条日程'); }
-      if (extra.length) { text += ' · 今天 ' + extra.join(' · '); }
-    }
-    return { title: title, text: text, pending: snap.tasks.length, total: snap.tasks.length + snap.doneCount };
+    return { title: '今天没有待办', text: '轻松一天', pending: 0, total: snap.doneCount };
   }
 
   /** 单个任务的进度文案 */
@@ -307,13 +448,16 @@
     var dailyOn = dl && dl.enabled === true;
     var classOn = enabled();
 
-    /* ① 课程提醒 */
+    /* ① 课程提醒（带倒计时、调课/连堂标签、关联作业与本次备注） */
     if (classOn && AR.Schedule && AR.Schedule.dayItems) {
       var sem = null;
       try { sem = AR.Store.currentSemester(); } catch (e) { }
       var defLead = leadMinutes();
+      var allPendHw = [];
+      try { allPendHw = assignmentsFor(U.startOfDay(now)); } catch (eHw) { allPendHw = []; }
       for (var d = 0; d < DAYS_AHEAD; d++) {
         var day = U.addDays(U.startOfDay(now), d);
+        var dayK = U.dateKey(day);
         var items = [];
         try { items = AR.Schedule.dayItems(day, sem) || []; } catch (e) { items = []; }
         for (var i = 0; i < items.length; i++) {
@@ -326,18 +470,85 @@
           if (lead < 0) { continue; }
           var atMs = startMs - lead * 60000;
           if (atMs <= floor) { continue; }
+          if (inQuietWindow(hmOfMs(atMs), dl)) { continue; }
+          var tag = '';
+          if (it.kind && it.kind !== 'normal') { tag = (it.kind === 'add' ? '补课' : (it.kind === 'move' ? '调课' : '改期')); }
+          else if (it.isConsecutive) { tag = '连堂'; }
+          var cName = (it.course && it.course.name) ? it.course.name : '上课提醒';
+          var titleStr = lead + ' 分钟后 · ' + cName + (tag ? (' [' + tag + ']') : '');
+          var textParts = [it.start + (it.end ? ('–' + it.end) : '')];
+          if (it.location && it.location.raw) { textParts.push(it.location.raw); }
+          var cHw = null;
+          for (var hi = 0; hi < allPendHw.length; hi++) {
+            if (allPendHw[hi].courseId && courseId && String(allPendHw[hi].courseId) === String(courseId)) {
+              cHw = allPendHw[hi];
+              break;
+            }
+          }
+          if (cHw) { textParts.push('作业：' + clipTxt(cHw.text, 16)); }
+          try {
+            var ov = (AR.Store.overrideOf && it.blockId) ? AR.Store.overrideOf(it.blockId, dayK) : null;
+            if (ov && ov.newNote) { textParts.push('备注：' + clipTxt(ov.newNote, 18)); }
+          } catch (eOv) { }
           out.push({
-            id: String(it.blockId || courseId || 'x') + '-' + U.dateKey(day),
+            id: String(it.blockId || courseId || 'x') + '-' + dayK,
             atMs: atMs,
-            title: (it.course && it.course.name) ? it.course.name : '上课提醒',
-            text: it.start + (it.location && it.location.raw ? (' · ' + it.location.raw) : ''),
+            title: titleStr,
+            text: textParts.join(' · '),
             channel: 'class'
           });
         }
       }
     }
 
-    /* ②③④ 每日提醒：汇总 / 按类型 / 每条单独（v0.5.1c） */
+    /* ①b 日程与考试独立智能提醒（开始前 30m / 全天当日 08:30 / 考试与星标前晚 20:00 预告） */
+    if (dl && dl.eventReminders !== false) {
+      var stEv = null;
+      try { stEv = AR.Store.get(); } catch (e) { stEv = null; }
+      var rawEvs = (stEv && stEv.events) || [];
+      var startDay = U.startOfDay(now);
+      var endKey = U.dateKey(U.addDays(startDay, DAYS_AHEAD));
+      var startKey = U.dateKey(startDay);
+      for (var ei = 0; ei < rawEvs.length; ei++) {
+        var ev = rawEvs[ei];
+        if (!ev || ev.deletedAt || ev.archived || !ev.date) { continue; }
+        var evKey = String(ev.date);
+        if (evKey < startKey || evKey > endKey) { continue; }
+        var evDay = U.parseDateKey ? U.parseDateKey(evKey) : null;
+        if (!evDay) { continue; }
+        var evTitle = ev.title || '日程';
+        var isExamOrStar = ev.star || ev.type === 'exam' || ev.type === 'quiz';
+        var evLead = 30;
+        try { if (AR.Store.eventTypeLeadMin && ev.type) { evLead = AR.Store.eventTypeLeadMin(ev.type); } } catch (e) { }
+        if (evLead >= 0) {
+          var evAt = ev.start ? (msOf(evDay, ev.start) - evLead * 60000) : msOf(evDay, '08:30');
+          if (evAt > floor && !inQuietWindow(hmOfMs(evAt), dl)) {
+            out.push({
+              id: 'ev-' + ev.id + '-' + evKey,
+              atMs: evAt,
+              title: (ev.start ? (evLead + ' 分钟后 · ') : '今日日程 · ') + evTitle + (ev.star ? ' ★' : ''),
+              text: (ev.start ? (ev.start + (ev.end ? ('–' + ev.end) : '')) : '全天日程') + (ev.location ? (' · ' + ev.location) : ''),
+              channel: 'daily'
+            });
+          }
+        }
+        if (isExamOrStar) {
+          var prevDay = U.addDays(evDay, -1);
+          var prevAt = msOf(prevDay, '20:00');
+          if (prevAt > floor && !inQuietWindow('20:00', dl)) {
+            out.push({
+              id: 'evpre-' + ev.id + '-' + evKey,
+              atMs: prevAt,
+              title: (ev.type === 'exam' ? '明天考试 · ' : '明天重要日程 · ') + evTitle,
+              text: (ev.start ? ('明日 ' + ev.start) : '明天全天') + (ev.location ? (' · ' + ev.location) : '') + ' · 提前准备好',
+              channel: 'daily'
+            });
+          }
+        }
+      }
+    }
+
+    /* ②③④ 每日提醒：时段感知简报 / 按类型 / 每条单独 */
     if (dailyOn) {
       var times = normTimes(dl.times);
       var form = dl.form || 'summary';
@@ -350,6 +561,7 @@
           var weekend = dl.weekdaysOnly && (dow === 0 || dow === 6);
           var dayKey = U.dateKey(dday);
           var snap = daySnapshot(dday);
+          var tomorrowSnap = daySnapshot(U.addDays(dday, 1));
           var pend = snap.tasks;
           var sharedPend = pend.filter(function (x) { return !x.hasOwnTimes; });
           var hw = snap.assignments;
@@ -358,13 +570,13 @@
           var skipTasks = weekend || (dl.mode !== 'always' && dl.skipWhenDone && allDone);
           for (var ti = 0; ti < times.length; ti++) {
             var hm = times[ti];
+            if (inQuietWindow(hm, dl)) { continue; }
             var at2 = msOf(dday, hm);
             if (!at2 || at2 <= floor) { continue; }
             var stamp = hm.replace(':', '');
             var base = 'daily-' + dayKey + '-' + stamp;
 
             if (form === 'each') {
-              /* 每条单独：任务逐项（跳过有专属时间点的），作业在当天第一个时间点逐项 */
               if (!skipTasks) {
                 var shown = 0;
                 for (var q = 0; q < sharedPend.length && shown < maxEach; q++) {
@@ -387,7 +599,7 @@
               }
               if (ti === 0) {
                 for (var w = 0; w < hw.length && w < maxEach; w++) {
-                  out.push({ id: 'hw-' + hw[w].id + '-' + dayKey, atMs: at2, title: '作业：' + hw[w].text, text: '布置于 ' + hw[w].day + ' · 还没完成', channel: 'daily' });
+                  out.push({ id: 'hw-' + hw[w].id + '-' + dayKey, atMs: at2, title: '作业：' + hw[w].text, text: (hw[w].overdue ? '已逾期 · ' : (hw[w].dueToday ? '今日截止 · ' : '')) + '布置于 ' + hw[w].day + ' · 还没完成', channel: 'daily' });
                 }
               }
             } else if (form === 'byType') {
@@ -395,7 +607,7 @@
                 out.push({ id: base + '-t', atMs: at2, title: '今天还有 ' + sharedPend.length + ' 项任务', text: linesOf(sharedPend, maxLines), channel: 'daily' });
               }
               if (hw.length) {
-                out.push({ id: base + '-a', atMs: at2, title: '今天 ' + hw.length + ' 项作业', text: hw.slice(0, maxLines).map(function (x) { return x.text; }).join(' · '), channel: 'daily' });
+                out.push({ id: base + '-a', atMs: at2, title: '今天 ' + hw.length + ' 项作业', text: hw.slice(0, maxLines).map(function (x) { return x.text + (x.overdue ? '(逾期)' : (x.dueToday ? '(今日截止)' : '')); }).join(' · '), channel: 'daily' });
               }
               if (dl.includeEvents && snap.classes.length) {
                 out.push({ id: base + '-c', atMs: at2, title: '今天 ' + snap.classes.length + ' 节课', text: snap.classes.slice(0, maxLines).map(function (c) { return String(c.start || '') + ' ' + ((c.course && c.course.name) || ''); }).join(' · '), channel: 'daily' });
@@ -404,43 +616,9 @@
                 out.push({ id: base + '-e', atMs: at2, title: '今天 ' + snap.events.length + ' 条日程', text: snap.events.slice(0, maxLines).map(function (e2) { return String(e2.start || '') + ' ' + e2.text; }).join(' · '), channel: 'daily' });
               }
             } else {
-              /* 汇总一条 */
-              /* 什么都没有的一天（无共享待办/无作业/无课/无日程）就别发了 */
-              var nothingAtAll = !sharedPend.length && !hw.length && !snap.classes.length && !snap.events.length && snap.doneCount === 0;
-              if (nothingAtAll) { continue; }
-              if (pend.length > 0 && !sharedPend.length && !hw.length && !(dl.includeEvents && (snap.classes.length || snap.events.length))) { continue; }
-              if (skipTasks && !hw.length) { continue; }
-              var title, text;
-              if (!skipTasks) {
-                if (sharedPend.length) {
-                  title = '今天还有 ' + sharedPend.length + ' 项任务';
-                  text = linesOf(sharedPend, maxLines);
-                  if (hw.length) { text += ' · 作业 ' + hw.length + ' 项'; }
-                } else if (hw.length) {
-                  title = '今天 ' + hw.length + ' 项作业';
-                  text = hw.slice(0, maxLines).map(function (x) { return x.text; }).join(' · ');
-                } else if (allDone && dl.mode === 'always') {
-                  /* 全部完成但用户选了「每天都提醒」→ 改成报喜 */
-                  title = '今天的任务都完成了';
-                  text = '继续保持';
-                } else if (dl.includeEvents && snap.classes.length) {
-                  title = '今天 ' + snap.classes.length + ' 节课';
-                  text = '今天没有待办';
-                } else {
-                  title = '今天没有待办';
-                  text = '轻松一天';
-                }
-              } else {
-                title = '今天 ' + hw.length + ' 项作业';
-                text = hw.slice(0, maxLines).map(function (x) { return x.text; }).join(' · ');
-              }
-              if (dl.includeEvents) {
-                var extra2 = [];
-                if (snap.classes.length) { extra2.push(snap.classes.length + ' 节课'); }
-                if (snap.events.length) { extra2.push(snap.events.length + ' 条日程'); }
-                if (extra2.length) { text += ' · 今天 ' + extra2.join(' · '); }
-              }
-              out.push({ id: base, atMs: at2, title: title, text: text, channel: 'daily' });
+              var br = buildSmartBriefing(hm, snap, sharedPend, hw, dl, tomorrowSnap, skipTasks, allDone);
+              if (!br) { continue; }
+              out.push({ id: base, atMs: at2, title: br.title, text: br.text, channel: 'daily' });
             }
           }
         }
@@ -524,15 +702,24 @@
     return hit;
   }
 
-  /** 只在 Windows 自动跑（Android 用系统闹钟，不自动补发，免得重复） */
+  /** 判断是否使用系统级定时调度（Android AlarmManager / macOS UNCalendarNotificationTrigger） */
+  function usesNativeScheduler() {
+    if (!AR.Bridge) { return false; }
+    var p = AR.Bridge.platform ? AR.Bridge.platform() : '';
+    return !!(AR.Bridge.hasAndroid || p === 'macos');
+  }
+
+  /** 只在 Windows 自动跑（Android / macOS 用系统闹钟调度，不前台轮询重复弹） */
   function tickWindows(now) {
     if (!AR.Bridge || !AR.Bridge.hasWebView2) { return 0; }
+    if (AR.Bridge.platform && AR.Bridge.platform() === 'macos') { return 0; }
     return tickNow(now);
   }
 
   /** 前台轮询启停（只在 Windows 用；重复调用安全） */
   function ensureTick() {
     if (!AR.Bridge || !AR.Bridge.hasWebView2) { return; }
+    if (AR.Bridge.platform && AR.Bridge.platform() === 'macos') { return; }
     if (tickTimer) { return; }
     tickTimer = setInterval(function () {
       try { tickWindows(); } catch (e) { }
@@ -545,7 +732,7 @@
   }
 
   function pushNow() {
-    if (!AR.Bridge || !AR.Bridge.hasAndroid || !AR.Bridge.scheduleReminders) { return; }
+    if (!AR.Bridge || !usesNativeScheduler() || !AR.Bridge.scheduleReminders) { return; }
     if (!anyEnabled()) {
       try { AR.Bridge.cancelReminders(); } catch (e) { }
       return;
@@ -580,14 +767,14 @@
   }
 
   function enable() {
-    if (!AR.Bridge || !AR.Bridge.hasAndroid) { return; }
+    if (!AR.Bridge || !usesNativeScheduler()) { return; }
     var ask = (AR.Bridge.requestNotificationPermission ? AR.Bridge.requestNotificationPermission() : null);
     if (ask && ask.then) { ask.then(function () { sync(true); }, function () { sync(true); }); }
     else { sync(true); }
   }
 
   function cancel() {
-    if (!AR.Bridge || !AR.Bridge.hasAndroid) { return; }
+    if (!AR.Bridge || !usesNativeScheduler()) { return; }
     try { AR.Bridge.cancelReminders(); } catch (e) { }
   }
 

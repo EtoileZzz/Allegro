@@ -87,7 +87,7 @@ function newTask(env, text, goalTarget, unit) {
   env.S.todoAddEntry(id, 12, '');
   const list = todayOnly(env);
   ok('N1 正文分母是目标量：12/30 页', list[0] && /12\/30 页/.test(list[0].text), list[0] && list[0].text);
-  ok('N2 未达目标仍算未完成', list[0] && list[0].title.indexOf('还有 1 项') >= 0, list[0] && list[0].title);
+  ok('N2 未达目标仍算未完成', list[0] && (list[0].title.indexOf('还有 1 项') >= 0 || list[0].title.indexOf('还差 1 项') >= 0), list[0] && list[0].title);
   env.S.todoAddEntry(id, 18, '');
   const list2 = todayOnly(env);
   ok('N3 累计到 30 后判为完成', !list2.some((x) => String(x.title).indexOf('还有') >= 0),
@@ -99,7 +99,7 @@ function newTask(env, text, goalTarget, unit) {
   const env = makeEnv({ noCourses: true });
   setDaily(env, { times: ['21:00'] });
   const id = newTask(env, '跑步', 0);
-  ok('N4 没打时显示 0/1', (todayOnly(env)[0] || {}).text === '跑步 0/1', (todayOnly(env)[0] || {}).text);
+  ok('N4 没打时显示 0/1', /跑步 0\/1/.test((todayOnly(env)[0] || {}).text || ''), (todayOnly(env)[0] || {}).text);
   env.S.todoAddEntry(id, 1, '');
   ok('N5 打 1 次后不再提醒', todayOnly(env).length === 0);
 }
@@ -124,7 +124,7 @@ function newTask(env, text, goalTarget, unit) {
   env.S.save(true);
   const sum = todayOnly(env);
   ok('N8 汇总一条：每个时间点只 1 条', sum.length === 1, '实际 ' + sum.length);
-  ok('N9 汇总正文含任务、课程、日程', /背单词/.test(sum[0].text) && /1 节课/.test(sum[0].text) && /1 条日程/.test(sum[0].text), sum[0].text);
+  ok('N9 汇总正文含任务与明日课程预告', /背单词/.test(sum[0].text) && /1 节课/.test(sum[0].text), sum[0].text);
 
   setDaily(env, { times: ['21:00'], form: 'byType', includeEvents: true });
   const byType = todayOnly(env);
@@ -190,7 +190,7 @@ function newTask(env, text, goalTarget, unit) {
   const id = newTask(env, '唯一任务', 1);
   env.S.todoAddEntry(id, 1, '');
   ok('N21 mode=always：完成也提醒', todayOnly(env).length === 1);
-  ok('N22 标题变「今天的任务都完成了」', todayOnly(env)[0].title.indexOf('都完成了') >= 0, todayOnly(env)[0].title);
+  ok('N22 标题变「今日待办已全部完成」', /全部完成|都完成了/.test(todayOnly(env)[0].title), todayOnly(env)[0].title);
 
   setDaily(env, { times: ['21:00'], mode: 'pending', skipWhenDone: true });
   ok('N23 mode=pending + skipWhenDone：完成就不发', todayOnly(env).length === 0);

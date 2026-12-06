@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 卡片样式 ①：今日头（日期 + 周次 + 今天几节课），2×1 -->
+<!-- 卡片样式 ①：今日头（日期 + 周次 + 今天几节课），4×1 -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/h_root"
     android:layout_width="match_parent"
@@ -7,7 +7,7 @@
     android:orientation="horizontal"
     android:gravity="center_vertical"
     android:background="@drawable/widget_bg"
-    android:padding="12dp">
+    android:padding="14dp">
 
     <LinearLayout
         android:layout_width="0dp"
@@ -19,7 +19,7 @@
             android:id="@+id/h_title"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:textSize="14sp"
+            android:textSize="14.5sp"
             android:textStyle="bold"
             android:maxLines="1"
             android:ellipsize="end"
@@ -30,11 +30,11 @@
             android:id="@+id/h_sub"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="2dp"
-            android:textSize="11sp"
+            android:layout_marginTop="3dp"
+            android:textSize="11.5sp"
             android:maxLines="1"
             android:ellipsize="end"
-            android:textColor="@color/widget_text"
+            android:textColor="@color/widget_dim"
             android:text="打开 App 同步课表" />
     </LinearLayout>
 
@@ -42,13 +42,14 @@
         android:id="@+id/h_badge"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:layout_marginLeft="8dp"
+        android:layout_marginLeft="10dp"
         android:background="@drawable/widget_chip"
         android:paddingLeft="10dp"
         android:paddingRight="10dp"
-        android:paddingTop="4dp"
-        android:paddingBottom="4dp"
+        android:paddingTop="5dp"
+        android:paddingBottom="5dp"
         android:textSize="11sp"
+        android:textStyle="bold"
         android:textColor="@color/accent"
         android:text="—" />
 </LinearLayout>

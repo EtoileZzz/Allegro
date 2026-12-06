@@ -52,9 +52,9 @@ var AR = window.AR || (window.AR = {});
       default: 'rippleSpring',
       styles: [
         {
-          k: 'rippleSpring', name: '点击处扩散 + 回弹放大（默认）',
-          in: { dur: 460, ease: 'back', fx: 'ripple', fxDur: 500, content: 'none' },
-          out: { dur: 260, ease: 'expo', content: 'settle' }
+          k: 'rippleSpring', name: 'M3 强调物理联动（默认）',
+          in: { dur: 420, ease: 'emphasized', content: 'none' },
+          out: { dur: 260, ease: 'quint', content: 'none' }
         },
         {
           // 磁贴翻转：以"你点的位置"那条边为轴翻进来（点右半屏 → 从右往左翻）
@@ -147,8 +147,8 @@ var AR = window.AR || (window.AR = {});
       styles: [
         {
           k: 'cascade', name: '内容逐条拼合（默认）',
-          in: { dur: 250, ease: 'quint', from: { o: 0, y: 12, s: .985 }, childStagger: 28 },
-          out: { dur: 170, ease: 'soft', to: { o: 0, y: 6, s: .985 } }
+          in: { dur: 210, ease: 'emphasized', from: { o: 0, y: 10, s: 1 }, childStagger: 22 },
+          out: { dur: 140, ease: 'soft', to: { o: 0, y: 5, s: 1 } }
         },
         {
           k: 'pop', name: '弹起',
