@@ -209,9 +209,10 @@ var AR = window.AR || (window.AR = {});
     },
     viewIn: {
       name: '页面切换 · 入场',
-      default: 'rise',
+      default: 'dirStagger',
       styles: [
-        { k: 'rise', name: '错峰上浮（默认）', dur: 500, ease: 'gentle', y: 12, headY: -24, stagger: 60, s: .97 },
+        { k: 'dirStagger', name: '方向错峰轻移（默认）', axis: 'auto', dir: true, dur: 340, headDur: 240, ease: 'ios', stagger: 28, distX: 32, distY: 28, headDist: 12, y: 6, op0: 0.22, headOp: 0.5, hold: 0.42 },
+        { k: 'rise', name: '错峰上浮（旧版）', dur: 500, ease: 'gentle', y: 12, headY: -24, stagger: 60, s: .97 },
         { k: 'tile', name: '磁贴翻入', dur: 460, ease: 'tile', y: 0, headY: 0, stagger: 55, s: 1,
           rx: -82, origin: 'center top', tile: true },
         { k: 'cascade', name: '逐块落下', dur: 380, ease: 'expo', y: -22, headY: -22, stagger: 70, s: 1 },

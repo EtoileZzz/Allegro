@@ -113,7 +113,29 @@
         });
       },
       consumePendingImport: function () { return false; },
-      handleBack: function () { return false; }
+      handleBack: function () { return false; },
+      storageBreakdown: function () {
+        return ensureWhisper().then(function (w) {
+          return (w && w.storageBreakdown) ? w.storageBreakdown() : null;
+        });
+      },
+      clearThumbCache: function () {
+        return ensureWhisper().then(function (w) {
+          return (w && w.clearThumbCache) ? w.clearThumbCache() : 0;
+        });
+      },
+      clearBackupKeys: function () {
+        var removed = 0;
+        try {
+          var toDel = [];
+          for (var i = 0; i < localStorage.length; i++) {
+            var k = localStorage.key(i) || '';
+            if (k.indexOf('allegro.whisper.backup.') === 0) { toDel.push(k); }
+          }
+          for (var j = 0; j < toDel.length; j++) { localStorage.removeItem(toDel[j]); removed++; }
+        } catch (e) { }
+        return removed;
+      }
     };
     window.__whisper = whStub;
     if (!AR.Whisper) {
@@ -134,7 +156,10 @@
         restoreRev: whStub.restoreRev,
         consumePendingImport: whStub.consumePendingImport,
         handleBack: whStub.handleBack,
-        relock: whStub.relock
+        relock: whStub.relock,
+        storageBreakdown: whStub.storageBreakdown,
+        clearThumbCache: whStub.clearThumbCache,
+        clearBackupKeys: whStub.clearBackupKeys
       };
     }
   }

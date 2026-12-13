@@ -348,6 +348,7 @@
             : ((pr && isFinite(pr.required) && Number(pr.required) > 0) ? Number(pr.required) : 1);
         }
         var isDone = doneV >= targetV;
+        var dueInfo = AR.Store.todoDueInfo ? AR.Store.todoDueInfo(tk, todayKey) : { due: '', label: '', isOverdue: false, isToday: false, isSoon: false, diffDays: 9999 };
         totalCnt++;
         if (isDone) { doneCnt++; }
         fTasks.push({
@@ -356,11 +357,17 @@
           target: targetV,
           unit: unitStr,
           pct: Math.min(100, Math.round((doneV / Math.max(1, targetV)) * 100)),
-          pending: !isDone
+          pending: !isDone,
+          due: dueInfo.due || '',
+          dueLabel: dueInfo.label || '',
+          overdue: !!dueInfo.isOverdue,
+          dueSoon: !!dueInfo.isSoon,
+          dueRank: dueInfo.isOverdue ? 0 : (dueInfo.isToday ? 1 : (dueInfo.isSoon ? 2 : 3))
         });
       }
       fTasks.sort(function (a, b) {
         if (a.pending !== b.pending) { return a.pending ? -1 : 1; }
+        if (a.dueRank !== b.dueRank) { return a.dueRank - b.dueRank; }
         return a.pct - b.pct;
       });
       fTasks = fTasks.slice(0, 5);

@@ -1153,6 +1153,52 @@ if (fs.existsSync(macPlistPath)) {
     }
     ok('C238 README 相对链接全部有效', brokenLinks.length === 0,
       brokenLinks.length ? brokenLinks.join('; ') : ('检查 ' + mdDocs.length + ' 份文档'));
+
+    ok('C239 bridge.js 宿主桥接与触觉反馈不引用未定义符号（isMacHost / AndroidBridge）',
+      bridge5.indexOf('isMacHost') < 0
+      && bridge5.indexOf('AndroidBridge') < 0
+      && bridge5.indexOf("PLATFORM === 'macos'") >= 0
+      && bridge5.indexOf('window.ARBridge.vibrateKind') >= 0);
+
+    const motionSrc = fs.readFileSync(path.join(appDir, 'js/motion.js'), 'utf8');
+    ok('C240 左侧切页滑块竖向滑动检测与 viewIn dirStagger 方向轻移配置对齐',
+      uiSrc.indexOf('Math.abs(from.y - g.y)') >= 0
+      && /k:\s*'dirStagger'[^}\n]*axis:\s*'auto'[^}\n]*dir:\s*true/.test(motionSrc)
+      && uiSrc.indexOf("(m.axis === 'auto' || m.dir)") >= 0);
+
+    const appCssSrc2 = fs.readFileSync(path.join(appDir, 'css/app.css'), 'utf8');
+    const coreSrc2 = fs.readFileSync(path.join(appDir, 'js/core.js'), 'utf8');
+    ok('C241 今日页 .layout 保持阴影可见，左侧栏滑块默认关闭且开发者选项可切换',
+      /\.layout\s*\{[^}]*overflow:\s*visible;/.test(appCssSrc2)
+      && !/\.layout\s*\{[^}]*overflow:\s*hidden;/.test(appCssSrc2)
+      && coreSrc2.indexOf('railPillAnim: false') >= 0
+      && uiSrc.indexOf("'data-rail-pill'") >= 0
+      && panels5.indexOf('railPillAnim') >= 0);
+
+    ok('C242 内置日程类型 V2 时间戳去重保护与数据同步冲突项管理契约',
+      coreSrc2.indexOf('BUILTIN_TYPE_V2_EPOCH') >= 0
+      && coreSrc2.indexOf('pruneDuplicateBuiltInTypes') >= 0
+      && coreSrc2.indexOf('conflictList: conflictList') >= 0
+      && coreSrc2.indexOf('resolveConflict: resolveConflict') >= 0
+      && coreSrc2.indexOf('conflictPolicy: conflictPolicy') >= 0
+      && panels5.indexOf("conflicts: '冲突项管理'") >= 0
+      && panels5.indexOf('function panelConflicts()') >= 0);
+
+    ok('C243 提醒排程权限降级节流、220KB UTF-8 截断防护与 macOS 通知自检契约',
+      remSrc.indexOf('MAX_PAYLOAD_BYTES = 220 * 1024') >= 0
+      && remSrc.indexOf('PERM_WARN_KEY') >= 0
+      && remSrc.indexOf('isPermDeniedResult') >= 0
+      && bridge5.indexOf("PLATFORM !== 'macos'") >= 0
+      && appDelM.indexOf('getNotificationSettingsWithCompletionHandler:') >= 0
+      && appDelM.indexOf('opennotificationsettings') >= 0
+      && appDelM.indexOf('result:@"denied"') >= 0
+      && panels5.indexOf("platform !== 'android' && platform !== 'macos'") >= 0);
+
+    ok('C244 Whisper 灯箱触控板惯性尾流锁定防二次切图契约',
+      whJs.indexOf('wheelState.locked') >= 0
+      && whJs.indexOf('wheelState.unlockT') >= 0
+      && whJs.indexOf('lbState.resetWheel') >= 0
+      && whJs.indexOf('wheelState.minAbs') >= 0);
   }
 
 }

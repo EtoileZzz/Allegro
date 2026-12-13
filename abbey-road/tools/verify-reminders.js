@@ -51,7 +51,7 @@ function makeEnv(opts) {
   vm.runInContext(REM, sb, { filename: 'reminders.js' });
   const S = AR.Store;
   S.load();
-  return { AR, S, R: AR.Reminders };
+  return { AR, S, R: AR.Reminders, sb, store };
 }
 
 const TODAY = new Date();
@@ -329,7 +329,75 @@ function newTask(env, text, goalTarget, unit) {
     JSON.stringify(builtToday.map((x) => x.id)));
 }
 
-console.log('');
-console.log('合计：' + pass + ' 通过 / ' + fail + ' 失败');
-bad.forEach((b) => console.log('  ✗ ' + b));
-if (fail) { process.exitCode = 1; }
+/* ══ 15. 权限被拒友好友节流提示 & 超大 payload 截断防护 ══ */
+async function runAsyncChecks() {
+  /* 15a. scheduleReminders 返回 denied / error: permission denied 不再弹原始「提醒排程失败：」且 6h 节流 */
+  {
+    const env = makeEnv({ noCourses: true });
+    setDaily(env, { times: ['21:00'] });
+    newTask(env, '测试任务', 1);
+    const toasts = [];
+    let schedResult = 'denied';
+    env.AR.UI = { toast: (m) => toasts.push(String(m)) };
+    env.AR.Bridge.platform = () => 'macos';
+    env.AR.Bridge.scheduleReminders = () => Promise.resolve(schedResult);
+    env.AR.Bridge.requestNotificationPermission = () => Promise.resolve('denied');
+
+    env.R.sync(true);
+    await new Promise((r) => setTimeout(r, 20));
+    ok('N38 denied 返回值给出友好系统通知权限提示，不弹「提醒排程失败：」',
+      toasts.length === 1 && toasts[0].indexOf('系统通知权限未开启') >= 0 && toasts[0].indexOf('提醒排程失败：') < 0,
+      JSON.stringify(toasts));
+
+    /* 6 小时冷却期内再次后台 sync 走静默，不再刷屏 */
+    schedResult = 'error: permission denied';
+    env.R.sync(true);
+    await new Promise((r) => setTimeout(r, 20));
+    ok('N39 6h 冷却期内后台重复 sync 不重复弹窗',
+      toasts.length === 1, JSON.stringify(toasts));
+
+    /* 用户主动调用 enable() 时绕过冷却立即提示 */
+    env.R.enable();
+    await new Promise((r) => setTimeout(r, 20));
+    ok('N40 主动 enable() 绕过 6h 冷却立即提示权限未开启',
+      toasts.length === 2 && toasts[1].indexOf('系统通知权限未开启') >= 0 && toasts[1].indexOf('提醒排程失败：') < 0,
+      JSON.stringify(toasts));
+  }
+
+  /* 15b. 超大提醒列表（UTF-8 > 220KB）会被自动截断到 <= 220KB 再下发 */
+  {
+    const env = makeEnv({ noCourses: true });
+    setDaily(env, { times: ['08:00', '12:00', '16:00', '20:00'], form: 'each', maxEachItems: 80 });
+    const bigTitle = '超长任务名称'.repeat(80); // ~1440 bytes UTF-8
+    for (let k = 0; k < 40; k++) {
+      newTask(env, bigTitle + '-' + k, 1);
+    }
+    let sentPayload = '';
+    env.AR.Bridge.hasAndroid = true;
+    env.AR.Bridge.platform = () => 'android';
+    env.AR.Bridge.scheduleReminders = (json) => {
+      sentPayload = String(json || '');
+      return Promise.resolve('ok');
+    };
+    const rawJson = JSON.stringify(env.R.build(BASE_T));
+    const rawBytes = Buffer.byteLength(rawJson, 'utf8');
+    env.R.sync(true);
+    await new Promise((r) => setTimeout(r, 20));
+    const sentBytes = Buffer.byteLength(sentPayload, 'utf8');
+    let parsedOk = false;
+    try { parsedOk = Array.isArray(JSON.parse(sentPayload)); } catch (e) { }
+    ok('N41 原始提醒列表超过 220KB 时自动截断为有效 JSON 且 <= 220KB',
+      rawBytes > 220 * 1024 && parsedOk && sentBytes > 0 && sentBytes <= 220 * 1024,
+      'rawBytes=' + rawBytes + ' sentBytes=' + sentBytes);
+  }
+}
+
+runAsyncChecks().then(() => {
+  console.log('');
+  console.log('合计：' + pass + ' 通过 / ' + fail + ' 失败');
+  bad.forEach((b) => console.log('  ✗ ' + b));
+  if (fail) { process.exitCode = 1; }
+}, (err) => {
+  console.error(err);
+  process.exitCode = 1;
+});

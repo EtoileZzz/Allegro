@@ -183,8 +183,8 @@ if (withE2E) {
 expect('M15 core.js applyMerge 把 return state; 移回清理逻辑之前（死代码回归）',
   CORE,
   coreOrig.replace(
-    "    /* v0.5.1：合并可能给记录换 id（冲突副本），个性化通知的 key 要跟着搬，并清掉孤儿 */\n    try {\n      if (plan.maps && plan.maps.course) { remapCourseOverrides(plan.maps.course); }\n      pruneEmptySemesters();   // v0.5.1a：合并可能带进空学期\n      cleanOrphanOverrides();\n    } catch (e) { }\n    save(true);\n    return state;",
-    "    save(true);\n    return state;\n    try {\n      if (plan.maps && plan.maps.course) { remapCourseOverrides(plan.maps.course); }\n      pruneEmptySemesters();\n      cleanOrphanOverrides();\n    } catch (e) { }"
+    "    /* v0.5.1：合并可能给记录换 id（冲突副本），个性化通知的 key 要跟着搬，并清掉孤儿 */\n    try {\n      if (plan.maps && plan.maps.course) { remapCourseOverrides(plan.maps.course); }\n      pruneEmptySemesters();   // v0.5.1a：合并可能带进空学期\n      pruneDuplicateBuiltInTypes();\n      cleanOrphanOverrides();\n    } catch (e) { }\n    save(true);\n    return state;",
+    "    save(true);\n    return state;\n    try {\n      if (plan.maps && plan.maps.course) { remapCourseOverrides(plan.maps.course); }\n      pruneEmptySemesters();\n      pruneDuplicateBuiltInTypes();\n      cleanOrphanOverrides();\n    } catch (e) { }"
   ),
   'test-logic.js');
 

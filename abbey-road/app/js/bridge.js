@@ -82,37 +82,45 @@ var AR = window.AR || (window.AR = {});
   /* ── 触觉反馈 ─────────────────────────────────────────────── */
 
   var HAPTIC = {
-    tap: { ms: 12, amp: 55 },          // 切换日期这类"高频但要有手感"的轻点反馈
-    light: { ms: 8, amp: 40 },
-    medium: { ms: 20, amp: 100 },
-    heavy: { ms: 30, amp: 180 },
-    warn: { ms: 10, amp: 120 }
+    light: { ms: 6, amp: 45 },
+    tap: { ms: 10, amp: 70 },           // 轻点刻度 / 翻日 / 翻周
+    check: { ms: 16, amp: 135 },        // 勾选 / 完成打卡（Android 线性马达清脆双点）
+    medium: { ms: 18, amp: 130 },
+    heavy: { ms: 26, amp: 200 },
+    warn: { ms: 14, amp: 165 }
   };
 
   var INTENSITY = { weak: 0.45, medium: 1, strong: 1.8 };
   var lastHaptic = 0;
 
   /**
-   * 重要操作反馈：Android 真震动；Windows 视觉脉冲 + 可选系统音；浏览器只做视觉。
-   * kind: light | medium | heavy | warn
+   * 重要操作反馈：Android 优先调用线性马达波形 vibrateKind；macOS 调用 Force Touch；
+   * Windows 视觉脉冲 + 可选系统音；浏览器做视觉反馈。
+   * kind: light | tap | check | medium | heavy | warn
    */
   function haptic(kind, targetEl) {
     kind = HAPTIC[kind] ? kind : 'light';
     var st = (AR.Store.get().settings.haptics) || { enabled: true, intensity: 'medium' };
     var now = Date.now();
-    if (now - lastHaptic < 60) { return; }   // 60ms 节流，防空震
+    if (now - lastHaptic < 38) { return; }
     lastHaptic = now;
 
-    // 规格书 4.15：只有"主要操作"才震动（28ms 级），导航/滑块这类只有光效
-    var shouldBuzz = (kind === 'tap' || kind === 'medium' || kind === 'heavy' || kind === 'warn');
-    if (st.enabled && hasAndroid && shouldBuzz) {
-      var spec = HAPTIC[kind];
-      var amp = Math.round(spec.amp * (INTENSITY[st.intensity] || 1));
-      call('vibrate', [spec.ms, Math.max(1, Math.min(255, amp))]);
-    } else if (st.enabled && hasWebView2 && shouldBuzz) {
-      call('beep', [kind]);
+    var lv = st.intensity || 'medium';
+    if (st.enabled && hasAndroid) {
+      if (window.ARBridge && typeof window.ARBridge.vibrateKind === 'function') {
+        try { window.ARBridge.vibrateKind(kind, lv); } catch (eVK) { }
+      } else {
+        var spec = HAPTIC[kind];
+        var amp = Math.round(spec.amp * (INTENSITY[lv] || 1));
+        call('vibrate', [spec.ms, Math.max(1, Math.min(255, amp))]);
+      }
+    } else if (st.enabled && hasWebView2) {
+      if (PLATFORM === 'macos') {
+        call('vibrate', [kind, lv]);
+      } else if (kind === 'tap' || kind === 'check' || kind === 'medium' || kind === 'heavy' || kind === 'warn') {
+        call('beep', [kind]);
+      }
     }
-    // 视觉反馈：两端都有（Windows 是主要反馈，Android 作为叠加动效）
     visualPulse(kind, targetEl);
   }
 
@@ -387,11 +395,11 @@ var AR = window.AR || (window.AR = {});
     return call('notify', [String(title || 'Allegro'), String(text || '')]);
   }
   function reminderDiagnostics() {
-    if (!hasAndroid) { return Promise.resolve(null); }
+    if (!hasAndroid && PLATFORM !== 'macos') { return Promise.resolve(null); }
     return call('reminderDiagnostics', []);
   }
   function openNotificationSettings() {
-    if (!hasAndroid) { return Promise.resolve('unsupported'); }
+    if (!hasAndroid && PLATFORM !== 'macos') { return Promise.resolve('unsupported'); }
     return call('openNotificationSettings', []);
   }
   function openExactAlarmSettings() {

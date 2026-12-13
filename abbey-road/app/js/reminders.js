@@ -24,10 +24,15 @@
   var MIN_LEAD_MS = 30 * 1000;
   var MAX_DAILY_TIMES = 4;
   var DEFAULT_DUE_HOURS = 24;
+  var MAX_PAYLOAD_BYTES = 220 * 1024;
+  var PERM_WARN_KEY = 'allegro.reminders.permWarnAt.v1';
+  var PERM_WARN_COOLDOWN_MS = 6 * 3600 * 1000;
 
   var timer = null;
   var lastResult = '';        // 上一次 scheduleReminders 的原生返回值
   var lastResultAt = 0;
+  var lastErrToastMsg = '';
+  var lastErrToastAt = 0;
   var tickTimer = null;            // Windows：前台轮询（Android 用系统闹钟，不需要）
   var FIRED_KEY = 'allegro.reminders.fired.v1';
   var FIRED_KEEP_MS = 3 * 86400000;
@@ -253,6 +258,8 @@
   /** 当天快照：待办任务（按完成比例升序）/ 已完成数 / 作业 / 课 / 日程 */
   function daySnapshot(day) {
     var dl = dailyCfg();
+    var dayKey = AR.Util.dateKey(day);
+    var tomKey = AR.Util.dateKey(AR.Util.addDays(day, 1));
     var tasks = [];
     try { tasks = AR.Store.todoList() || []; } catch (e) { tasks = []; }
     var pend = [], doneCount = 0, muted = 0, unplanned = 0;
@@ -262,7 +269,12 @@
       var nf = { times: [], mute: false, onlyWhenPending: true };
       try { if (AR.Store.taskNotif) { nf = AR.Store.taskNotif(t.id); } } catch (e) { }
       if (nf.mute) { muted++; continue; }
-      if (!isPlannedTask(t) && !dl.includeUnplanned) { unplanned++; continue; }
+      var due = (t.due && /^\d{4}-\d{2}-\d{2}$/.test(String(t.due))) ? String(t.due) : '';
+      var dueOverdue = !!(due && due < dayKey);
+      var dueToday = !!(due && due === dayKey);
+      var dueTomorrow = !!(due && due === tomKey);
+      var hasUrgentDue = dueOverdue || dueToday || dueTomorrow;
+      if (!isPlannedTask(t) && !dl.includeUnplanned && !hasUrgentDue) { unplanned++; continue; }
       var pr = taskProgress(t, day);
       var item = {
         id: t.id,
@@ -272,11 +284,20 @@
         unit: pr.unit,
         pending: pr.pending,
         ratio: pr.target > 0 ? (pr.done / pr.target) : 0,
+        due: due,
+        dueOverdue: dueOverdue,
+        dueToday: dueToday,
+        dueTomorrow: dueTomorrow,
         hasOwnTimes: !!(nf.times && nf.times.length)
       };
       if (pr.pending) { pend.push(item); } else { doneCount++; }
     }
-    pend.sort(function (a, b) { return a.ratio - b.ratio; });
+    pend.sort(function (a, b) {
+      var ra = a.dueOverdue ? 0 : (a.dueToday ? 1 : (a.dueTomorrow ? 2 : 3));
+      var rb = b.dueOverdue ? 0 : (b.dueToday ? 1 : (b.dueTomorrow ? 2 : 3));
+      if (ra !== rb) { return ra - rb; }
+      return a.ratio - b.ratio;
+    });
     return {
       tasks: pend, doneCount: doneCount, muted: muted, unplanned: unplanned,
       assignments: assignmentsFor(day), classes: dayClasses(day), events: dayEvents(day)
@@ -289,7 +310,8 @@
     var top = (list || []).filter(function (x) { return !x.hasOwnTimes; });
     for (var i = 0; i < top.length && i < maxN; i++) {
       var x = top[i];
-      parts.push(x.text + ' ' + x.done + '/' + x.target + (x.unit ? ' ' + x.unit : ''));
+      var tag = x.dueOverdue ? '(逾期DDL)' : (x.dueToday ? '(今日截止)' : '');
+      parts.push(x.text + ' ' + x.done + '/' + x.target + (x.unit ? ' ' + x.unit : '') + tag);
     }
     if (top.length > maxN) { parts.push('等 ' + top.length + ' 项'); }
     return parts.join(' · ');
@@ -309,6 +331,7 @@
     });
     var exams = (snap.events || []).filter(function (e) { return e.isExam || e.star; });
     var urgentHw = (hw || []).filter(function (h) { return h.overdue || h.dueToday; });
+    var urgentTasks = (sharedPend || []).filter(function (t) { return t.dueOverdue || t.dueToday; });
 
     /* 没大事时按模式静默（晚间若有明日早课仍预报） */
     var tomClasses = (tomorrowSnap && tomorrowSnap.classes) || [];
@@ -341,6 +364,8 @@
       }
       if (!skipTasks && urgentHw.length) {
         bodyParts.push((urgentHw[0].overdue ? '已逾期：' : '今日截止：') + clipTxt(urgentHw[0].text, 14));
+      } else if (!skipTasks && urgentTasks.length) {
+        bodyParts.push((urgentTasks[0].dueOverdue ? '任务逾期：' : '任务今日截止：') + clipTxt(urgentTasks[0].text, 14));
       } else if (!skipTasks && sharedPend.length) {
         bodyParts.push(linesOf(sharedPend, Math.min(2, maxLines)));
       } else if (!skipTasks && hw.length) {
@@ -731,25 +756,86 @@
     if (tickTimer) { clearInterval(tickTimer); tickTimer = null; }
   }
 
-  function pushNow() {
+  function utf8ByteLen(s) {
+    try { return unescape(encodeURIComponent(s)).length; } catch (e) { return s.length * 3; }
+  }
+
+  function serializePayload(list) {
+    var arr = Array.isArray(list) ? list : [];
+    var json = JSON.stringify(arr);
+    if (utf8ByteLen(json) <= MAX_PAYLOAD_BYTES) { return json; }
+    var lo = 0, hi = arr.length, best = '[]';
+    while (lo <= hi) {
+      var mid = (lo + hi) >> 1;
+      var cand = JSON.stringify(arr.slice(0, mid));
+      if (utf8ByteLen(cand) <= MAX_PAYLOAD_BYTES) {
+        best = cand;
+        lo = mid + 1;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    return best;
+  }
+
+  function isPermDeniedResult(r) {
+    var s = String(r || '');
+    return s === 'denied'
+      || s.indexOf('permission denied') >= 0
+      || s.indexOf('Notifications are not allowed') >= 0;
+  }
+
+  function friendlyErrorText(r) {
+    var s = String(r || '').replace(/^error:\s*/i, '');
+    if (s.indexOf('payload too large') >= 0) { return '提醒数据超限'; }
+    if (s.indexOf('invalid json') >= 0) { return '提醒数据格式异常'; }
+    if (s.indexOf('exception') >= 0) { return '系统通知服务不可用'; }
+    return s || '未知错误';
+  }
+
+  function notifyPermDenied(explicit) {
+    var now = Date.now();
+    if (!explicit) {
+      try {
+        var prev = Number(localStorage.getItem(PERM_WARN_KEY) || 0);
+        if (prev > 0 && (now - prev) < PERM_WARN_COOLDOWN_MS) { return; }
+      } catch (e) { }
+    }
+    try { localStorage.setItem(PERM_WARN_KEY, String(now)); } catch (e2) { }
+    var p = (AR.Bridge && AR.Bridge.platform) ? AR.Bridge.platform() : '';
+    var msg = (p === 'macos')
+      ? '系统通知权限未开启，请前往「系统设置 → 通知」允许 Allegro'
+      : '系统通知权限未开启，请前往系统设置允许 Allegro 通知';
+    try { if (AR.UI && AR.UI.toast) { AR.UI.toast(msg); } } catch (e3) { }
+  }
+
+  function pushNow(explicit) {
     if (!AR.Bridge || !usesNativeScheduler() || !AR.Bridge.scheduleReminders) { return; }
     if (!anyEnabled()) {
       try { AR.Bridge.cancelReminders(); } catch (e) { }
       return;
     }
-    var list = build();
     /**
      * v0.5.1b：原生返回值以前被丢掉（scheduleReminders 会返回 "ok" 或 "error: ..."）。
      * 现在记下来：排障时能看到「到底排上了没有、报什么错」。
      */
     try {
-      var p = AR.Bridge.scheduleReminders(JSON.stringify(list));
+      var list = build();
+      var payload = serializePayload(list);
+      var p = AR.Bridge.scheduleReminders(payload);
       if (p && p.then) {
         p.then(function (res) {
           lastResult = (res == null ? 'null' : String(res));
           lastResultAt = Date.now();
-          if (lastResult.indexOf('error') === 0) {
-            try { if (AR.UI && AR.UI.toast) { AR.UI.toast('提醒排程失败：' + lastResult); } } catch (e2) { }
+          if (isPermDeniedResult(lastResult)) {
+            notifyPermDenied(!!explicit);
+          } else if (lastResult.indexOf('error') === 0) {
+            var nowMs = Date.now();
+            if (explicit || (nowMs - lastErrToastAt >= 60000) || lastErrToastMsg !== lastResult) {
+              lastErrToastAt = nowMs;
+              lastErrToastMsg = lastResult;
+              try { if (AR.UI && AR.UI.toast) { AR.UI.toast('提醒排程失败：' + friendlyErrorText(lastResult)); } } catch (e2) { }
+            }
           }
         }, function (err) {
           lastResult = 'reject: ' + (err && err.message ? err.message : err);
@@ -759,18 +845,18 @@
     } catch (e) { lastResult = 'throw: ' + (e && e.message ? e.message : e); }
   }
 
-  function sync(immediate) {
+  function sync(immediate, explicit) {
     if (timer) { clearTimeout(timer); timer = null; }
     if (AR.Bridge && AR.Bridge.hasWebView2) { ensureTick(); }
-    if (immediate) { pushNow(); return; }
-    timer = setTimeout(function () { timer = null; pushNow(); }, DEBOUNCE_MS);
+    if (immediate) { pushNow(explicit); return; }
+    timer = setTimeout(function () { timer = null; pushNow(explicit); }, DEBOUNCE_MS);
   }
 
   function enable() {
     if (!AR.Bridge || !usesNativeScheduler()) { return; }
     var ask = (AR.Bridge.requestNotificationPermission ? AR.Bridge.requestNotificationPermission() : null);
-    if (ask && ask.then) { ask.then(function () { sync(true); }, function () { sync(true); }); }
-    else { sync(true); }
+    if (ask && ask.then) { ask.then(function () { sync(true, true); }, function () { sync(true, true); }); }
+    else { sync(true, true); }
   }
 
   function cancel() {

@@ -822,9 +822,10 @@ var AR = window.AR || (window.AR = {});
 
   var settingsCat = null;      // null = 首页；否则是当前分类 key
   var whisperSettingsSub = null; // null = Whisper 设置总览；否则是子分组 key
-  var syncdataSub = null;        // null = 数据与同步总览；'archive' = 归档二级页；'trash' = 回收站二级页
+  var syncdataSub = null;        // null = 数据与同步总览；'archive' = 归档二级页；'trash' = 回收站二级页；'conflicts' = 冲突项管理二级页
   var archiveFilterCat = 'all';  // 归档二级页分类筛选：all | events | homework | tasks | todos
   var trashFilterCat = 'all';    // 回收站二级页分类筛选：all | <entity>
+  var conflictFilterCat = 'all'; // 冲突项管理筛选：all | types | events | schedule | work | other
   var archiveOpenMap = {};       // 归档二级页各折叠分组开合记忆
   var trashOpenMap = {};         // 回收站二级页各折叠分组开合记忆
   var syncTab = 'sync';        // 「数据与同步」二级页的页内标签
@@ -837,7 +838,8 @@ var AR = window.AR || (window.AR = {});
   var SETTINGS_ROOT_SUB = '外观、布局、课表、提醒、导入、系统集成、数据、关于';
   var SYNCDATA_SUB_TITLES = {
     archive: '归档',
-    trash: '回收站'
+    trash: '回收站',
+    conflicts: '冲突项管理'
   };
   var WHISPER_SUB_TITLES = {
     appearance: '外观与配色',
@@ -964,7 +966,7 @@ var AR = window.AR || (window.AR = {});
         quick: quickWork, panels: [panelWork, panelTasks] },
       { key: 'mine', icon: 'mine', label: '我的页面', desc: '模块自由组合',
         quick: quickMine, panels: [panelMine] },
-      { key: 'syncdata', icon: 'syncdata', label: '数据与同步', desc: '导入、云同步、系统集成、归档与回收站',
+      { key: 'syncdata', icon: 'syncdata', label: '数据与同步', desc: '导入、云同步、冲突管理、归档与回收站',
         quick: quickData, panels: [panelSync, panelCloudSync, panelIntegration, panelData, panelArchiveTrashEntry] },
       { key: 'whisper', icon: 'whisper', label: 'Whisper', desc: '笔记本 / 日记（长按底栏进入）',
         panels: [panelWhisper] },
@@ -1366,6 +1368,13 @@ var AR = window.AR || (window.AR = {});
               anchorId: '', matchText: '回收站', mode: 'item'
             });
           }
+          if ('冲突 冲突项 冲突管理 重复 重复项 合并策略 同步冲突 去重'.indexOf(q) >= 0) {
+            pushHit({
+              cat: cat, subLabel: '冲突项管理', sdSub: 'conflicts',
+              item: '冲突项管理（合并策略与重复项清理）',
+              anchorId: '', matchText: '冲突项管理', mode: 'item'
+            });
+          }
         }
         var rows = node.querySelectorAll('.setting-row, .field, .field-label, .slider-row, .widget-card, .lt-set-row, .row.gap');
         for (var r = 0; r < rows.length && hits.length < MAX_HITS; r++) {
@@ -1402,7 +1411,7 @@ var AR = window.AR || (window.AR = {});
           var bdOld = $('settingsBody');
           if (bdOld) { bdOld.scrollTop = 0; }
           renderSettings();
-          playSettingsEnter();
+          playSettingsEnter('in');
           if (hit.cat.key === 'whisper') { maybePromptWhisperUnlock(); }
         });
         host.appendChild(b);
@@ -1466,12 +1475,31 @@ var AR = window.AR || (window.AR = {});
     if (subEl) { subEl.textContent = '设置 / ' + cat.label; }
   }
 
-  /** 首页 ⇄ 二级页：走统一的整块入场（viewIn / listIn），和切页同一套动画 */
-  function playSettingsEnter() {
+  /** 首页 ⇄ 二级页：层级方向推进（前进右侧轻滑入，返回左侧轻滑回） */
+  function playSettingsEnter(dir) {
     var grid = $('settingsGrid');
     if (!grid) { return; }
-    if (AR.UI.enterRise) { AR.UI.enterRise(grid); }
-    else if (AR.UI.fadeInList) { AR.UI.fadeInList(grid, '.set-cat, .set-section'); }
+    if (AR.Motion && AR.Motion.reduceMotion && AR.Motion.reduceMotion()) { return; }
+    if (AR.Motion && AR.Motion.perfLevel && AR.Motion.perfLevel() === 'min') { return; }
+    var speed = Number((S.settings.appearance && S.settings.appearance.animationSpeed) || 1) || 1;
+    var isOut = (dir === 'out');
+    if (grid.animate) {
+      if (grid.__setAnim) { try { grid.__setAnim.cancel(); } catch (e) { } }
+      grid.__setAnim = grid.animate(
+        [
+          { opacity: isOut ? 0.55 : 0.45, transform: 'translate3d(' + (isOut ? -18 : 22) + 'px,0px,0)', offset: 0 },
+          { opacity: 1, offset: 0.45 },
+          { opacity: 1, transform: 'translate3d(0px,0px,0)', offset: 1 }
+        ],
+        {
+          duration: Math.round((isOut ? 200 : 230) / speed),
+          easing: AR.Motion ? AR.Motion.ease('ios') : 'cubic-bezier(.22,1,.36,1)',
+          fill: 'backwards'
+        }
+      );
+    } else if (AR.UI.fadeInList) {
+      AR.UI.fadeInList(grid, '.set-cat, .set-section');
+    }
   }
 
   function maybePromptWhisperUnlock() {
@@ -1502,7 +1530,7 @@ var AR = window.AR || (window.AR = {});
     renderSettings();
     var b = $('settingsBody');
     if (b) { b.scrollTop = 0; }
-    playSettingsEnter();
+    playSettingsEnter('in');
     if (key === 'whisper') { maybePromptWhisperUnlock(); }
   }
 
@@ -1512,7 +1540,7 @@ var AR = window.AR || (window.AR = {});
     renderSettings();
     var b = $('settingsBody');
     if (b) { b.scrollTop = 0; }
-    playSettingsEnter();
+    playSettingsEnter('in');
   }
 
   /** 从二级页回设置首页（返回条 / 返回键 / 侧滑都用它） */
@@ -1526,7 +1554,7 @@ var AR = window.AR || (window.AR = {});
     renderSettings();
     var b = $('settingsBody');
     if (b) { b.scrollTop = 0; }
-    playSettingsEnter();
+    playSettingsEnter('out');
   }
 
   /**
@@ -1540,7 +1568,7 @@ var AR = window.AR || (window.AR = {});
       renderSettings();
       var b = $('settingsBody');
       if (b) { b.scrollTop = 0; }
-      playSettingsEnter();
+      playSettingsEnter('out');
       return true;
     }
     if (settingsCat === 'syncdata' && syncdataSub) {
@@ -1548,7 +1576,7 @@ var AR = window.AR || (window.AR = {});
       renderSettings();
       var b2 = $('settingsBody');
       if (b2) { b2.scrollTop = 0; }
-      playSettingsEnter();
+      playSettingsEnter('out');
       return true;
     }
     settingsGoHome();
@@ -1611,6 +1639,10 @@ var AR = window.AR || (window.AR = {});
         var hostTr = el('<div class="set-detail is-single" id="set-trash"></div>');
         hostTr.appendChild(panelTrash());
         grid.appendChild(hostTr);
+      } else if (syncdataSub === 'conflicts') {
+        var hostCf = el('<div class="set-detail is-single" id="set-conflicts"></div>');
+        hostCf.appendChild(panelConflicts());
+        grid.appendChild(hostCf);
       } else {
         var host0 = el('<div class="set-detail" id="set-' + cat.key + '"></div>');
         var SYNC_PANELS = [panelSync, panelCloudSync, panelIntegration, panelData, panelArchiveTrashEntry];
@@ -1898,7 +1930,7 @@ var AR = window.AR || (window.AR = {});
             renderSettings();
             var bd = $('settingsBody');
             if (bd) { bd.scrollTop = 0; }
-            playSettingsEnter();
+            playSettingsEnter('in');
           });
           card.appendChild(head);
           gridWrap.appendChild(card);
@@ -2346,6 +2378,21 @@ var AR = window.AR || (window.AR = {});
       S.settings.haptics.intensity = v; AR.Store.save(true);
       AR.Bridge.haptic('heavy', $('settingsGrid'));
     }));
+    var vibRow = el('<div class="row gap" style="margin-top:8px;flex-wrap:wrap">'
+      + '<span class="muted" style="font-size:11.5px;align-self:center">试震：</span></div>');
+    [
+      { t: '轻点', k: 'light' },
+      { t: '勾选', k: 'check' },
+      { t: '确认', k: 'medium' },
+      { t: '警告', k: 'warn' }
+    ].forEach(function (vb) {
+      var bt = el('<button class="chip-btn" type="button">' + vb.t + '</button>');
+      bt.addEventListener('click', function () {
+        AR.Bridge.haptic(vb.k, bt);
+      });
+      vibRow.appendChild(bt);
+    });
+    box.appendChild(vibRow);
     /**
      * 磁贴风格：一键把全局进出场动画换成"从点击处翻入"的磁贴翻转。
      * 开着的时候忽略逐场景的样式选择（但不会清掉它们），关掉就回到各自的选择。
@@ -2503,6 +2550,19 @@ var AR = window.AR || (window.AR = {});
       AR.UI.applyMotion();
       AR.UI.toast(v === 'outline' ? '底栏胶囊：极简纯描边' : '底栏胶囊：纯净毛玻璃（默认）');
     }));
+
+    box.appendChild(rowSwitch(
+      '电脑端左侧栏滑块动画',
+      '默认关闭（恢复原版选中高亮，保留毛玻璃/描边样式）；开启后左侧栏切页显示竖向滑块动画',
+      !!(S.settings.appearance && S.settings.appearance.railPillAnim === true),
+      function (v) {
+        S.settings.appearance.railPillAnim = !!v;
+        AR.Store.save(true);
+        AR.UI.applyMotion();
+        AR.Bridge.haptic('light', $('settingsGrid'));
+        AR.UI.toast(v ? '已开启左侧栏滑块动画' : '已关闭左侧栏滑块动画（原版样式）');
+      }
+    ));
 
     /* ── 开发者工具：随时开关，关掉立刻恢复原样 ─────────────── */
     box.appendChild(el('<div class="dev-sub" style="margin-top:14px">开发者工具</div>'));
@@ -4544,21 +4604,22 @@ function renderLongTaskList(host) {
     }
 
     box.appendChild(el('<div class="field-label" style="margin-top:18px">通知自检</div>'));
-    if (platform !== 'android') {
+    if (platform !== 'android' && platform !== 'macos') {
       box.appendChild(el('<p class="muted">'
-        + (platform === 'windows' ? '通知自检仅 Android 可用' : '仅原生端可用') + '</p>'));
+        + (platform === 'windows' ? '通知自检仅 Android / macOS 可用' : '仅原生端可用') + '</p>'));
     } else {
+      var isMac = (platform === 'macos');
       var summaryEl = el('<p class="muted">已排 … 条提醒 · 下次 读取中…</p>');
       box.appendChild(summaryEl);
       var pipeEl = el('<p class="muted" id="notifPipe"></p>');
       box.appendChild(pipeEl);
 
       var notifRow = diagRow('通知权限', '读取中…');
-      var exactRow = diagRow('精确闹钟', '读取中…');
-      var batteryRow = diagRow('电池优化', '读取中…');
+      var exactRow = isMac ? null : diagRow('精确闹钟', '读取中…');
+      var batteryRow = isMac ? null : diagRow('电池优化', '读取中…');
       box.appendChild(notifRow.node);
-      box.appendChild(exactRow.node);
-      box.appendChild(batteryRow.node);
+      if (exactRow) { box.appendChild(exactRow.node); }
+      if (batteryRow) { box.appendChild(batteryRow.node); }
 
       var setSummary = function (count, next) {
         var n = Number(count);
@@ -4579,8 +4640,8 @@ function renderLongTaskList(host) {
           var fb0 = localBuildInfo();
           setSummary(fb0.count, fb0.next);
           unknownStatus(notifRow, '通知权限');
-          unknownStatus(exactRow, '精确闹钟');
-          unknownStatus(batteryRow, '电池优化');
+          if (exactRow) { unknownStatus(exactRow, '精确闹钟'); }
+          if (batteryRow) { unknownStatus(batteryRow, '电池优化'); }
           return;
         }
 
@@ -4599,43 +4660,52 @@ function renderLongTaskList(host) {
           var pcRaw = Number(d.pendingCount);
           var lr = (AR.Reminders && AR.Reminders.lastResult) ? AR.Reminders.lastResult() : null;
           var pipe = box.querySelector('#notifPipe') || pipeEl;
-          var txt = 'AlarmManager 实际待触发 ' + (isFinite(pcRaw) ? pcRaw : '?') + ' 条';
+          var txt = (isMac ? '系统通知队列待触发 ' : 'AlarmManager 实际待触发 ')
+            + (isFinite(pcRaw) ? pcRaw : '?') + ' 条';
           if (lr && lr.size >= 0) { txt += ' · 按当前设置算出 ' + lr.size + ' 条'; }
           if (lr && lr.result) { txt += ' · 上次排程：' + lr.result; }
+          else if (d.lastResult) { txt += ' · 上次排程：' + d.lastResult; }
           pipe.textContent = txt;
         } catch (e) { }
 
-        var notif = boolOf(d.notifEnabled);
+        var notifRaw = (d.notifEnabled !== undefined) ? d.notifEnabled : d.permission;
+        var notif = boolOf(notifRaw);
         if (notif === true) {
           setTag(notifRow.tag, '已开启', '');
           notifRow.desc.textContent = '系统通知权限正常';
         } else if (notif === false) {
           setTag(notifRow.tag, '未开启', 'danger');
-          notifRow.desc.textContent = '通知不会显示，点下方「通知设置」开启';
+          notifRow.desc.textContent = isMac
+            ? 'macOS 通知权限未开启，点下方「通知设置」在系统设置中允许 Allegro'
+            : '通知不会显示，点下方「通知设置」开启';
         } else {
           unknownStatus(notifRow, '通知权限');
         }
 
-        var exact = boolOf(d.exactAlarm);
-        if (exact === true) {
-          setTag(exactRow.tag, '已开启', '');
-          exactRow.desc.textContent = '可以按设定时间准时提醒';
-        } else if (exact === false) {
-          setTag(exactRow.tag, '未开启', 'danger');
-          exactRow.desc.textContent = '系统会延后提醒';
-        } else {
-          unknownStatus(exactRow, '精确闹钟');
+        if (exactRow) {
+          var exact = boolOf(d.exactAlarm);
+          if (exact === true) {
+            setTag(exactRow.tag, '已开启', '');
+            exactRow.desc.textContent = '可以按设定时间准时提醒';
+          } else if (exact === false) {
+            setTag(exactRow.tag, '未开启', 'danger');
+            exactRow.desc.textContent = '系统会延后提醒';
+          } else {
+            unknownStatus(exactRow, '精确闹钟');
+          }
         }
 
-        var batt = boolOf(d.batteryIgnored);
-        if (batt === true) {
-          setTag(batteryRow.tag, '已加入白名单', '');
-          batteryRow.desc.textContent = '后台运行不受电池优化限制';
-        } else if (batt === false) {
-          setTag(batteryRow.tag, '未加入', 'danger');
-          batteryRow.desc.textContent = '可能被后台清理，建议加入白名单';
-        } else {
-          unknownStatus(batteryRow, '电池优化');
+        if (batteryRow) {
+          var batt = boolOf(d.batteryIgnored);
+          if (batt === true) {
+            setTag(batteryRow.tag, '已加入白名单', '');
+            batteryRow.desc.textContent = '后台运行不受电池优化限制';
+          } else if (batt === false) {
+            setTag(batteryRow.tag, '未加入', 'danger');
+            batteryRow.desc.textContent = '可能被后台清理，建议加入白名单';
+          } else {
+            unknownStatus(batteryRow, '电池优化');
+          }
         }
       };
 
@@ -4671,6 +4741,10 @@ function renderLongTaskList(host) {
           return AR.Bridge.scheduleReminders(payload);
         }, function (r) {
           if (r === 'unsupported') { toastSafe('当前平台不支持闹钟'); return; }
+          if (r === 'denied' || (r && String(r).indexOf('permission denied') >= 0)) {
+            toastSafe('系统通知权限未开启，请点下方「通知设置」允许 Allegro');
+            return;
+          }
           if (r !== 'ok') {
             toastSafe('测试闹钟设置失败：' + (r ? String(r) : '系统没有确认'));
             return;
@@ -4698,17 +4772,19 @@ function renderLongTaskList(host) {
       jumpRow.appendChild(actionBtn('通知设置', function () {
         openSystem(function () { return AR.Bridge.openNotificationSettings(); }, '通知设置');
       }));
-      jumpRow.appendChild(actionBtn('精确闹钟', function () {
-        openSystem(function () { return AR.Bridge.openExactAlarmSettings(); }, '精确闹钟设置');
-      }));
+      if (!isMac) {
+        jumpRow.appendChild(actionBtn('精确闹钟', function () {
+          openSystem(function () { return AR.Bridge.openExactAlarmSettings(); }, '精确闹钟设置');
+        }));
+      }
       box.appendChild(jumpRow);
 
       runBridge(function () { return AR.Bridge.reminderDiagnostics(); }, applyDiagnostics, function () {
         var fb = localBuildInfo();
         setSummary(fb.count, fb.next);
         unknownStatus(notifRow, '通知权限');
-        unknownStatus(exactRow, '精确闹钟');
-        unknownStatus(batteryRow, '电池优化');
+        if (exactRow) { unknownStatus(exactRow, '精确闹钟'); }
+        if (batteryRow) { unknownStatus(batteryRow, '电池优化'); }
       });
     }
 
@@ -4723,6 +4799,8 @@ function renderLongTaskList(host) {
         openSystem(function () { return AR.Bridge.openAppDetails(); }, '应用详情');
       }));
       box.appendChild(protectRow);
+    } else if (platform === 'macos') {
+      box.appendChild(el('<p class="muted">macOS 提醒由系统通知中心（UNUserNotificationCenter）调度，退出 App 后到点仍会正常送达。若未弹窗，请确认「系统设置 → 通知 → Allegro」已开启允许通知，并留意是否处于「专注模式」。</p>'));
     } else if (platform === 'windows') {
       box.appendChild(el('<p class="muted">桌面端提醒依赖托盘常驻保活（关闭窗口默认最小化到系统托盘）。建议开启下方开机自启动，登录后尽早恢复提醒。</p>'));
       var autoTouched = false;
@@ -5056,6 +5134,17 @@ function renderLongTaskList(host) {
     if (st.dirty) { stateRow.appendChild(el('<span class="tag danger">有改动待上传</span>')); }
     if (st.lastConflicts) { stateRow.appendChild(el('<span class="tag danger">上次冲突 ' + esc(String(st.lastConflicts)) + ' 条</span>')); }
     box.appendChild(stateRow);
+    var curConflicts = AR.Store.conflictList ? AR.Store.conflictList() : [];
+    if (curConflicts.length > 0) {
+      var cfAlert = el('<div class="cf-alert-bar">'
+        + '<span>当前检测到 <b>' + curConflicts.length + '</b> 项同步冲突或疑似重复记录</span>'
+        + '<button class="chip-btn" type="button">前往处理 ›</button></div>');
+      cfAlert.querySelector('button').addEventListener('click', function () {
+        AR.Bridge.haptic('light', cfAlert);
+        openSyncdataSub('conflicts');
+      });
+      box.appendChild(cfAlert);
+    }
     /* 云空间说明：让用户知道「每次 100KB」不会把配额撑爆 */
     var kb = Math.round((Number(st.lastBytes) || 0) / 1024);
     box.appendChild(el('<p class="muted">云端只保留 1 份当前密文 + 最近 20 版历史（更早的自动删除）。'
@@ -5406,7 +5495,22 @@ function renderLongTaskList(host) {
       openSyncdataSub('trash');
     });
     box.appendChild(trBtn);
-    return panel('归档与回收站', box, 'archive-trash');
+
+    var cfList = AR.Store.conflictList ? AR.Store.conflictList() : [];
+    var cfPolicy = AR.Store.conflictPolicy ? AR.Store.conflictPolicy() : 'keepBoth';
+    var cfPolText = cfPolicy === 'preferLocal' ? '本机优先' : (cfPolicy === 'preferRemote' ? '云端优先' : '保留副本（默认）');
+    var cfSub = (cfList.length ? ('待处理 ' + cfList.length + ' 项冲突/重复 · 策略：') : '无待处理冲突 · 策略：') + cfPolText;
+    var cfBtn = el('<button class="sd-entry-btn" type="button">'
+      + '<span class="sd-entry-ico" aria-hidden="true"><svg class="ar-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="18" r="2.5"/><path d="M6 8.5v7A2.5 2.5 0 0 0 8.5 18H13"/><path d="M18 15.5v-7A2.5 2.5 0 0 0 15.5 6H11"/></svg></span>'
+      + '<span class="sd-entry-main"><b>冲突项管理</b><i>' + esc(cfSub) + '</i></span>'
+      + '<span class="sd-entry-cnt' + (cfList.length ? ' is-warn' : '') + '">' + cfList.length + '</span>'
+      + '<span class="set-cat-go">›</span></button>');
+    cfBtn.addEventListener('click', function () {
+      AR.Bridge.haptic('light', cfBtn);
+      openSyncdataSub('conflicts');
+    });
+    box.appendChild(cfBtn);
+    return panel('归档、回收站与冲突管理', box, 'archive-trash');
   }
 
   function fmtLocalDayIso(iso) {
@@ -5727,6 +5831,178 @@ function renderLongTaskList(host) {
     return panel('归档文件夹', box, 'archive');
   }
 
+  /** 冲突项管理（二级页）：多端合并冲突策略 + 同步冲突副本/历史重复项集中处置 */
+  function panelConflicts() {
+    var box = el('<div></div>');
+    var curPolicy = AR.Store.conflictPolicy ? AR.Store.conflictPolicy() : 'keepBoth';
+    box.appendChild(el('<div class="field-label">多端同步冲突合并策略</div>'));
+    box.appendChild(segmented([
+      { label: '保留副本（默认）', value: 'keepBoth' },
+      { label: '本机优先', value: 'preferLocal' },
+      { label: '云端优先', value: 'preferRemote' }
+    ], curPolicy, function (v) {
+      if (AR.Store.setConflictPolicy) { AR.Store.setConflictPolicy(v); }
+      AR.Bridge.haptic('light', $('settingsGrid'));
+      var txt = v === 'preferLocal' ? '冲突时保留本机' : (v === 'preferRemote' ? '冲突时以云端为准' : '冲突时保留副本待核对');
+      AR.UI.toast('已切换策略：' + txt);
+      renderSettings();
+    }));
+    box.appendChild(el('<p class="muted" style="margin:6px 0 0">'
+      + '当两台设备在同一时刻修改同一条记录时生效。内置日程类型（考试/讲座/活动/其他）始终自动合并不会产生重复，任务打卡记录永远取并集。</p>'));
+
+    var items = AR.Store.conflictList ? AR.Store.conflictList() : [];
+    if (!items.length) {
+      box.appendChild(el('<div class="cf-empty"><p class="muted" style="margin:0">'
+        + '当前没有待处理的同步冲突或重复项，多端数据状态一致。</p></div>'));
+      return panel('冲突项管理', box, 'conflicts');
+    }
+
+    var CAT_NAMES = {
+      types: '日程类型',
+      events: '日程',
+      schedule: '课程与课表',
+      work: '作业与任务',
+      other: '其他'
+    };
+    var counts = { types: 0, events: 0, schedule: 0, work: 0, other: 0 };
+    var explicitCount = 0;
+    for (var i = 0; i < items.length; i++) {
+      var gk = counts[items[i].group] != null ? items[i].group : 'other';
+      counts[gk]++;
+      if (items[i].kind === 'conflict') { explicitCount++; }
+    }
+    var cats = [{ k: 'all', label: '全部', count: items.length }];
+    ['types', 'events', 'schedule', 'work', 'other'].forEach(function (gk2) {
+      if (counts[gk2] > 0) { cats.push({ k: gk2, label: CAT_NAMES[gk2], count: counts[gk2] }); }
+    });
+    if (conflictFilterCat !== 'all' && !counts[conflictFilterCat]) { conflictFilterCat = 'all'; }
+
+    var batchRow = el('<div class="row gap wrap" style="margin-top:12px"></div>');
+    var bKeepAll = el('<button class="btn" type="button">一键保留本机（清理全部）</button>');
+    bKeepAll.addEventListener('click', function () {
+      AR.UI.confirmDanger({
+        title: '清理全部 ' + items.length + ' 项冲突与重复？',
+        text: '将保留本机原有记录，把冗余的冲突副本与重复项移入回收站并同步清理其他设备。',
+        okLabel: '一键清理',
+        onOk: function () {
+          var n = AR.Store.resolveAllConflicts ? AR.Store.resolveAllConflicts('keepLocal') : 0;
+          AR.Bridge.haptic('medium', bKeepAll);
+          refreshAll();
+          renderSettings();
+          AR.UI.toast('已清理 ' + n + ' 项冲突与重复');
+        }
+      });
+    });
+    batchRow.appendChild(bKeepAll);
+    if (explicitCount > 0) {
+      var bBothAll = el('<button class="btn" type="button">全部保留两者</button>');
+      bBothAll.addEventListener('click', function () {
+        var n2 = AR.Store.resolveAllConflicts ? AR.Store.resolveAllConflicts('keepBoth') : 0;
+        AR.Bridge.haptic('light', bBothAll);
+        refreshAll();
+        renderSettings();
+        AR.UI.toast('已将 ' + n2 + ' 项保留为独立记录');
+      });
+      batchRow.appendChild(bBothAll);
+    }
+    box.appendChild(batchRow);
+
+    var listHost = el('<div class="arc-list-host"></div>');
+    function makeConflictCard(it) {
+      var card = el('<div class="cf-card"></div>');
+      var badgeCls = it.kind === 'conflict' ? 'cf-badge is-conflict' : 'cf-badge is-dup';
+      var badgeTxt = it.kind === 'conflict' ? '同步冲突' : '疑似重复';
+      var dt = it.at ? fmtLocalShortDt(it.at) : '';
+      card.appendChild(el('<div class="cf-card-head">'
+        + '<span class="' + badgeCls + '">' + badgeTxt + '</span>'
+        + '<span class="cf-table">' + esc(it.tableLabel) + '</span>'
+        + (dt ? ('<span class="cf-time">' + esc(dt) + '</span>') : '')
+        + '</div>'));
+
+      var cmp = el('<div class="cf-compare"></div>');
+      if (it.originTitle) {
+        cmp.appendChild(el('<div class="cf-side">'
+          + '<span class="cf-side-lbl">本机原记录</span>'
+          + '<div class="cf-side-main"><i class="cf-dot" style="background:' + esc(it.originColor || '#8E96A4') + '"></i>'
+          + '<b>' + esc(it.originTitle) + '</b></div>'
+          + (it.originSummary ? ('<div class="cf-side-sub">' + esc(it.originSummary) + '</div>') : '')
+          + '</div>'));
+      }
+      cmp.appendChild(el('<div class="cf-side is-copy">'
+        + '<span class="cf-side-lbl">' + (it.kind === 'conflict' ? '冲突副本' : '重复项') + '</span>'
+        + '<div class="cf-side-main"><i class="cf-dot" style="background:' + esc(it.color || '#5B8DEF') + '"></i>'
+        + '<b>' + esc(it.title) + '</b></div>'
+        + (it.summary ? ('<div class="cf-side-sub">' + esc(it.summary) + '</div>') : '')
+        + '</div>'));
+      card.appendChild(cmp);
+
+      var acts = el('<div class="cf-acts"></div>');
+      var bLocal = el('<button class="chip-btn" type="button">保留本机</button>');
+      bLocal.addEventListener('click', function () {
+        if (AR.Store.resolveConflict && AR.Store.resolveConflict(it.table, it.id, 'keepLocal', it.originId)) {
+          AR.Bridge.haptic('light', bLocal);
+          refreshAll();
+          renderSettings();
+          AR.UI.toast('已保留本机并清理该重复/冲突项');
+        }
+      });
+      acts.appendChild(bLocal);
+      if (it.originId) {
+        var bUse = el('<button class="chip-btn" type="button">采用此项覆盖</button>');
+        bUse.addEventListener('click', function () {
+          if (AR.Store.resolveConflict && AR.Store.resolveConflict(it.table, it.id, 'useCopy', it.originId)) {
+            AR.Bridge.haptic('medium', bUse);
+            refreshAll();
+            renderSettings();
+            AR.UI.toast('已用此项内容更新原记录并去重');
+          }
+        });
+        acts.appendChild(bUse);
+      }
+      if (it.kind === 'conflict' && it.canKeepBoth) {
+        var bBoth = el('<button class="chip-btn" type="button">保留两者</button>');
+        bBoth.addEventListener('click', function () {
+          if (AR.Store.resolveConflict && AR.Store.resolveConflict(it.table, it.id, 'keepBoth', it.originId)) {
+            AR.Bridge.haptic('light', bBoth);
+            refreshAll();
+            renderSettings();
+            AR.UI.toast('已取消冲突标记并保留两条记录');
+          }
+        });
+        acts.appendChild(bBoth);
+      }
+      card.appendChild(acts);
+      return card;
+    }
+
+    function renderConflictsBody(animate) {
+      listHost.innerHTML = '';
+      var showList = items.filter(function (x) {
+        return conflictFilterCat === 'all' || x.group === conflictFilterCat;
+      });
+      if (!showList.length) {
+        listHost.appendChild(el('<p class="muted" style="margin-top:12px">这个分类下没有待处理的冲突或重复项。</p>'));
+      } else {
+        for (var j = 0; j < showList.length; j++) {
+          listHost.appendChild(makeConflictCard(showList[j]));
+        }
+      }
+      if (animate) {
+        listHost.className = 'arc-list-host';
+        void listHost.offsetWidth;
+        listHost.className = 'arc-list-host arc-list-anim';
+      }
+    }
+
+    box.appendChild(buildCatFilterBar(cats, conflictFilterCat, function (k) {
+      conflictFilterCat = k;
+      renderConflictsBody(true);
+    }));
+    box.appendChild(listHost);
+    renderConflictsBody(false);
+    return panel('冲突项管理', box, 'conflicts');
+  }
+
   /**
    * 回收站（v0.4.1 / 二级页）：所有软删除的东西都在这里，按分类筛选与折叠收纳，任何一项都能恢复原样。
    * 「清空回收站」才是真删（墓碑保留，所以旧存档导入回来也不会复活）。
@@ -5865,6 +6141,19 @@ function renderLongTaskList(host) {
     return panel('回收站', box, 'trash');
   }
 
+  function jsonByteLen(v) {
+    try {
+      var str = JSON.stringify(v);
+      return (typeof Blob === 'function') ? new Blob([str]).size : str.length;
+    } catch (e) { return 0; }
+  }
+  function fmtBytes(b) {
+    var n = Number(b) || 0;
+    if (n >= 1048576) { return (n / 1048576).toFixed(2) + ' MB'; }
+    if (n >= 1024) { return (n / 1024).toFixed(1) + ' KB'; }
+    return Math.round(n) + ' B';
+  }
+
   function panelData() {
     var box = el('<div></div>');
     var size = 0;
@@ -5876,7 +6165,7 @@ function renderLongTaskList(host) {
     var trashN = (AR.Store.trashList ? AR.Store.trashList() : []).length;
     var cloudOn = !!(AR.Sync && AR.Sync.isConfigured && AR.Sync.isConfigured());
     box.appendChild(el('<p class="muted">课程 ' + liveCourses + ' 门 · 时段 ' + liveBlocks
-      + ' 条 · 变动 ' + liveOv + ' 条 · 数据量约 ' + size + ' KB'
+      + ' 条 · 变动 ' + liveOv + ' 条 · 主状态约 ' + size + ' KB'
       + (cloudOn ? '（本机 + 端到端加密云同步）' : '')
       + (trashN ? ' · 回收站里还有 ' + trashN + ' 项' : '') + '</p>'));
     var row = el('<div class="row gap">'
@@ -5899,6 +6188,182 @@ function renderLongTaskList(host) {
       AR.ConfigIO.exportToApp(row.querySelector('#stBackupWechat'));
     });
     row.querySelector('#stReset').addEventListener('click', function () { openResetHoldModal(); });
+
+    /* ── 存储占用明细卡片 ── */
+    var stCard = el('<div class="st-card" id="stCard"></div>');
+    box.appendChild(stCard);
+    function paintStorageCard() {
+      var liveOnlyFn = AR.Store.liveOnly || function (a) { return a || []; };
+      var arrCourses = liveOnlyFn(S.courses);
+      var arrBlocks = liveOnlyFn(S.blocks);
+      var arrOv = liveOnlyFn(S.overrides);
+      var arrEvents = liveOnlyFn(S.events);
+      var arrTasks = liveOnlyFn(S.tasks);
+      var arrTodos = liveOnlyFn(S.tasks2).filter(function (x) { return x && !x.archived; });
+      var arrKd = S.keyDates || [];
+      var arrLong = S.longTasks || [];
+
+      var bytesSched = jsonByteLen(arrCourses) + jsonByteLen(arrBlocks) + jsonByteLen(arrOv) + jsonByteLen(S.semesters || []);
+      var bytesPlan = jsonByteLen(arrEvents) + jsonByteLen(arrTasks) + jsonByteLen(arrTodos) + jsonByteLen(arrKd) + jsonByteLen(arrLong);
+
+      var trashRows = [];
+      ['courses', 'blocks', 'overrides', 'events', 'tasks', 'tasks2', 'types'].forEach(function (k) {
+        var list = S[k] || [];
+        for (var i = 0; i < list.length; i++) {
+          if (list[i] && (list[i].deletedAt || (k === 'tasks2' && list[i].archived))) { trashRows.push(list[i]); }
+        }
+      });
+      var bytesTrash = jsonByteLen(trashRows) + jsonByteLen(S.tombstones || {});
+
+      var bytesOtherLs = 0;
+      try {
+        for (var li = 0; li < localStorage.length; li++) {
+          var lkey = localStorage.key(li) || '';
+          if (lkey && lkey !== 'abbeyroad.state.v1' && lkey.indexOf('whisper') < 0) {
+            bytesOtherLs += (localStorage.getItem(lkey) || '').length;
+          }
+        }
+      } catch (e) { }
+      var bytesCfg = jsonByteLen(S.settings || {}) + bytesOtherLs;
+
+      var cats = [
+        { k: 'sched', name: '课表与学期', cnt: (arrCourses.length + ' 课 · ' + arrBlocks.length + ' 节'), bytes: bytesSched, color: '#4C78D4' },
+        { k: 'plan', name: '日程、作业与任务', cnt: ((arrEvents.length + arrTasks.length + arrTodos.length) + ' 项'), bytes: bytesPlan, color: '#2A9D8F' },
+        { k: 'wtext', name: 'Whisper 日记文本', cnt: '仅计本地体积', bytes: 0, color: '#B59CE0', pending: false },
+        { k: 'wmedia', name: 'Whisper 图片与附件', cnt: '读取中…', bytes: 0, color: '#E59A3C', pending: true },
+        { k: 'trash', name: '归档、回收站与墓碑', cnt: (trashRows.length + ' 项'), bytes: bytesTrash, color: '#8E96A4' },
+        { k: 'cfg', name: '设置、缓存与备份', cnt: '配置与备份键', bytes: bytesCfg, color: '#6D7B8E' }
+      ];
+
+      function drawSt(quotaText) {
+        var total = 0, i;
+        for (i = 0; i < cats.length; i++) { total += (cats[i].bytes || 0); }
+        var denom = Math.max(1, total);
+        var barH = '';
+        for (i = 0; i < cats.length; i++) {
+          var c = cats[i];
+          var pct = (c.bytes / denom) * 100;
+          var pctTxt = pct < 0.1 && c.bytes > 0 ? '<0.1' : pct.toFixed(1);
+          if (c.bytes > 0 || !c.pending) {
+            barH += '<span class="st-bar-seg" style="width:' + Math.max(c.bytes > 0 ? 1.5 : 0.4, pct).toFixed(2)
+              + '%;background:' + c.color + '" data-ctip="'
+              + esc(c.name + '|' + fmtBytes(c.bytes) + ' (' + pctTxt + '%)') + '"></span>';
+          }
+        }
+        var listH = '';
+        for (i = 0; i < cats.length; i++) {
+          var ci = cats[i];
+          listH += '<div class="st-item">'
+            + '<span class="st-item-l"><i class="st-dot" style="background:' + ci.color + '"></i>'
+            + '<span class="st-name">' + esc(ci.name) + '</span>'
+            + '<span class="st-cnt">' + esc(ci.cnt) + '</span></span>'
+            + '<span class="st-val">' + (ci.pending ? '计算中…' : fmtBytes(ci.bytes)) + '</span></div>';
+        }
+        stCard.innerHTML = '<div class="st-head"><span class="st-title">本机存储占用明细</span>'
+          + '<span class="st-total">总计 ' + fmtBytes(total) + '</span></div>'
+          + '<div class="st-bar">' + barH + '</div>'
+          + '<div class="st-list">' + listH + '</div>'
+          + (quotaText ? ('<div class="st-quota">' + esc(quotaText) + '</div>') : '')
+          + '<div class="st-acts">'
+          + (trashN > 0 ? '<button class="chip-btn" type="button" id="stEmptyTrash">清空回收站</button>' : '')
+          + '<button class="chip-btn" type="button" id="stClearThumb">清理缩略图缓存</button>'
+          + '<button class="chip-btn" type="button" id="stClearBak">清理本地备份键</button>'
+          + '<button class="chip-btn" type="button" id="stRefreshSt">刷新统计</button>'
+          + '</div>';
+        if (AR.UI.bindChartScrub) { AR.UI.bindChartScrub(stCard); }
+        var bTr = stCard.querySelector('#stEmptyTrash');
+        if (bTr) {
+          bTr.addEventListener('click', function () {
+            AR.UI.confirmDanger({
+              title: '清空回收站？',
+              text: '里面的记录会被彻底删除，之后无法恢复（墓碑留着，也不会被旧存档导入回来）。',
+              okLabel: '确认清空',
+              onOk: function () {
+                AR.Store.emptyTrash();
+                AR.Bridge.haptic('warn', bTr);
+                refreshAll();
+                renderSettings();
+                AR.UI.toast('回收站已清空');
+              }
+            });
+          });
+        }
+        var bTh = stCard.querySelector('#stClearThumb');
+        if (bTh) {
+          bTh.addEventListener('click', function () {
+            if (AR.Whisper && AR.Whisper.clearThumbCache) {
+              Promise.resolve(AR.Whisper.clearThumbCache()).then(function (n) {
+                AR.Bridge.haptic('medium', bTh);
+                AR.UI.toast(n ? ('已清理 ' + n + ' 条可重建缩略图缓存') : '暂无可清理的缩略图缓存');
+                paintStorageCard();
+              });
+            }
+          });
+        }
+        var bBk = stCard.querySelector('#stClearBak');
+        if (bBk) {
+          bBk.addEventListener('click', function () {
+            if (AR.Whisper && AR.Whisper.clearBackupKeys) {
+              var cleared = AR.Whisper.clearBackupKeys();
+              AR.Bridge.haptic('medium', bBk);
+              AR.UI.toast(cleared ? ('已清理 ' + cleared + ' 份本地旧备份键') : '暂无多余的本地备份键');
+              paintStorageCard();
+            }
+          });
+        }
+        var bRf = stCard.querySelector('#stRefreshSt');
+        if (bRf) {
+          bRf.addEventListener('click', function () {
+            AR.Bridge.haptic('light', bRf);
+            paintStorageCard();
+          });
+        }
+      }
+
+      drawSt('');
+      var quotaStr = '';
+      var finishQuota = function () {
+        if (typeof navigator !== 'undefined' && navigator.storage && navigator.storage.estimate) {
+          navigator.storage.estimate().then(function (est) {
+            if (!stCard.isConnected || !est || !est.quota) { return; }
+            quotaStr = '浏览器分配配额：已用约 ' + fmtBytes(est.usage || 0) + ' / 上限 ' + fmtBytes(est.quota);
+            drawSt(quotaStr);
+          }, function () { });
+        }
+      };
+      if (AR.Whisper && AR.Whisper.storageBreakdown) {
+        Promise.resolve(AR.Whisper.storageBreakdown()).then(function (wb) {
+          if (!stCard.isConnected) { return; }
+          if (wb) {
+            cats[2].bytes = wb.textBytes || 0;
+            cats[2].cnt = (wb.locked ? '含已上锁密文 · ' : '') + (wb.entryCount != null ? (wb.entryCount + ' 篇') : '加密存储');
+            cats[3].bytes = wb.mediaBytes || 0;
+            cats[3].cnt = (wb.mediaCount || 0) + ' 个附件' + (wb.thumbBytes ? ('（含缓存 ' + fmtBytes(wb.thumbBytes) + '）') : '');
+            cats[3].pending = false;
+            cats[4].bytes = bytesTrash + (wb.trashBytes || 0);
+            cats[5].bytes = bytesCfg + (wb.backupBytes || 0);
+          } else {
+            cats[3].pending = false;
+            cats[3].cnt = '0 个附件';
+          }
+          drawSt(quotaStr);
+          finishQuota();
+        }, function () {
+          if (!stCard.isConnected) { return; }
+          cats[3].pending = false;
+          cats[3].cnt = '读取失败';
+          drawSt(quotaStr);
+          finishQuota();
+        });
+      } else {
+        cats[3].pending = false;
+        cats[3].cnt = '0 个附件';
+        drawSt('');
+        finishQuota();
+      }
+    }
+    paintStorageCard();
+
     return panel('数据与备份', box, 'data');
   }
 

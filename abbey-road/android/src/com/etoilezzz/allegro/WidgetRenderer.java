@@ -92,29 +92,37 @@ final class WidgetRenderer {
         boolean has = d.nextName != null && d.nextName.length() > 0;
         long now = System.currentTimeMillis();
 
-        String label = empty(d.nextLabel, "下一节课");
         String inText = has ? empty(d.nextIn, "") : "";
-        String timeText = has ? d.nextTime : "导入课表后这里会显示下一节课";
-        String placeText = has ? d.nextPlace : "";
+        String dayText = "";
+        String dayRelText = "";
+        String timeText = has ? empty(d.nextTime, "") : "导入课表后这里会显示下一节课";
+        String placeText = has ? empty(d.nextPlace, "") : "";
 
         // A7：有 nextStartMs 就用「现在」现算，网页算好的静态文案只作兜底。
-        // 老 payload 没有这些字段（nextStartMs = 0），行为与以前完全一致。
         if (has && d.nextStartMs > 0L) {
-            label = nextLabelText(d, now);
-            inText = nextInText(d, now);
-            timeText = withDayPrefix(d, now, d.nextTime);
+            inText = nextInCompactText(d, now);
+            dayText = weekdayText(d.nextStartMs);
+            dayRelText = nextRelDayOnly(d, now);
+        } else if (has) {
+            String lbl = empty(d.nextLabel, "下节");
+            inText = inText.length() > 0 ? (lbl + " · " + inText) : lbl;
+        } else {
+            inText = "下一节课";
         }
 
         int accent = resolveAccent(ctx, d);
         int textCol = ctx.getResources().getColor(R.color.widget_text);
-        v.setTextViewText(R.id.n_label, label);
         v.setTextViewText(R.id.n_in, inText);
         v.setTextColor(R.id.n_in, accent);
+        v.setTextViewText(R.id.n_day, dayText);
+        v.setViewVisibility(R.id.n_day, dayText.length() > 0 ? View.VISIBLE : View.GONE);
         v.setTextViewText(R.id.n_name, has ? d.nextName : "最近没有安排");
-        v.setTextViewText(R.id.n_time, timeText);
-        v.setTextColor(R.id.n_time, textCol);
         v.setTextViewText(R.id.n_place, placeText);
         v.setTextColor(R.id.n_place, accent);
+        v.setTextViewText(R.id.n_day_rel, dayRelText);
+        v.setViewVisibility(R.id.n_day_rel, dayRelText.length() > 0 ? View.VISIBLE : View.GONE);
+        v.setTextViewText(R.id.n_time, timeText);
+        v.setTextColor(R.id.n_time, textCol);
         // 0.4.1c：元素开关 —— 关掉的行隐藏
         v.setViewVisibility(R.id.n_in, d.hidden("nextIn") ? View.GONE : View.VISIBLE);
         v.setViewVisibility(R.id.n_time, d.hidden("nextTime") ? View.GONE : View.VISIBLE);
@@ -212,6 +220,52 @@ final class WidgetRenderer {
         if (idx < 0 || idx > 6) { idx = 0; }
         return (c.get(java.util.Calendar.MONTH) + 1) + "月" + c.get(java.util.Calendar.DAY_OF_MONTH)
                 + "日 " + WEEKDAY_CN[idx];
+    }
+
+    private static String weekdayText(long ms) {
+        java.util.Calendar c = java.util.Calendar.getInstance();
+        c.setTimeInMillis(ms);
+        int idx = c.get(java.util.Calendar.DAY_OF_WEEK) - 1;
+        if (idx < 0 || idx > 6) { idx = 0; }
+        return WEEKDAY_CN[idx];
+    }
+
+    private static String nextRelDayOnly(WidgetData d, long now) {
+        long start = d.nextStartMs;
+        if (start <= 0L) { return ""; }
+        boolean consistent = true;
+        if (d.dayKey != null && d.dayKey.length() > 0) {
+            consistent = d.dayKey.equals(dayKeyOf(start));
+        }
+        if (consistent) {
+            String startKey = dayKeyOf(start);
+            if (startKey.equals(dayKeyOf(now))) { return "今天"; }
+            if (startKey.equals(dayKeyOfNextDay(now))) { return "明天"; }
+        }
+        java.util.Calendar c = java.util.Calendar.getInstance();
+        c.setTimeInMillis(start);
+        return (c.get(java.util.Calendar.MONTH) + 1) + "月" + c.get(java.util.Calendar.DAY_OF_MONTH) + "日";
+    }
+
+    private static String nextInCompactText(WidgetData d, long now) {
+        long start = d.nextStartMs;
+        if (start <= 0L) { return empty(d.nextIn, "下一节课"); }
+        if (now < start) {
+            long mins = (start - now + 59999L) / 60000L;
+            if (mins < 1L) { mins = 1L; }
+            if (mins < 60L) { return "下节 · " + mins + "分后"; }
+            long hours = mins / 60L;
+            long rest = mins % 60L;
+            if (hours < 24L) {
+                return rest == 0L ? ("下节 · " + hours + "时后") : ("下节 · " + hours + "时" + rest + "分后");
+            }
+            return "下节 · " + (hours / 24L) + "天后";
+        }
+        if (isOngoing(d, now)) {
+            long left = (d.nextEndMs - now + 59999L) / 60000L;
+            return left > 0L ? ("上课中 · 剩" + left + "分") : "正在上课";
+        }
+        return "下节 · 已开始";
     }
 
     /* ── ③ 今日课程清单 ───────────────────────────────────────── */

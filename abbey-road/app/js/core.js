@@ -9,7 +9,7 @@ var AR = window.AR || (window.AR = {});
 (function () {
   'use strict';
 
-var APP_VERSION = '0.5.8c';
+var APP_VERSION = '0.5.8d';
   var SCHEMA_VERSION = 1;
   var STORAGE_KEY = 'abbeyroad.state.v1';
   var LAYOUT_KEY = 'abbeyroad.layout.v1';
@@ -122,10 +122,11 @@ var APP_VERSION = '0.5.8c';
   /* ── 特殊事件（考试 / 讲座 / 活动）：不属于课表节次，单独一张表 ── */
   var EVENT_TYPES = [
     { key: 'exam', label: '考试', hex: '#E5484D', mark: '考' },
-    { key: 'lecture', label: '讲座', hex: '#7C6EE6', mark: '讲' },
-    { key: 'activity', label: '活动', hex: '#1FA8A0', mark: '活' },
-    { key: 'other', label: '其他', hex: '#D9A22B', mark: '事' }
+    { key: 'lecture', label: '讲座', hex: '#4C78D4', mark: '讲' },
+    { key: 'activity', label: '活动', hex: '#2A9D8F', mark: '活' },
+    { key: 'other', label: '其他', hex: '#B59CE0', mark: '事' }
   ];
+  var OLD_BUILTIN_HEX = { exam: '#E5484D', lecture: '#7C6EE6', activity: '#1FA8A0', other: '#D9A22B' };
 
   function eventType(key) {
     var list = (state && Object.prototype.toString.call(state.types) === '[object Array]') ? state.types : [];
@@ -142,9 +143,71 @@ var APP_VERSION = '0.5.8c';
    * 所以老代码里 eventType(x).label / .hex 一行不用改。
    */
   var BUILTIN_TYPE_EPOCH = '1970-01-01T00:00:00.000Z';
+  var BUILTIN_TYPE_V2_EPOCH = '2026-01-01T00:00:00.000Z';
   function isBuiltInTypeKey(key) {
     for (var i = 0; i < EVENT_TYPES.length; i++) { if (EVENT_TYPES[i].key === key) { return true; } }
     return false;
+  }
+  function isCanonicalBuiltInRec(t) {
+    if (!t) { return false; }
+    var k = String(t.key || t.id || '');
+    return isBuiltInTypeKey(k) && (!t.id || t.id === k);
+  }
+  function isBuiltInHexOld(key, hex) {
+    return !!(key && OLD_BUILTIN_HEX[key] && String(hex || '').toUpperCase() === OLD_BUILTIN_HEX[key]);
+  }
+  function builtInDefByKey(key) {
+    for (var i = 0; i < EVENT_TYPES.length; i++) { if (EVENT_TYPES[i].key === key) { return EVENT_TYPES[i]; } }
+    return null;
+  }
+  function matchBuiltInSlot(t) {
+    if (!t) { return ''; }
+    if (isBuiltInTypeKey(t.key)) { return t.key; }
+    if (t._conflict && isBuiltInTypeKey(t._conflict.originId)) { return t._conflict.originId; }
+    var lbl = String(t.label || '').trim();
+    for (var i = 0; i < EVENT_TYPES.length; i++) {
+      if (EVENT_TYPES[i].label === lbl) { return EVENT_TYPES[i].key; }
+    }
+    return '';
+  }
+  function normalizeBuiltInTypes(list) {
+    if (Object.prototype.toString.call(list) !== '[object Array]') { return []; }
+    for (var k = 0; k < list.length; k++) {
+      var cur = list[k];
+      if (!cur) { continue; }
+      if (!cur.key && cur.id) { cur.key = cur.id; }
+      if (!cur.id && cur.key) { cur.id = cur.key; }
+      if (!cur.updatedAt) { cur.updatedAt = (cur.builtIn || isBuiltInTypeKey(cur.key)) ? BUILTIN_TYPE_EPOCH : '2020-01-01T00:00:00.000Z'; }
+    }
+    for (var i = 0; i < EVENT_TYPES.length; i++) {
+      var b = EVENT_TYPES[i], existing = null;
+      for (var j = 0; j < list.length; j++) {
+        var r = list[j];
+        if (r && r.key === b.key && r.id === b.key) { existing = r; break; }
+      }
+      if (!existing) {
+        for (j = 0; j < list.length; j++) {
+          if (list[j] && list[j].key === b.key && !list[j].deletedAt) {
+            existing = list[j];
+            existing.id = b.key;
+            break;
+          }
+        }
+      }
+      if (!existing) {
+        list.push({
+          id: b.key, key: b.key, label: b.label, hex: b.hex, mark: b.mark,
+          builtIn: true, updatedAt: BUILTIN_TYPE_V2_EPOCH
+        });
+      } else {
+        existing.builtIn = true;
+        if (!existing.updatedAt || existing.updatedAt === BUILTIN_TYPE_EPOCH) {
+          if (!existing.hex || isBuiltInHexOld(b.key, existing.hex)) { existing.hex = b.hex; }
+          existing.updatedAt = BUILTIN_TYPE_V2_EPOCH;
+        }
+      }
+    }
+    return list;
   }
   function isDeletedTypeKey(key) {
     var list = (state && Array.isArray(state.types)) ? state.types : [];
@@ -157,26 +220,36 @@ var APP_VERSION = '0.5.8c';
   function typeEnsure() {
     if (!state) { return []; }
     if (Object.prototype.toString.call(state.types) !== '[object Array]') { state.types = []; }
-    for (var k = 0; k < state.types.length; k++) {
-      var cur = state.types[k];
-      if (!cur) { continue; }
-      if (!cur.key && cur.id) { cur.key = cur.id; }
-      if (!cur.id && cur.key) { cur.id = cur.key; }
-      if (!cur.updatedAt) { cur.updatedAt = (cur.builtIn || isBuiltInTypeKey(cur.key)) ? BUILTIN_TYPE_EPOCH : '2020-01-01T00:00:00.000Z'; }
-    }
-    for (var i = 0; i < EVENT_TYPES.length; i++) {
-      var b = EVENT_TYPES[i], found = false;
-      for (var j = 0; j < state.types.length; j++) {
-        if (state.types[j] && state.types[j].key === b.key) { found = true; break; }
-      }
-      if (!found) {
-        state.types.push({
-          id: b.key, key: b.key, label: b.label, hex: b.hex, mark: b.mark,
-          builtIn: true, updatedAt: BUILTIN_TYPE_EPOCH
-        });
-      }
-    }
+    normalizeBuiltInTypes(state.types);
     return state.types;
+  }
+
+  /** 将内置日程类型恢复默认名称、颜色与角标 */
+  function typeResetBuiltIn(key) {
+    typeEnsure();
+    var def = null;
+    for (var i = 0; i < EVENT_TYPES.length; i++) {
+      if (EVENT_TYPES[i].key === key) { def = EVENT_TYPES[i]; break; }
+    }
+    if (!def) { return null; }
+    var rec = null;
+    for (var j = 0; j < state.types.length; j++) {
+      if (state.types[j] && (state.types[j].key === key || state.types[j].id === key)) { rec = state.types[j]; break; }
+    }
+    if (!rec) {
+      rec = { id: def.key, key: def.key, builtIn: true, updatedAt: BUILTIN_TYPE_EPOCH };
+      state.types.push(rec);
+    }
+    if (rec.deletedAt) { delete rec.deletedAt; clearTomb('types', rec.id); }
+    rec.id = def.key;
+    rec.key = def.key;
+    rec.label = def.label;
+    rec.hex = def.hex;
+    rec.mark = def.mark;
+    rec.builtIn = true;
+    rec.updatedAt = stampAfter(rec.updatedAt);
+    save(true);
+    return rec;
   }
   /** 还活着的类型（已删的进回收站，不参与显示；日程会自动退回「其他」） */
   function typeList() { return liveOnly(typeEnsure()); }
@@ -312,6 +385,8 @@ var APP_VERSION = '0.5.8c';
         reduceMotion: false,
         /** 底栏胶囊样式：glass 默认纯净毛玻璃 / outline 开发者可选纯描边 */
         tabPillStyle: 'glass',
+        /** 电脑端左侧栏滑块动画：默认 false（原版高亮样式），开发者选项可开启 */
+        railPillAnim: false,
         /** 弹窗上下栏样式：frost 默认实时磨砂 / feather 边缘渐变羽化 */
         modalBarStyle: 'frost',
         /**
@@ -389,7 +464,8 @@ var APP_VERSION = '0.5.8c';
          */
         earlyMinutes: 15
       },
-      onboardingCompletedAt: null
+      onboardingCompletedAt: null,
+      sync: { conflictPolicy: 'keepBoth' }
     };
   }
 
@@ -1303,7 +1379,7 @@ var APP_VERSION = '0.5.8c';
 
   var PERSONALIZE_KEYS = [
     'appearance', 'layout', 'schedule', 'nextAlert', 'haptics',
-    'notifications', 'widgets', 'trash', 'integration',
+    'notifications', 'widgets', 'trash', 'integration', 'sync',
     'experimental', 'course_list', 'homework'
   ];
   var settingsSnap = {};
@@ -1853,10 +1929,17 @@ function todoLongList() { return todoDailyList(); }
       };
       todoRaw().push(t);
     }
-    var keys = ['text', 'colorKey', 'showInToday', 'archived', 'note', 'aside', 'showDaily', 'showLong', 'swipeTimes'];
+    var keys = ['text', 'colorKey', 'showInToday', 'archived', 'note', 'aside', 'showDaily', 'showLong', 'swipeTimes', 'due'];
     for (var i = 0; i < keys.length; i++) {
       var k = keys[i];
-      if (Object.prototype.hasOwnProperty.call(patch, k)) { t[k] = patch[k]; }
+      if (Object.prototype.hasOwnProperty.call(patch, k)) {
+        if (k === 'due') {
+          var dv = patch.due ? String(patch.due).trim() : '';
+          t.due = /^\d{4}-\d{2}-\d{2}$/.test(dv) ? dv : '';
+        } else {
+          t[k] = patch[k];
+        }
+      }
     }
     /* v0.4.3：显式设过 showDaily/showLong 就把老的 showInToday 归位，
        否则 todoDisplay() 里的 showInToday===false 兜底会把两条卡都关掉。 */
@@ -1890,6 +1973,30 @@ function todoLongList() { return todoDailyList(); }
     softDelete('tasks2', t);
     save(true);
     return true;
+  }
+
+  /** 计算任务 DDL 剩余天数与展示标签 */
+  function todoDueInfo(t, todayK) {
+    var due = (t && t.due) ? String(t.due).trim() : '';
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(due)) {
+      return { due: '', kind: 'none', diffDays: 9999, isOverdue: false, isToday: false, isSoon: false, label: '' };
+    }
+    var today = todayK || dateKey(new Date());
+    var d = dayDiff(due, today);
+    if (d < 0) {
+      return { due: due, kind: 'overdue', diffDays: d, isOverdue: true, isToday: false, isSoon: true, label: '逾期 ' + (-d) + ' 天' };
+    }
+    if (d === 0) {
+      return { due: due, kind: 'today', diffDays: 0, isOverdue: false, isToday: true, isSoon: true, label: '今天截止' };
+    }
+    if (d === 1) {
+      return { due: due, kind: 'soon', diffDays: 1, isOverdue: false, isToday: false, isSoon: true, label: '明天截止' };
+    }
+    if (d <= 3) {
+      return { due: due, kind: 'soon', diffDays: d, isOverdue: false, isToday: false, isSoon: true, label: '剩 ' + d + ' 天' };
+    }
+    var m = Number(due.slice(5, 7)), dd = Number(due.slice(8, 10));
+    return { due: due, kind: 'normal', diffDays: d, isOverdue: false, isToday: false, isSoon: false, label: m + '/' + dd + ' 截止' };
   }
 
   /**
@@ -2289,6 +2396,7 @@ function todoLongList() { return todoDailyList(); }
       if (s.settings.appearance.tabPillStyle !== 'outline') {
         s.settings.appearance.tabPillStyle = 'glass';
       }
+      s.settings.appearance.railPillAnim = (s.settings.appearance.railPillAnim === true);
       if (s.settings.appearance.modalBarStyle !== 'feather') {
         s.settings.appearance.modalBarStyle = 'frost';
       }
@@ -2404,23 +2512,8 @@ function todoLongList() { return todoDailyList(); }
           一个版本周期（meta.countdownsMigrated 记账），回滚旧版数据不丢。 */
     if (!s.meta) { s.meta = {}; }
     if (Object.prototype.toString.call(s.types) !== '[object Array]') { s.types = []; }
-    for (var tk = 0; tk < s.types.length; tk++) {
-      var tr = s.types[tk];
-      if (!tr) { continue; }
-      if (!tr.key && tr.id) { tr.key = tr.id; }
-      if (!tr.id && tr.key) { tr.id = tr.key; }
-      if (!tr.updatedAt) { tr.updatedAt = (tr.builtIn || isBuiltInTypeKey(tr.key)) ? BUILTIN_TYPE_EPOCH : '2020-01-01T00:00:00.000Z'; }
-    }
-    for (var ti = 0; ti < EVENT_TYPES.length; ti++) {
-      var bt = EVENT_TYPES[ti], bf = false;
-      for (var tj = 0; tj < s.types.length; tj++) { if (s.types[tj] && s.types[tj].key === bt.key) { bf = true; break; } }
-      if (!bf) {
-        s.types.push({
-          id: bt.key, key: bt.key, label: bt.label, hex: bt.hex, mark: bt.mark,
-          builtIn: true, updatedAt: BUILTIN_TYPE_EPOCH
-        });
-      }
-    }
+    normalizeBuiltInTypes(s.types);
+    pruneDuplicateBuiltInTypes(s);
     for (var ei = 0; ei < s.events.length; ei++) {
       if (s.events[ei].star == null) { s.events[ei].star = (s.events[ei].type === 'exam'); }
       if (s.events[ei].showOnTimetable == null) { s.events[ei].showOnTimetable = true; }
@@ -2483,6 +2576,11 @@ function todoLongList() { return todoDailyList(); }
     /* v0.4.1：回收站 / 墓碑 的保留期限（默认 90 天自动清理；0 = 不自动，纯手动） */
     if (!s.settings.trash) { s.settings.trash = { keepDays: 90 }; }
     if (s.settings.trash.keepDays == null) { s.settings.trash.keepDays = 90; }
+    /* 同步冲突解决策略：keepBoth（保留副本，默认） | preferLocal | preferRemote */
+    if (!s.settings.sync || typeof s.settings.sync !== 'object') { s.settings.sync = { conflictPolicy: 'keepBoth' }; }
+    if (!{ keepBoth: 1, preferLocal: 1, preferRemote: 1 }[s.settings.sync.conflictPolicy]) {
+      s.settings.sync.conflictPolicy = 'keepBoth';
+    }
     /* v0.4.1：检查更新（默认不自动检查） */
     if (!s.settings.update) { s.settings.update = { auto: false, every: 'week', lastAt: '' }; }
     /**
@@ -4200,6 +4298,87 @@ function todoLongList() { return todoDailyList(); }
    * 删除走软删除 + 墓碑，这样另一台设备同步时也会跟着删掉，不会又被同步回来。
    * @returns {number} 删掉几个
    */
+  /**
+   * 清理异常的「内置日程类型重复副本」并写墓碑同步到其余设备（幂等）。
+   * 老端升级前后同步可能因 updatedAt 撞车把 4 个内置类型额外克隆出一份带随机 id 的 builtIn 副本；
+   * 这里会将其较新的配色/名称合回规范槽位、迁移引用了副本 id 的日程，并软删除副本。
+   */
+  function pruneDuplicateBuiltInTypes(target) {
+    var st = target || state;
+    if (!st || !Array.isArray(st.types)) { return 0; }
+    normalizeBuiltInTypes(st.types);
+    var canonByKey = {};
+    var i;
+    for (i = 0; i < st.types.length; i++) {
+      var cur = st.types[i];
+      if (!cur || isDeleted(cur)) { continue; }
+      if (isCanonicalBuiltInRec(cur)) { canonByKey[cur.key] = cur; }
+    }
+    var removed = 0;
+    var nowIso = new Date().toISOString();
+    for (i = 0; i < st.types.length; i++) {
+      var t = st.types[i];
+      if (!t || isDeleted(t)) { continue; }
+      if (isCanonicalBuiltInRec(t)) { continue; }
+      var isErrBuiltIn = !!(t.builtIn || isBuiltInTypeKey(t.key) || (t._conflict && isBuiltInTypeKey(t._conflict.originId)));
+      if (!isErrBuiltIn) { continue; }
+      var slot = matchBuiltInSlot(t) || 'other';
+      var canon = canonByKey[slot];
+      if (canon) {
+        var defB = builtInDefByKey(slot);
+        var canonOldHex = isBuiltInHexOld(slot, canon.hex);
+        var dupNewScheme = !!(defB && String(t.hex || '').toUpperCase() === String(defB.hex || '').toUpperCase());
+        var dupNewer = String(stampOf(t)) > String(stampOf(canon));
+        if (dupNewer || (canonOldHex && (dupNewScheme || !isBuiltInHexOld(slot, t.hex)))) {
+          if (t.label) { canon.label = t.label; }
+          if (t.hex) { canon.hex = t.hex; }
+          canon.mark = t.mark || (canon.label ? canon.label.charAt(0) : canon.mark);
+          canon.updatedAt = dupNewer ? t.updatedAt : stampAfter(canon.updatedAt);
+        } else if (canonOldHex && defB) {
+          canon.hex = defB.hex;
+          canon.updatedAt = stampAfter(canon.updatedAt);
+        }
+      }
+      var dupId = t.id || t.key;
+      if (dupId && Array.isArray(st.events)) {
+        for (var ei = 0; ei < st.events.length; ei++) {
+          var ev = st.events[ei];
+          if (ev && ev.type === dupId) {
+            ev.type = slot;
+            ev.updatedAt = stampAfter(ev.updatedAt);
+          }
+        }
+      }
+      if (st === state) {
+        softDelete('types', t);
+      } else {
+        t.deletedAt = nowIso;
+        t.updatedAt = nowIso;
+        st.tombstones = st.tombstones || [];
+        var hasTomb = false;
+        for (var ti = 0; ti < st.tombstones.length; ti++) {
+          if (st.tombstones[ti] && st.tombstones[ti].entity === 'types' && st.tombstones[ti].id === t.id) {
+            hasTomb = true; break;
+          }
+        }
+        if (!hasTomb && t.id) {
+          st.tombstones.push({ id: t.id, entity: 'types', deletedAt: nowIso });
+        }
+      }
+      removed++;
+    }
+    return removed;
+  }
+
+  function sameTypeContent(a, b) {
+    if (!a || !b) { return false; }
+    return String(a.label || '') === String(b.label || '')
+      && String(a.hex || '').toUpperCase() === String(b.hex || '').toUpperCase()
+      && String(a.mark || '') === String(b.mark || '')
+      && !!a.builtIn === !!b.builtIn
+      && String(a.deletedAt || '') === String(b.deletedAt || '');
+  }
+
   function pruneEmptySemesters(target) {
     var st = target || state;
     if (!st) { return 0; }
@@ -4311,14 +4490,14 @@ function todoLongList() { return todoDailyList(); }
     if (!rec) { return ''; }
     for (k in rec) {
       if (!Object.prototype.hasOwnProperty.call(rec, k)) { continue; }
-      if (k === 'id') { continue; }
+      if (k === 'id' || k === '_conflict') { continue; }
       out[k] = rec[k];
     }
     return JSON.stringify(out);
   }
 
   /**
-   * 统一任务的「记录级字段」签名（不含 id / entries）：
+   * 统一任务的「记录级字段」签名（不含 id / entries / _conflict）：
    * 冲突判断只看记录级元数据 —— 打卡记录本身永远走并集，不算冲突。
    */
   function todoMetaSignature(rec) {
@@ -4326,7 +4505,7 @@ function todoLongList() { return todoDailyList(); }
     if (!rec) { return ''; }
     for (k in rec) {
       if (!Object.prototype.hasOwnProperty.call(rec, k)) { continue; }
-      if (k === 'id' || k === 'entries') { continue; }
+      if (k === 'id' || k === 'entries' || k === '_conflict') { continue; }
       out[k] = rec[k];
     }
     return JSON.stringify(out);
@@ -4337,8 +4516,11 @@ function todoLongList() { return todoDailyList(); }
    * 本机保留，对方以新 id 追加为副本。只认「本机确实有同一个 id」的记录；
    * 按内容键配上的老记录（另一台设备的 id 不同）不做副本，避免无时间戳的老数据翻倍。
    */
-  function appendConflictCopy(table, rec, maps) {
+  function appendConflictCopy(table, rec, maps, originId) {
     var draft = remapRecordRefs(table, rec, maps, null);   // 先按本地 id 重映射
+    if (table === 'types' && (draft.builtIn || isBuiltInTypeKey(draft.key || draft.id))) {
+      return false;
+    }
     // tasks2 打卡记录已通过 mergeTaskEntries 并入原任务，冲突副本不复制历史 entries 以免统计翻倍
     if (table === 'tasks2' && Array.isArray(draft.entries)) { draft.entries = []; }
     var sig = recordSignature(draft);
@@ -4348,6 +4530,16 @@ function todoLongList() { return todoDailyList(); }
       if (list[i] && list[i].id !== draft.id && recordSignature(list[i]) === sig) { return false; }
     }
     draft.id = uid();
+    if (table === 'types') {
+      draft.key = draft.id;
+      draft.builtIn = false;
+      draft.custom = true;
+    }
+    draft._conflict = {
+      originId: originId || (rec && (rec.id || rec.key)) || '',
+      at: new Date().toISOString(),
+      table: table
+    };
     state[table].push(draft);
     return true;
   }
@@ -4369,6 +4561,10 @@ function todoLongList() { return todoDailyList(); }
   function planMerge(incoming, options) {
     options = options || {};
     var prefer = !!options.preferIncoming;
+    var conflictPolicy = (options && options.conflictPolicy)
+      || (state.settings && state.settings.sync && state.settings.sync.conflictPolicy)
+      || 'keepBoth';
+    if (!{ keepBoth: 1, preferLocal: 1, preferRemote: 1 }[conflictPolicy]) { conflictPolicy = 'keepBoth'; }
     var plan = {
       additions: [], updates: [], unknown: [], matched: 0,
       conflicts: [], tombstones: [], tombstonesDropped: 0,
@@ -4437,16 +4633,40 @@ function todoLongList() { return todoDailyList(); }
         if (!local) { plan.matched++; }
         var ls = stampOf(target), rs = stampOf(rec);
         var diff = JSON.stringify(rec) !== JSON.stringify(target);
+        if (table === 'types' && (target.builtIn || isBuiltInTypeKey(target.id || target.key))) {
+          var canonSlot = String(target.key || target.id || '');
+          if (rec && !rec.builtIn) {
+            rec = copyPlain(rec);
+            rec.id = canonSlot; rec.key = canonSlot; rec.builtIn = true;
+          }
+          if (sameTypeContent(target, rec)) { continue; }
+          if (prefer || rs > ls) {
+            if (!prefer && target.deletedAt && !rec.deletedAt && String(target.deletedAt) >= rs) { continue; }
+            if (target.deletedAt && !rec.deletedAt) {
+              plan.dropLocalTombstones.push({ entity: table, id: target.id });
+            }
+            plan.updates.push({ table: table, id: target.id, rec: rec });
+          } else if (rs === ls) {
+            var localOldHex = isBuiltInHexOld(canonSlot, target.hex);
+            var defSlot = builtInDefByKey(canonSlot);
+            var remoteNewScheme = !!(defSlot && rec && String(rec.hex || '').toUpperCase() === String(defSlot.hex || '').toUpperCase());
+            if ((localOldHex && remoteNewScheme) || conflictPolicy === 'preferRemote') {
+              plan.updates.push({ table: table, id: target.id, rec: rec });
+            }
+          }
+          continue;
+        }
         if (table === 'tasks2') {
-          // 同一 id、同一时刻、记录级字段不同 → 冲突副本；entries 本身走并集
-          if (!prefer && local && rs && rs === ls && !target.deletedAt && !rec.deletedAt &&
-              todoMetaSignature(rec) !== todoMetaSignature(target)) {
+          // 同一 id、同一时刻、记录级字段不同 → 按冲突策略处理；entries 本身走并集
+          var todoMetaDiff = (!prefer && local && rs && rs === ls && !target.deletedAt && !rec.deletedAt &&
+              todoMetaSignature(rec) !== todoMetaSignature(target));
+          if (todoMetaDiff && conflictPolicy === 'keepBoth') {
             plan.conflicts.push({ table: table, id: target.id, rec: rec });
             continue;
           }
           // 时间更晚的一方决定记录级字段；entries 永远并集（即使对方更旧）
           if (target.deletedAt && !rec.deletedAt && !prefer && String(target.deletedAt) >= rs) { continue; }
-          var mergedTodo = mergeTodoRecord(target, rec, prefer);
+          var mergedTodo = mergeTodoRecord(target, rec, prefer || (todoMetaDiff && conflictPolicy === 'preferRemote'));
           if (JSON.stringify(mergedTodo) !== JSON.stringify(target)) {
             if (target.deletedAt && !mergedTodo.deletedAt) {
               plan.dropLocalTombstones.push({ entity: table, id: target.id });
@@ -4464,7 +4684,11 @@ function todoLongList() { return todoDailyList(); }
           }
           plan.updates.push({ table: table, id: target.id, rec: rec });
         } else if (rs && rs === ls && local && !target.deletedAt && !rec.deletedAt) {
-          plan.conflicts.push({ table: table, id: target.id, rec: rec });   // 时间相同内容不同：真冲突
+          if (conflictPolicy === 'preferRemote') {
+            plan.updates.push({ table: table, id: target.id, rec: rec });
+          } else if (conflictPolicy === 'keepBoth') {
+            plan.conflicts.push({ table: table, id: target.id, rec: rec });   // 时间相同内容不同：真冲突
+          }
         }
         // 本机更晚 / 时间相同但没有本机同 id 记录 → 保留本机
       }
@@ -4556,7 +4780,7 @@ function todoLongList() { return todoDailyList(); }
      * 这样两边同时改同一条记录不会丢任何一方的改动（副本在列表里可见、可删）。
      */
     for (i = 0; i < plan.conflicts.length; i++) {
-      appendConflictCopy(plan.conflicts[i].table, plan.conflicts[i].rec, plan.maps);
+      appendConflictCopy(plan.conflicts[i].table, plan.conflicts[i].rec, plan.maps, plan.conflicts[i].id);
     }
     if (options.preferIncoming) {
       // 「以对方为准」：同一条记录（含按内容匹配上的）全部用对方的字段覆盖
@@ -4732,6 +4956,7 @@ function todoLongList() { return todoDailyList(); }
     try {
       if (plan.maps && plan.maps.course) { remapCourseOverrides(plan.maps.course); }
       pruneEmptySemesters();   // v0.5.1a：合并可能带进空学期
+      pruneDuplicateBuiltInTypes();
       cleanOrphanOverrides();
     } catch (e) { }
     save(true);
@@ -5011,6 +5236,306 @@ function todoLongList() { return todoDailyList(); }
 
   /** 还活着的课程（界面显示 / 计数都用这个） */
   function courseList() { return liveOnly(state.courses); }
+
+  /* ── 同步冲突策略与冲突/重复项管理 ─────────────────────────── */
+  var CONFLICT_TABLE_META = {
+    types: { label: '日程类型', group: 'types' },
+    events: { label: '日程', group: 'events' },
+    courses: { label: '课程', group: 'schedule' },
+    blocks: { label: '上课时段', group: 'schedule' },
+    overrides: { label: '调课变动', group: 'schedule' },
+    semesters: { label: '学期', group: 'schedule' },
+    teachers: { label: '教师', group: 'schedule' },
+    locations: { label: '教室地点', group: 'schedule' },
+    tasks: { label: '作业', group: 'work' },
+    tasks2: { label: '任务', group: 'work' },
+    quickTodos: { label: '待办速记', group: 'work' }
+  };
+
+  function conflictPolicy() {
+    var p = (state && state.settings && state.settings.sync && state.settings.sync.conflictPolicy) || 'keepBoth';
+    return ({ keepBoth: 1, preferLocal: 1, preferRemote: 1 }[p]) ? p : 'keepBoth';
+  }
+
+  function setConflictPolicy(policy) {
+    if (!{ keepBoth: 1, preferLocal: 1, preferRemote: 1 }[policy]) { policy = 'keepBoth'; }
+    if (!state.settings) { state.settings = defaultSettings(uid()); }
+    if (!state.settings.sync || typeof state.settings.sync !== 'object') { state.settings.sync = {}; }
+    state.settings.sync.conflictPolicy = policy;
+    save(true);
+    return policy;
+  }
+
+  function conflictRecordMeta(table, rec) {
+    if (!rec) { return { title: '未命名', sub: '', color: '#5B8DEF' }; }
+    if (table === 'types') {
+      return {
+        title: rec.label || rec.key || '未命名类型',
+        sub: (rec.builtIn || isBuiltInTypeKey(rec.key)) ? '内置槽位 · ' + (rec.hex || '') : (rec.hex || ''),
+        color: rec.hex || '#5B8DEF'
+      };
+    }
+    if (table === 'events') {
+      var et = eventType(rec.type);
+      return {
+        title: rec.title || '未命名日程',
+        sub: [rec.date || '', (rec.start ? (rec.start + (rec.end ? '-' + rec.end : '')) : '全天'), rec.place || ''].filter(Boolean).join(' · '),
+        color: (et && et.hex) || '#5B8DEF'
+      };
+    }
+    if (table === 'courses') {
+      return { title: rec.name || '未命名课程', sub: '课程条目', color: colorHex(rec.colorKey) || '#5B8DEF' };
+    }
+    if (table === 'blocks') {
+      var bc = courseById(rec.courseId);
+      return {
+        title: (bc && bc.name) || '上课时段',
+        sub: '周' + (rec.weekday || '?') + ' 第' + (rec.periodStart || '?') + '-' + (rec.periodEnd || '?') + '节',
+        color: (bc && colorHex(bc.colorKey)) || '#5B8DEF'
+      };
+    }
+    if (table === 'overrides') {
+      var oc = courseById(rec.courseId);
+      return { title: (oc && oc.name) || '调课变动', sub: (rec.date || '') + ' · ' + (rec.type || ''), color: '#E59A3C' };
+    }
+    if (table === 'tasks') {
+      var tc = courseById(rec.courseId);
+      return {
+        title: rec.text || '未命名作业',
+        sub: [tc ? tc.name : '', rec.date || '', rec.done ? '已完成' : '待完成'].filter(Boolean).join(' · '),
+        color: (tc && colorHex(tc.colorKey)) || '#1FA8A0'
+      };
+    }
+    if (table === 'tasks2') {
+      var nEnt = Array.isArray(rec.entries) ? rec.entries.filter(function (e) { return e && !e.deletedAt; }).length : 0;
+      return {
+        title: rec.text || '未命名任务',
+        sub: (rec.due ? ('截止 ' + rec.due + ' · ') : '') + nEnt + ' 条记录',
+        color: colorHex(rec.colorKey) || '#7C6EE6'
+      };
+    }
+    if (table === 'quickTodos') {
+      return { title: rec.text || '未命名速记', sub: rec.done ? '已完成' : '待完成', color: '#D9A22B' };
+    }
+    return { title: labelOfRecord(rec) || '记录', sub: table, color: '#6D7B8E' };
+  }
+
+  function conflictList() {
+    var items = [], seen = {}, i, tIdx;
+    if (!state) { return items; }
+    // 1. 显式同步冲突副本（_conflict）
+    for (tIdx = 0; tIdx < MERGE_TABLES.length; tIdx++) {
+      var table = MERGE_TABLES[tIdx];
+      var list = state[table];
+      if (!Array.isArray(list)) { continue; }
+      var tMeta = CONFLICT_TABLE_META[table] || { label: table, group: 'other' };
+      for (i = 0; i < list.length; i++) {
+        var rec = list[i];
+        if (!rec || isDeleted(rec) || !rec._conflict) { continue; }
+        var originId = rec._conflict.originId || '';
+        var origin = originId ? (liveRecordById(table, originId) || recordById(table, originId)) : null;
+        var cm = conflictRecordMeta(table, rec);
+        var om = origin ? conflictRecordMeta(table, origin) : null;
+        seen[table + ':' + rec.id] = true;
+        items.push({
+          kind: 'conflict',
+          table: table,
+          tableLabel: tMeta.label,
+          group: tMeta.group,
+          id: rec.id,
+          originId: originId,
+          at: rec._conflict.at || stampOf(rec),
+          title: cm.title,
+          summary: cm.sub,
+          color: cm.color,
+          originTitle: om ? om.title : '',
+          originSummary: om ? om.sub : '原记录已删除或不存在',
+          originColor: om ? om.color : '#8E96A4',
+          canKeepBoth: !(table === 'types' && (rec.builtIn || isBuiltInTypeKey(rec.key)))
+        });
+      }
+    }
+    // 2. 疑似历史重复项（例如老同步产生的同名自定义类型、重复日程、重复课程、重复速记）
+    var seenTypes = {}, typesArr = liveOnly(state.types || []);
+    for (i = 0; i < typesArr.length; i++) {
+      var tp = typesArr[i];
+      if (!tp || isCanonicalBuiltInRec(tp) || seen['types:' + tp.id]) { continue; }
+      var errBuiltIn = !!(tp.builtIn || isBuiltInTypeKey(tp.key));
+      var tkKey = errBuiltIn ? ('builtin:' + (matchBuiltInSlot(tp) || tp.key)) : ('custom:' + String(tp.label || '').trim().toLowerCase());
+      var canonOrigin = null;
+      if (errBuiltIn) {
+        var bSlot = matchBuiltInSlot(tp);
+        for (var bi = 0; bi < typesArr.length; bi++) {
+          if (typesArr[bi] && isCanonicalBuiltInRec(typesArr[bi]) && typesArr[bi].key === bSlot) { canonOrigin = typesArr[bi]; break; }
+        }
+      } else if (seenTypes[tkKey]) {
+        canonOrigin = seenTypes[tkKey];
+      } else {
+        seenTypes[tkKey] = tp;
+        continue;
+      }
+      var tm = conflictRecordMeta('types', tp);
+      var tom = canonOrigin ? conflictRecordMeta('types', canonOrigin) : null;
+      seen['types:' + tp.id] = true;
+      items.push({
+        kind: 'duplicate', table: 'types', tableLabel: '日程类型', group: 'types',
+        id: tp.id, originId: (canonOrigin && canonOrigin.id) || '', at: stampOf(tp),
+        title: tm.title, summary: tm.sub || '重复类型', color: tm.color,
+        originTitle: tom ? tom.title : '', originSummary: tom ? tom.sub : '', originColor: tom ? tom.color : tm.color,
+        canKeepBoth: !errBuiltIn
+      });
+    }
+    var seenEv = {}, evArr = liveOnly(state.events || []);
+    for (i = 0; i < evArr.length; i++) {
+      var ev = evArr[i];
+      if (!ev || seen['events:' + ev.id]) { continue; }
+      var ek = [ev.date || '', ev.start || '', ev.end || '', ev.type || '', String(ev.title || '').trim(), String(ev.place || '').trim()].join('|');
+      if (!seenEv[ek]) { seenEv[ek] = ev; continue; }
+      var em = conflictRecordMeta('events', ev), eom = conflictRecordMeta('events', seenEv[ek]);
+      seen['events:' + ev.id] = true;
+      items.push({
+        kind: 'duplicate', table: 'events', tableLabel: '日程', group: 'events',
+        id: ev.id, originId: seenEv[ek].id, at: stampOf(ev),
+        title: em.title, summary: em.sub, color: em.color,
+        originTitle: eom.title, originSummary: eom.sub, originColor: eom.color,
+        canKeepBoth: true
+      });
+    }
+    var seenCrs = {}, crsArr = liveOnly(state.courses || []);
+    for (i = 0; i < crsArr.length; i++) {
+      var cr = crsArr[i];
+      if (!cr || seen['courses:' + cr.id]) { continue; }
+      var ck = String(cr.semesterId || '') + '|' + String(cr.name || '').trim();
+      if (!cr.name) { continue; }
+      if (!seenCrs[ck]) { seenCrs[ck] = cr; continue; }
+      var crm = conflictRecordMeta('courses', cr), crom = conflictRecordMeta('courses', seenCrs[ck]);
+      seen['courses:' + cr.id] = true;
+      items.push({
+        kind: 'duplicate', table: 'courses', tableLabel: '课程', group: 'schedule',
+        id: cr.id, originId: seenCrs[ck].id, at: stampOf(cr),
+        title: crm.title, summary: crm.sub, color: crm.color,
+        originTitle: crom.title, originSummary: crom.sub, originColor: crom.color,
+        canKeepBoth: true
+      });
+    }
+    var seenQt = {}, qtArr = liveOnly(state.quickTodos || []);
+    for (i = 0; i < qtArr.length; i++) {
+      var qt = qtArr[i];
+      if (!qt || seen['quickTodos:' + qt.id]) { continue; }
+      var qk = normTaskText(qt.text);
+      if (!qk) { continue; }
+      if (!seenQt[qk]) { seenQt[qk] = qt; continue; }
+      var qm = conflictRecordMeta('quickTodos', qt), qom = conflictRecordMeta('quickTodos', seenQt[qk]);
+      seen['quickTodos:' + qt.id] = true;
+      items.push({
+        kind: 'duplicate', table: 'quickTodos', tableLabel: '待办速记', group: 'work',
+        id: qt.id, originId: seenQt[qk].id, at: stampOf(qt),
+        title: qm.title, summary: qm.sub, color: qm.color,
+        originTitle: qom.title, originSummary: qom.sub, originColor: qom.color,
+        canKeepBoth: true
+      });
+    }
+    items.sort(function (a, b) {
+      if (a.kind !== b.kind) { return a.kind === 'conflict' ? -1 : 1; }
+      return String(b.at || '').localeCompare(String(a.at || ''));
+    });
+    return items;
+  }
+
+  function remapReferencesOnRemove(table, fromId, toId) {
+    if (!fromId || !toId || fromId === toId) { return; }
+    var i;
+    if (table === 'types' && Array.isArray(state.events)) {
+      for (i = 0; i < state.events.length; i++) {
+        if (state.events[i] && state.events[i].type === fromId) {
+          state.events[i].type = toId;
+          state.events[i].updatedAt = stampAfter(state.events[i].updatedAt);
+        }
+      }
+    }
+    if (table === 'courses') {
+      var arrB = state.blocks || [];
+      for (i = 0; i < arrB.length; i++) {
+        if (arrB[i] && arrB[i].courseId === fromId) { arrB[i].courseId = toId; arrB[i].updatedAt = stampAfter(arrB[i].updatedAt); }
+      }
+      var arrO = state.overrides || [];
+      for (i = 0; i < arrO.length; i++) {
+        if (arrO[i] && arrO[i].courseId === fromId) { arrO[i].courseId = toId; arrO[i].updatedAt = stampAfter(arrO[i].updatedAt); }
+      }
+      var arrT = state.tasks || [];
+      for (i = 0; i < arrT.length; i++) {
+        if (arrT[i] && arrT[i].courseId === fromId) { arrT[i].courseId = toId; arrT[i].updatedAt = stampAfter(arrT[i].updatedAt); }
+      }
+    }
+  }
+
+  /** 处理单条同步冲突或历史重复项：action = keepLocal | useCopy | keepBoth */
+  function resolveConflict(table, id, action, originId) {
+    var rec = recordById(table, id);
+    if (!rec || isDeleted(rec)) { return false; }
+    var oId = originId || (rec._conflict && rec._conflict.originId) || '';
+    var origin = oId ? recordById(table, oId) : null;
+    if (action === 'keepBoth') {
+      if (table === 'types' && (rec.builtIn || isBuiltInTypeKey(rec.key))) { return false; }
+      if (rec._conflict) { delete rec._conflict; }
+      rec.updatedAt = stampAfter(rec.updatedAt);
+      save(true);
+      return true;
+    }
+    if (action === 'useCopy') {
+      if (origin && !isDeleted(origin)) {
+        var keepId = origin.id;
+        var keepKey = origin.key;
+        var keepBuiltIn = !!origin.builtIn;
+        var keepCreated = origin.createdAt;
+        var mergedEntries = (table === 'tasks2') ? mergeTaskEntries(origin.entries, rec.entries) : null;
+        var k;
+        for (k in origin) {
+          if (Object.prototype.hasOwnProperty.call(origin, k)) { delete origin[k]; }
+        }
+        for (k in rec) {
+          if (Object.prototype.hasOwnProperty.call(rec, k) && k !== '_conflict') { origin[k] = deepCopy(rec[k]); }
+        }
+        origin.id = keepId;
+        if (table === 'types') {
+          origin.key = keepKey || keepId;
+          if (keepBuiltIn) { origin.builtIn = true; }
+        }
+        if (keepCreated && !origin.createdAt) { origin.createdAt = keepCreated; }
+        if (mergedEntries) { origin.entries = mergedEntries; }
+        delete origin.deletedAt;
+        delete origin._conflict;
+        origin.updatedAt = stampAfter(stampOf(origin) > stampOf(rec) ? stampOf(origin) : stampOf(rec));
+        clearTomb(table, keepId);
+        remapReferencesOnRemove(table, id, keepId);
+        softDelete(table, rec);
+        save(true);
+        return true;
+      }
+      if (rec._conflict) { delete rec._conflict; }
+      rec.updatedAt = stampAfter(rec.updatedAt);
+      save(true);
+      return true;
+    }
+    // 默认 keepLocal：保留原记录，迁回引用并软删除冲突/重复副本
+    if (oId) { remapReferencesOnRemove(table, id, oId); }
+    softDelete(table, rec);
+    save(true);
+    return true;
+  }
+
+  /** 批量处理全部冲突与重复项：keepLocal | keepBoth */
+  function resolveAllConflicts(action) {
+    var act = (action === 'keepBoth') ? 'keepBoth' : 'keepLocal';
+    var items = conflictList();
+    var count = 0;
+    for (var i = 0; i < items.length; i++) {
+      var it = items[i];
+      if (act === 'keepBoth' && (!it.canKeepBoth || it.kind !== 'conflict')) { continue; }
+      if (resolveConflict(it.table, it.id, act, it.originId)) { count++; }
+    }
+    return count;
+  }
 
   /* ── 输出 ─────────────────────────────────────────────────── */
 
@@ -5356,7 +5881,7 @@ function todoLongList() { return todoDailyList(); }
     /* ── 任务（统一模型） ── */
     TASK_UNLIMITED: TASK_UNLIMITED,
     todoList: todoList, todoById: todoById, todoTodayList: todoTodayList, todoDailyList: todoDailyList,
-    todoUpsert: todoUpsert, todoRemove: todoRemove,
+    todoUpsert: todoUpsert, todoRemove: todoRemove, todoDueInfo: todoDueInfo,
     todoAddEntry: todoAddEntry, todoRemoveEntry: todoRemoveEntry, todoUndoLast: todoUndoLast,
     todoContinue: todoContinue,
     todoRequired: todoRequired, todoPeriodGoal: todoPeriodGoal, todoPeriodDone: todoPeriodDone,
@@ -5374,7 +5899,7 @@ function todoLongList() { return todoDailyList(); }
     longTaskRecentEntries: longTaskRecentEntries, longTaskEntryDay: longTaskEntryDay,
     renameCourse: renameCourse, unifyColorsByName: unifyColorsByName,
     EVENT_TYPES: EVENT_TYPES, eventType: eventType,
-    typeList: typeList, typeUpsert: typeUpsert, typeRemove: typeRemove,
+    typeList: typeList, typeUpsert: typeUpsert, typeRemove: typeRemove, typeResetBuiltIn: typeResetBuiltIn,
     exportPayload: exportPayload, exportFileName: exportFileName,
     previewMerge: previewMerge, applyMerge: applyMerge, markDeleted: markDeleted,
     /* v0.4.6：云同步要拿到精确的 additions/updates/conflicts 计数 */
@@ -5385,6 +5910,9 @@ function todoLongList() { return todoDailyList(); }
     legacyTaskLeadHours: legacyTaskLeadHours, eventTypeLeadMin: eventTypeLeadMin,
     cleanOrphanOverrides: cleanOrphanOverrides, ensureNotifExtras: ensureNotifExtras,
     pruneEmptySemesters: pruneEmptySemesters,
+    pruneDuplicateBuiltInTypes: pruneDuplicateBuiltInTypes,
+    conflictPolicy: conflictPolicy, setConflictPolicy: setConflictPolicy,
+    conflictList: conflictList, resolveConflict: resolveConflict, resolveAllConflicts: resolveAllConflicts,
     todoDaySum: todoDaySum,
     /* v0.4.1 软删除 + 回收站 */
     isDeleted: isDeleted, softDelete: softDelete, restore: restore, trashList: trashList,

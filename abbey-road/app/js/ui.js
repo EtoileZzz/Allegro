@@ -346,7 +346,7 @@ var AR = window.AR || (window.AR = {});
           : '<svg class="zt-svg" viewBox="0 0 16 16" aria-hidden="true"><path d="M6.2 2.8H2.8v3.4M9.8 13.2h3.4V9.8M2.8 2.8l4 4M13.2 13.2l-4-4" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"/></svg>';
         if (wasOpen !== isOpen && !rm && btn.animate) {
           btn.animate(
-            [{ transform: 'rotate(-45deg) scale(.85)' }, { transform: 'none' }],
+            [{ transform: 'rotate(-45deg) scale(.85)' }, { transform: 'rotate(0deg) scale(1)' }],
             { duration: 220, easing: 'cubic-bezier(.18,1,.28,1)' }
           );
         }
@@ -409,7 +409,7 @@ var AR = window.AR || (window.AR = {});
         ? [{ opacity: startOp, offset: 0 }, { opacity: 1, offset: hold }, { opacity: 1, offset: 1 }]
         : [{ opacity: startOp, transform: 'translate3d(' + (m.x || 0) + 'px,' + y + 'px,0) scale(' + sc + ')', offset: 0 },
            { opacity: 1, transform: 'translate3d(0px,0px,0) scale(1)', offset: hold },
-           { opacity: 1, transform: 'none', offset: 1 }];
+           { opacity: 1, transform: 'translate3d(0px,0px,0) scale(1)', offset: 1 }];
       body.__cAnim = body.animate(frames, {
         duration: Math.round((isNext ? m.dur : Math.min(m.dur, 240)) / speed),
         delay: isNext ? 30 : 0,
@@ -473,8 +473,8 @@ var AR = window.AR || (window.AR = {});
     } else if (fx === 'zoom' || fx === 'zoomOut') {
       // 流畅模式的便宜等价：只动 opacity / scale，无 filter、无 3D
       frames = (fx === 'zoom')
-        ? [{ opacity: 0, transform: 'scale(1.06)' }, { opacity: 1, transform: 'none' }]
-        : [{ opacity: 1, transform: 'none' }, { opacity: 0, transform: 'scale(.94)' }];
+        ? [{ opacity: 0, transform: 'scale(1.06)' }, { opacity: 1, transform: 'scale(1)' }]
+        : [{ opacity: 1, transform: 'scale(1)' }, { opacity: 0, transform: 'scale(.94)' }];
     } else if (fx === 'cascade' || fx === 'mosaic') {
       kids = body.querySelectorAll('.strip, .info-cell, .next-hero, .card, .zone-compact, .ev-strip, .zone-tools');
       for (i = 0; i < kids.length; i++) {
@@ -484,7 +484,10 @@ var AR = window.AR || (window.AR = {});
         var from = (fx === 'cascade')
           ? { opacity: 0, transform: 'translate3d(0,-24px,0)' }
           : { opacity: 0, transform: 'translate3d(0,16px,0) scale(.86) rotate(-2deg)' };
-        k.__fx = k.animate([from, { opacity: 1, transform: 'none' }], {
+        var toFx = (fx === 'cascade')
+          ? { opacity: 1, transform: 'translate3d(0px,0px,0)' }
+          : { opacity: 1, transform: 'translate3d(0px,0px,0) scale(1) rotate(0deg)' };
+        k.__fx = k.animate([from, toFx], {
           duration: dur, delay: i * stagger, easing: ease, fill: 'backwards'
         });
       }
@@ -494,27 +497,27 @@ var AR = window.AR || (window.AR = {});
     var origin = 'center';
     if (fx === 'flipY') {
       origin = 'center';
-      frames = [{ opacity: .15, transform: 'perspective(1100px) rotateY(-88deg)' }, { opacity: 1, transform: 'none' }];
+      frames = [{ opacity: .15, transform: 'perspective(1100px) rotateY(-88deg)' }, { opacity: 1, transform: 'perspective(1100px) rotateY(0deg)' }];
     } else if (fx === 'flipYOut') {
-      frames = [{ opacity: 1, transform: 'none' }, { opacity: 0, transform: 'perspective(1100px) rotateY(72deg)' }];
+      frames = [{ opacity: 1, transform: 'perspective(1100px) rotateY(0deg)' }, { opacity: 0, transform: 'perspective(1100px) rotateY(72deg)' }];
     } else if (fx === 'foldX') {
       origin = 'center top';
-      frames = [{ opacity: .2, transform: 'perspective(1100px) rotateX(-78deg)' }, { opacity: 1, transform: 'none' }];
+      frames = [{ opacity: .2, transform: 'perspective(1100px) rotateX(-78deg)' }, { opacity: 1, transform: 'perspective(1100px) rotateX(0deg)' }];
     } else if (fx === 'foldXOut') {
       origin = 'center top';
-      frames = [{ opacity: 1, transform: 'none' }, { opacity: .15, transform: 'perspective(1100px) rotateX(64deg)' }];
+      frames = [{ opacity: 1, transform: 'perspective(1100px) rotateX(0deg)' }, { opacity: .15, transform: 'perspective(1100px) rotateX(64deg)' }];
     } else if (fx === 'depth') {
-      frames = [{ opacity: .2, filter: 'blur(12px)', transform: 'scale(1.07)' }, { opacity: 1, filter: 'blur(0px)', transform: 'none' }];
+      frames = [{ opacity: .2, filter: 'blur(12px)', transform: 'scale(1.07)' }, { opacity: 1, filter: 'blur(0px)', transform: 'scale(1)' }];
     } else if (fx === 'depthOut') {
-      frames = [{ opacity: 1, filter: 'blur(0px)', transform: 'none' }, { opacity: .2, filter: 'blur(10px)', transform: 'scale(.94)' }];
+      frames = [{ opacity: 1, filter: 'blur(0px)', transform: 'scale(1)' }, { opacity: .2, filter: 'blur(10px)', transform: 'scale(.94)' }];
     } else if (fx === 'spotlight') {
       frames = [{ opacity: 0, filter: 'blur(16px) brightness(1.8)', transform: 'scale(1.02)' },
-                { opacity: 1, filter: 'blur(0px) brightness(1)', offset: .7 },
-                { opacity: 1, filter: 'none', transform: 'none' }];
+                { opacity: 1, filter: 'blur(0px) brightness(1)', transform: 'scale(1)', offset: .7 },
+                { opacity: 1, filter: 'blur(0px) brightness(1)', transform: 'scale(1)' }];
     } else if (fx === 'ripple') {
       var r = body.getBoundingClientRect();
       origin = Math.round(lastPointer.x - r.left) + 'px ' + Math.round(lastPointer.y - r.top) + 'px';
-      frames = [{ opacity: .25, transform: 'scale(.82)' }, { opacity: 1, transform: 'none' }];
+      frames = [{ opacity: .25, transform: 'scale(.82)' }, { opacity: 1, transform: 'scale(1)' }];
     } else if (fx === 'hingeFlip' || fx === 'hingeFlipOut') {
       var side = hingeSide();
       origin = (side === 'left' ? '0%' : '100%') + ' 50%';
@@ -522,15 +525,15 @@ var AR = window.AR || (window.AR = {});
       frames = (fx === 'hingeFlip')
         ? [{ opacity: .18, transform: 'perspective(760px) rotateY(' + (sign * 96) + 'deg) scale(.94)' },
            { opacity: 1, transform: 'perspective(760px) rotateY(0deg) scale(1.005)', offset: .72 },
-           { opacity: 1, transform: 'none' }]
-        : [{ opacity: 1, transform: 'none' },
+           { opacity: 1, transform: 'perspective(760px) rotateY(0deg) scale(1)' }]
+        : [{ opacity: 1, transform: 'perspective(760px) rotateY(0deg) scale(1)' },
            { opacity: .18, transform: 'perspective(760px) rotateY(' + (sign * 88) + 'deg) scale(.95)' }];
     } else if (fx === 'axialZ') {
       // 共享轴：像"进入下一层"，内容从远处推近
       frames = [{ opacity: 0, transform: 'perspective(1200px) translate3d(0,0,-260px) scale(.9)' },
-                { opacity: 1, transform: 'none' }];
+                { opacity: 1, transform: 'perspective(1200px) translate3d(0px,0px,0px) scale(1)' }];
     } else if (fx === 'axialZOut') {
-      frames = [{ opacity: 1, transform: 'none' },
+      frames = [{ opacity: 1, transform: 'perspective(1200px) translate3d(0px,0px,0px) scale(1)' },
                 { opacity: 0, transform: 'perspective(1200px) translate3d(0,0,180px) scale(1.06)' }];
     }
     if (!frames) { return; }
@@ -776,6 +779,8 @@ var AR = window.AR || (window.AR = {});
         body.style.width = '';
         body.style.height = '';
         body.style.flex = '';
+        body.style.boxSizing = '';
+        body.style.paddingRight = '';
         body.style.transformOrigin = '';
         var fks = body.querySelectorAll('[data-fk], [data-zone-extra]');
         for (var i = 0; i < fks.length; i++) {
@@ -828,7 +833,7 @@ var AR = window.AR || (window.AR = {});
    */
   function buildCounterScaleFrames(sx0, sy0, sx1, sy1, easeName) {
     var kf = [];
-    var steps = 20;
+    var steps = 32;
     for (var i = 0; i <= steps; i++) {
       var u = i / steps;
       var e = (AR.Motion && AR.Motion.cubicAt)
@@ -922,9 +927,12 @@ var AR = window.AR || (window.AR = {});
       if (m.inner) {
         m.inner.style.transformOrigin = (-m.ox) + 'px ' + (-m.oy) + 'px';
       }
+      var extraClipR = m.padR || 0;
       if (m.head) { m.head.style.width = contentW + 'px'; }
       if (m.body) {
-        m.body.style.width = contentW + 'px';
+        m.body.style.boxSizing = 'border-box';
+        m.body.style.paddingRight = extraClipR ? (extraClipR + 'px') : '';
+        m.body.style.width = (contentW + extraClipR) + 'px';
         m.body.style.flex = 'none';
       }
       var zSnap = snap && snap.zones && snap.zones[ak];
@@ -1245,8 +1253,11 @@ var AR = window.AR || (window.AR = {});
     toast('诊断信息已复制');
   }
 
+  var TAB_INDEX = { today: 0, week: 1, 'import': 2, custom: 2, settings: 3 };
+
   function show(view) {
     var prevView = currentView;
+    var dirSign = (TAB_INDEX[view] != null && TAB_INDEX[prevView] != null && TAB_INDEX[view] < TAB_INDEX[prevView]) ? -1 : 1;
     currentView = view;
     syncCustomTabNav();
     var views = ['today', 'week', 'import', 'custom', 'settings'];
@@ -1286,7 +1297,7 @@ var AR = window.AR || (window.AR = {});
     if (view === 'custom') { renderCustom(); }
     // 规格书 4.1：整屏区块 60ms 错峰入场
     var viewEl = $('view-' + view);
-    enterRise(viewEl);
+    enterRise(viewEl, { dirSign: dirSign });
     // 切页：本页所有分段滑块落位 + 进场淡入（底栏胶囊上面已直接滑动，不再叠 enter）
     enhanceSegmented(viewEl, true, true);
   }
@@ -1503,39 +1514,61 @@ var AR = window.AR || (window.AR = {});
       if (hwOpen[hi].due && hwOpen[hi].due < todayK) { hwOverN++; }
     }
 
-    /* 4. 任务：有计划当前未做满 vs 无计划「其他」（排除已归档） */
+    /* 4. 任务：有计划或含临近/逾期 DDL 的任务 vs 无计划「其他」（排除已归档） */
     var todoAll = (AR.Store.todoList ? AR.Store.todoList() : []).filter(function (x) { return x && !x.archived; });
-    var plannedItems = [], otherItems = [];
+    var plannedItems = [], otherItems = [], tkOverN = 0;
     for (var ti = 0; ti < todoAll.length; ti++) {
       var tk = todoAll[ti];
       var p = AR.Store.todoProgress ? AR.Store.todoProgress(tk, now) : null;
       if (!p) { continue; }
+      var dueInfo = (AR.Store.todoDueInfo && tk.due) ? AR.Store.todoDueInfo(tk, todayK) : null;
+      var dueRank = 99;
+      if (dueInfo) {
+        if (dueInfo.isOverdue) { dueRank = 0; tkOverN++; }
+        else if (dueInfo.isToday) { dueRank = 1; }
+        else if (dueInfo.diffDays <= 1) { dueRank = 2; }
+        else if (dueInfo.diffDays <= 7) { dueRank = 3; }
+        else { dueRank = 10; }
+      }
       var cad = tk.cadence || {};
       if (!cad.type || cad.type === 'unlimited') {
-        otherItems.push({ task: tk, today: p.today });
+        if (dueInfo && dueRank <= 3 && !p.done) {
+          plannedItems.push({ task: tk, tier: 1, today: p.today, dueRank: dueRank, due: tk.due || '' });
+        } else {
+          otherItems.push({ task: tk, today: p.today, dueRank: dueRank, due: tk.due || '' });
+        }
         continue;
       }
-      // 有计划但今天非计划日（休息日）：不进今日聚焦，也不进「其他」
-      if (p.periodGoal <= 0) { continue; }
+      // 有计划但今天非计划日（休息日）：除非有逾期/7日内 DDL，否则不进今日聚焦
+      if (p.periodGoal <= 0) {
+        if (dueInfo && dueRank <= 3 && !p.done) {
+          plannedItems.push({ task: tk, tier: 1, today: p.today, dueRank: dueRank, due: tk.due || '' });
+        }
+        continue;
+      }
       if (p.periodDone >= p.periodGoal) { continue; }
       if (cad.type === 'weekly') {
-        plannedItems.push({ task: tk, tier: 2, today: p.today });
+        plannedItems.push({ task: tk, tier: 2, today: p.today, dueRank: dueRank, due: tk.due || '' });
         continue;
       }
       if (p.required > 0 && p.required !== Infinity && p.today < p.required) {
-        plannedItems.push({ task: tk, tier: (p.today === 0 ? 0 : 1), today: p.today });
+        plannedItems.push({ task: tk, tier: (p.today === 0 ? 0 : 1), today: p.today, dueRank: dueRank, due: tk.due || '' });
       }
     }
     plannedItems.sort(function (a, b) {
-      return a.tier !== b.tier ? (a.tier - b.tier) : (a.today - b.today);
+      if (a.dueRank !== b.dueRank && (a.dueRank <= 3 || b.dueRank <= 3)) { return a.dueRank - b.dueRank; }
+      if (a.tier !== b.tier) { return a.tier - b.tier; }
+      if (a.dueRank !== b.dueRank) { return a.dueRank - b.dueRank; }
+      return a.today - b.today;
     });
     otherItems.sort(function (a, b) {
+      if (a.dueRank !== b.dueRank) { return a.dueRank - b.dueRank; }
       return (a.today === 0 ? 0 : 1) - (b.today === 0 ? 0 : 1);
     });
 
     /* 头部计数 */
     var totalTodo = evAll.length + hwOpen.length + plannedItems.length;
-    var overdueN = evPastN + hwOverN;
+    var overdueN = evPastN + hwOverN + tkOverN;
     var headRight = totalTodo > 0
       ? (totalTodo + ' 项待办' + (overdueN > 0 ? '<span class="fc-head-warn"> · ' + overdueN + ' 项逾期</span>' : ''))
       : '全部清零';
@@ -6049,34 +6082,49 @@ var AR = window.AR || (window.AR = {});
         if (AR.Reminders && AR.Reminders.sync) { AR.Reminders.sync(); }
       }));
     }
-    openModal({
-      title: isEdit ? '编辑类型' : '新建类型', body: body,
-      actions: [
-        {
-          label: '保存', kind: 'primary', onClick: function (close) {
-            var name = (body.querySelector('#tyName').value || '').trim();
-            if (!name) { toast('先起个名字'); return; }
-            var saved = AR.Store.typeUpsert({ key: isEdit ? rec.key : undefined, label: name, hex: picked });
-            AR.Bridge.haptic('medium', $('modalCard'));
-            settled = true;          // U9：按钮已落定，close() 不再触发 onClose
-            close();
-            if (onDone) { onDone(saved); }
-          }
-        },
-        {
-          /**
-           * U9：这条「取消」带 keep:true —— openModal 默认会过滤纯文字的
-           * 「取消 / 关闭」按钮（v0.4.1c 定稿），带 keep 的例外。
-           * 否则这个按钮根本不渲染，用户只能点 ✕，而 ✕ 以前不会回到表单。
-           */
-          label: '取消', keep: true,
-          onClick: function (close) {
-            settled = true;
-            close();
-            if (onDone) { onDone(null); }
-          }
+    var tyActions = [
+      {
+        label: '保存', kind: 'primary', onClick: function (close) {
+          var name = (body.querySelector('#tyName').value || '').trim();
+          if (!name) { toast('先起个名字'); return; }
+          var saved = AR.Store.typeUpsert({ key: isEdit ? rec.key : undefined, label: name, hex: picked });
+          AR.Bridge.haptic('medium', $('modalCard'));
+          settled = true;          // U9：按钮已落定，close() 不再触发 onClose
+          close();
+          if (onDone) { onDone(saved); }
         }
-      ],
+      },
+      {
+        label: '取消', keep: true,
+        onClick: function (close) {
+          settled = true;
+          close();
+          if (onDone) { onDone(null); }
+        }
+      }
+    ];
+    if (isEdit && rec.builtIn && AR.Store.typeResetBuiltIn) {
+      tyActions.splice(1, 0, {
+        label: '恢复默认',
+        onClick: function (close) {
+          var resetRec = AR.Store.typeResetBuiltIn(rec.key);
+          var o = AR.Store.notifOverrides ? AR.Store.notifOverrides() : null;
+          if (o && o.eventTypes && o.eventTypes[rec.key] != null) {
+            delete o.eventTypes[rec.key];
+            AR.Store.save(true);
+            if (AR.Reminders && AR.Reminders.sync) { AR.Reminders.sync(); }
+          }
+          AR.Bridge.haptic('medium', $('modalCard'));
+          settled = true;
+          close();
+          toast('已恢复默认样式');
+          if (onDone) { onDone(resetRec); }
+        }
+      });
+    }
+    openModal({
+      title: isEdit ? (rec.builtIn ? '编辑内置类型' : '编辑类型') : '新建类型', body: body,
+      actions: tyActions,
       /**
        * U9：✕ / 遮罩 / 返回 都走 closeModal，由它把"关掉了"这件事回调给调用方。
        * settled 之后不再回调（保存 / 取消 已经各自处理）。
@@ -6090,7 +6138,7 @@ var AR = window.AR || (window.AR = {});
     setTimeout(blurSoftInputs, 0);
   }
 
-  /** 类型管理：重命名 / 改色 / 删除（内置类型只读） */
+  /** 类型管理：重命名 / 改色 / 设提醒 / 删除（内置类型可编辑不可删） */
   function openTypeManage(backTo) {
     var body = el('<div class="lt-edit"></div>');
     function refreshTypeViews() {
@@ -6102,15 +6150,17 @@ var AR = window.AR || (window.AR = {});
       var types = AR.Store.typeList ? AR.Store.typeList() : [];
       for (var i = 0; i < types.length; i++) {
         (function (t) {
+          var isCanonBuiltIn = (t.key === 'exam' || t.key === 'lecture' || t.key === 'activity' || t.key === 'other') && (!t.id || t.id === t.key);
           var row = el('<div class="cm-line">'
             + '<span class="cm-tag" style="background:' + U.escapeHtml(t.hex) + '">' + U.escapeHtml(t.mark || '事') + '</span>'
             + '<span class="cm-name">' + U.escapeHtml(t.label)
-            + (t.builtIn ? '<span class="cm-sub">内置</span>' : '') + '</span></div>');
-          if (!t.builtIn) {
-            var editB = el('<button class="chip-btn cm-type-act" type="button" title="编辑类型" aria-label="编辑类型">' + arSvg('edit') + '</button>');
-            editB.addEventListener('click', function () {
-              openTypeDialog(t, function () { refreshTypeViews(); paintList(); });
-            });
+            + (isCanonBuiltIn ? '<span class="cm-sub">内置</span>' : '') + '</span></div>');
+          var editB = el('<button class="chip-btn cm-type-act" type="button" title="编辑类型" aria-label="编辑类型">' + arSvg('edit') + '</button>');
+          editB.addEventListener('click', function () {
+            openTypeDialog(t, function () { refreshTypeViews(); paintList(); });
+          });
+          row.appendChild(editB);
+          if (!isCanonBuiltIn) {
             var delB = el('<button class="chip-btn cm-type-act cm-type-del" type="button" title="删除类型" aria-label="删除类型">' + arSvg('trash') + '</button>');
             delB.addEventListener('click', function () {
               // v0.4.0：删类型会让相关日程变成「其他」，也走二次确认
@@ -6131,7 +6181,6 @@ var AR = window.AR || (window.AR = {});
                 }
               });
             });
-            row.appendChild(editB);
             row.appendChild(delB);
           }
           body.appendChild(row);
@@ -8944,7 +8993,7 @@ var AR = window.AR || (window.AR = {});
       onHold: function () { openHomeworkMenu(task); },   // v0.5.2：和滑动一套指针，不再各挂一套
       onCommit: function () {
         AR.Store.setTaskDone(task.id, true);
-        AR.Bridge.haptic('medium', node);
+        AR.Bridge.haptic('check', node);
         collapseDoneGroups();          // 划掉之后「已完成」区不自动弹开
         refreshHomework();
         toastUndo('已完成作业：' + (task.text || ''), '撤销', function () {
@@ -9384,7 +9433,7 @@ var AR = window.AR || (window.AR = {});
     if (!node.animate) { node.style.transform = ''; node.classList.remove('swipe-ok'); return; }
     node.style.transform = 'translate3d(' + (fromX || 0) + 'px,0,0)';
     var a = node.animate(
-      [{ transform: 'translate3d(' + (fromX || 0) + 'px,0,0)' }, { transform: 'none' }],
+      [{ transform: 'translate3d(' + (fromX || 0) + 'px,0,0)' }, { transform: 'translate3d(0px,0px,0)' }],
       { duration: 200, easing: AR.Motion ? AR.Motion.ease('soft') : 'cubic-bezier(.4,0,.2,1)', fill: 'none' }
     );
     a.onfinish = function () {
@@ -10246,11 +10295,14 @@ var AR = window.AR || (window.AR = {});
 
   /** 近 30 天柱状图：柱高按峰值归一，包在 tk-chart 玻璃卡里（包 casing 与任务数据分析一致） */
   function hwStatBars(vals) {
-    var mx = 1, i, h = '';
+    var mx = 1, i, h = '', today = new Date();
     for (i = 0; i < vals.length; i++) { if (vals[i] > mx) { mx = vals[i]; } }
     for (i = 0; i < vals.length; i++) {
       var px = vals[i] ? Math.max(3, Math.round(vals[i] / mx * 92)) : 3;
-      h += '<span class="tk-cbar" style="height:' + px + 'px;'
+      var dk = U.dateKey(U.addDays(today, -(vals.length - 1 - i)));
+      var dLbl = (i === vals.length - 1) ? (dk.slice(5) + ' (今天)') : dk.slice(5);
+      h += '<span class="tk-cbar" data-ctip="' + U.escapeHtml(dLbl + '|完成 ' + vals[i] + ' 条')
+        + '" style="height:' + px + 'px;'
         + (vals[i] ? '' : 'opacity:.16;') + 'animation-delay:' + (i * 9) + 'ms"></span>';
     }
     return '<div class="tk-chart"><div class="tk-cbars">' + h + '</div>'
@@ -10259,14 +10311,18 @@ var AR = window.AR || (window.AR = {});
 
   /** 近 30 天折线（tk-spark + tkDraw 描线，和任务数据分析同一套） */
   function hwStatLine(vals) {
-    var W = 500, H = 100, pad = 6, mx = 1, i, pts = [];
+    var W = 500, H = 100, pad = 6, mx = 1, i, pts = [], ser = [], today = new Date();
     for (i = 0; i < vals.length; i++) { if (vals[i] > mx) { mx = vals[i]; } }
     for (i = 0; i < vals.length; i++) {
       var x = pad + i * ((W - pad * 2) / Math.max(1, vals.length - 1));
       var y = H - pad - (vals[i] / mx) * (H - pad * 2);
       pts.push(x.toFixed(1) + ',' + y.toFixed(1));
+      var dk = U.dateKey(U.addDays(today, -(vals.length - 1 - i)));
+      ser.push(((i === vals.length - 1) ? (dk.slice(5) + ' (今天)') : dk.slice(5)) + ':' + vals[i] + ':完成 ' + vals[i] + ' 条');
     }
-    return '<div class="tk-chart"><svg class="tk-spark" viewBox="0 0 ' + W + ' ' + H + '" preserveAspectRatio="none" aria-hidden="true">'
+    return '<div class="tk-chart" data-cseries="' + U.escapeHtml(ser.join('|'))
+      + '" data-cmax="' + mx + '" data-cpad="' + pad + '" data-cw="' + W + '" data-ch="' + H + '">'
+      + '<svg class="tk-spark" viewBox="0 0 ' + W + ' ' + H + '" preserveAspectRatio="none" aria-hidden="true">'
       + '<polyline points="' + pts.join(' ') + '" fill="none" stroke="var(--accent)" stroke-width="2" '
       + 'stroke-linejoin="round" stroke-linecap="round"/></svg>'
       + '<div class="tk-axis"><span>30 天前</span><span>峰值 ' + mx + ' 条</span><span>今天</span></div></div>';
@@ -10276,7 +10332,9 @@ var AR = window.AR || (window.AR = {});
     var mx = 1, i, h = '';
     for (i = 0; i < 7; i++) { if (wd[i] > mx) { mx = wd[i]; } }
     for (i = 0; i < 7; i++) {
-      h += '<div class="tk-wdrow"><span class="tk-wdn">' + U.WEEKDAY_NAMES[i + 1].replace('周', '') + '</span>'
+      var wName = U.WEEKDAY_NAMES[i + 1];
+      h += '<div class="tk-wdrow" data-ctip="' + U.escapeHtml(wName + '|累计完成 ' + wd[i] + ' 条') + '">'
+        + '<span class="tk-wdn">' + wName.replace('周', '') + '</span>'
         + '<span class="tk-wdt"><i style="width:' + Math.round(wd[i] / mx * 100) + '%;animation-delay:'
         + (i * 40) + 'ms"></i></span>'
         + '<span class="tk-wdc">' + wd[i] + '</span></div>';
@@ -10305,16 +10363,23 @@ var AR = window.AR || (window.AR = {});
         var k = U.dateKey(day);
         var isFuture = k > todayK;
         var isToday = k === todayK;
-        var lv = '';
+        var lv = '', it = null;
         if (!isFuture) {
-          var it = idxOf[k] != null ? daily[idxOf[k]] : null;
+          it = idxOf[k] != null ? daily[idxOf[k]] : null;
           if (it && it.done >= 3) { lv = ' l3'; }
           else if (it && it.done === 2) { lv = ' l2'; }
           else if (it && it.done === 1) { lv = ' l1'; }
         }
+        var ctip = '';
+        if (!isFuture) {
+          var dNum = it ? it.done : 0;
+          var aNum = it ? it.assigned : 0;
+          ctip = ' data-ctip="' + U.escapeHtml(hwStatDateLong(k) + (isToday ? ' (今天)' : '')
+            + '|完成 ' + dNum + ' 条 · 布置 ' + aNum + ' 条') + '"';
+        }
         cells += '<i class="tk-hcell' + (isFuture ? ' future' : lv)
           + (isToday ? ' today' : '') + (HW_STAT.heat === k ? ' sel' : '') + '"'
-          + (isFuture ? '' : ' data-hk="' + k + '"')
+          + (isFuture ? '' : ' data-hk="' + k + '"' + ctip)
           + ' style="animation-delay:' + (c * 20) + 'ms"></i>';
       }
       var mDay = U.addDays(monday, (c - 11) * 7);
@@ -10642,7 +10707,7 @@ var AR = window.AR || (window.AR = {});
       ? [{ opacity: .72, offset: 0 }, { opacity: 1, offset: hold }, { opacity: 1, offset: 1 }]
       : [{ opacity: .72, transform: 'translate3d(' + x + 'px,' + y + 'px,0) scale(' + sc + ')', offset: 0 },
          { opacity: 1, transform: 'translate3d(0px,0px,0) scale(1)', offset: hold },
-         { opacity: 1, transform: 'none', offset: 1 }];
+         { opacity: 1, transform: 'translate3d(0px,0px,0) scale(1)', offset: 1 }];
     if (node.__cAnim) { try { node.__cAnim.cancel(); } catch (e) { } node.__cAnim = null; }
     try {
       node.__cAnim = node.animate(frames, {
@@ -10664,7 +10729,7 @@ var AR = window.AR || (window.AR = {});
     for (var i = 0; i < nodes.length; i++) {
       var el2 = nodes[i];
       if (!el2.animate) { continue; }
-      el2.animate([{ opacity: .76, transform: 'translateY(3px)' }, { opacity: 1, transform: 'none' }],
+      el2.animate([{ opacity: .76, transform: 'translateY(3px)' }, { opacity: 1, transform: 'translateY(0px)' }],
         { duration: 150, delay: Math.min(i * 10, 110), easing: 'cubic-bezier(.2,.8,.2,1)', fill: 'backwards' });
     }
     void lvl;
@@ -10714,6 +10779,7 @@ var AR = window.AR || (window.AR = {});
     pageBox.innerHTML = hwStatPageHTML(D);
     if (!skipPage) { playContentIn(pageBox); }
     hwStatBind(pageBox, api);
+    bindChartScrub(pageBox);
     tkFadeRows(pageBox);
   }
 
@@ -11150,8 +11216,8 @@ var AR = window.AR || (window.AR = {});
     if (dx || dy) { from.push('translate3d(' + dx + 'px,' + dy + 'px,0)'); }
     if (s0 !== 1) { from.push('scale(' + s0 + ')'); }
     var frames = [
-      { opacity: o0, transform: from.length ? from.join(' ') : 'none' },
-      { opacity: 1, transform: 'none' }
+      { opacity: o0, transform: from.length ? from.join(' ') : 'translate3d(0px,0px,0) scale(1)' },
+      { opacity: 1, transform: (flip ? 'perspective(760px) rotateY(0deg) ' : '') + 'translate3d(0px,0px,0) scale(1)' }
     ];
     for (var i = 0; i < nodes.length; i++) {
       var n = nodes[i];
@@ -11297,7 +11363,7 @@ var AR = window.AR || (window.AR = {});
     if (clock && clock.animate) {
       if (clock.__dateAnim) { try { clock.__dateAnim.cancel(); } catch (e) { } }
       clock.__dateAnim = clock.animate(
-        [{ opacity: .25, transform: 'translateY(7px)' }, { opacity: 1, transform: 'none' }],
+        [{ opacity: .25, transform: 'translateY(7px)' }, { opacity: 1, transform: 'translateY(0px)' }],
         { duration: Math.round(280 / speed), easing: ease, fill: 'none' }
       );
     }
@@ -11404,7 +11470,7 @@ var AR = window.AR || (window.AR = {});
     return base + (slot > 0 ? slot * stagger : 0);
   }
 
-  function enterRise(viewEl) {
+  function enterRise(viewEl, opts) {
     if (!viewEl || !viewEl.querySelectorAll) { return; }
     var m = AR.Motion ? AR.Motion.get('viewIn') : null;
     if (m && !m.dur) { return; }                       // 「无动画」
@@ -11413,6 +11479,40 @@ var AR = window.AR || (window.AR = {});
     var dur = m ? Math.round(m.dur / speed) : 500;
     var ease = AR.Motion ? AR.Motion.ease(m && m.ease) : 'cubic-bezier(.2,.8,.3,1)';
     var maxAnim = Math.min(nodes.length, 10);
+    if (m && (m.axis === 'auto' || m.dir)) {
+      var railEl = document.querySelector('.rail');
+      var isRail = railEl ? (railEl.offsetWidth > 0) : (document.documentElement.clientWidth >= 900);
+      var rm = !!(AR.Motion && AR.Motion.reduceMotion && AR.Motion.reduceMotion());
+      var damp = rm ? 0.25 : 1;
+      var dSign = (opts && opts.dirSign) ? opts.dirSign : 1;
+      var staggerMs = m.stagger != null ? m.stagger : 28;
+      for (var ai = 0; ai < maxAnim; ai++) {
+        var an = nodes[ai];
+        if (!an.animate) { continue; }
+        var isHead = (ai === 0);
+        var headD = (m.headDist != null ? m.headDist : 12) * damp;
+        var cardDX = (m.distX != null ? m.distX : (m.dist != null ? m.dist : 32)) * damp;
+        var cardDY = (m.distY != null ? m.distY : (m.dist != null ? m.dist : 28)) * damp;
+        var tx = isRail ? 0 : Math.round(dSign * (isHead ? headD : cardDX));
+        var ty = isRail
+          ? Math.round(dSign * (isHead ? headD : cardDY))
+          : (isHead ? 0 : Math.round((m.y != null ? m.y : 6) * damp));
+        var op0 = isHead ? (m.headOp != null ? m.headOp : 0.5) : (m.op0 != null ? m.op0 : 0.22);
+        var hold = isHead ? 0.42 : (m.hold != null ? m.hold : 0.42);
+        var delay = isHead ? 0 : Math.min(ai, 4) * staggerMs;
+        var dMs = isHead ? Math.round((m.headDur || 240) / speed) : dur;
+        if (an.__rise) { an.__rise.cancel(); }
+        an.__rise = an.animate(
+          [
+            { opacity: op0, transform: 'translate3d(' + tx + 'px,' + ty + 'px,0)', offset: 0 },
+            { opacity: 1, offset: hold },
+            { opacity: 1, transform: 'translate3d(0px,0px,0)', offset: 1 }
+          ],
+          { duration: dMs, delay: Math.round(delay / speed), easing: ease, fill: 'backwards' }
+        );
+      }
+      return;
+    }
     for (var i = 0; i < maxAnim; i++) {
       var n = nodes[i];
       if (!n.animate) { continue; }
@@ -11422,12 +11522,12 @@ var AR = window.AR || (window.AR = {});
       var tf = [];
       if (x || y) { tf.push('translate3d(' + x + 'px,' + y + 'px,0)'); }
       if (s !== 1) { tf.push('scale(' + s + ')'); }
-      if (!tf.length) { tf.push('none'); }
+      if (!tf.length) { tf.push('translate3d(0px,0px,0) scale(1)'); }
       if (n.__rise) { n.__rise.cancel(); }
       n.__rise = n.animate(
         [
           { opacity: 0, transform: tf.join(' ') },
-          { opacity: 1, transform: 'none' }
+          { opacity: 1, transform: 'translate3d(0px,0px,0) scale(1)' }
         ],
         { duration: dur, delay: Math.round(riseDelay(i, m) / speed), easing: ease, fill: 'backwards' }
       );
@@ -11450,9 +11550,9 @@ var AR = window.AR || (window.AR = {});
       var tf = [];
       if (x || y) { tf.push('translate3d(' + x + 'px,' + y + 'px,0)'); }
       if (s !== 1) { tf.push('scale(' + s + ')'); }
-      if (!tf.length) { tf.push('none'); }
+      if (!tf.length) { tf.push('translate3d(0px,0px,0) scale(1)'); }
       n.__fade = n.animate(
-        [{ opacity: 0, transform: tf.join(' ') }, { opacity: 1, transform: 'none' }],
+        [{ opacity: 0, transform: tf.join(' ') }, { opacity: 1, transform: 'translate3d(0px,0px,0) scale(1)' }],
         {
           duration: m ? Math.round(m.dur / speed) : 180,
           delay: Math.round((i * (m ? (m.stagger != null ? m.stagger : 30) : 30)) / speed),
@@ -11521,30 +11621,43 @@ var AR = window.AR || (window.AR = {});
     var dur = Math.round(((m && m.dur) || 300) / motionSpeed());
     var y = (m && m.y) || 6;
     var x = pill.__x || 0;
+    var baseY = pill.__y || 0;
     if (pill.__enter) { try { pill.__enter.cancel(); } catch (e) { } }
-    // writePill 已设置 top: g.y + 'px'，translate3d 的 Y 分量只能传相对位移（不能叠加 __y，否则会飞出底栏下方）
     pill.__enter = pill.animate(
       [
-        { opacity: 0, transform: 'translate3d(' + x + 'px,' + y + 'px,0)' },
-        { opacity: 1, transform: 'translate3d(' + x + 'px,0,0)' }
+        { opacity: 0, transform: 'translate3d(' + x + 'px,' + (baseY + y) + 'px,0)' },
+        { opacity: 1, transform: 'translate3d(' + x + 'px,' + baseY + 'px,0)' }
       ],
       { duration: dur, easing: AR.Motion ? AR.Motion.ease(m && m.ease) : 'cubic-bezier(.16,1,.3,1)', fill: 'none' }
     );
   }
 
   /**
-   * 底部 Tab 栏的滑块：和分段控件同一套逻辑（同一位置算法、同一动画参数），
-   * 只是把格子换成 .nav-btn、胶囊换成 .tab-pill。
+   * 底部 Tab 栏与桌面左侧 Rail 栏的滑块：同一套逻辑、各自记忆 key。
    */
   function syncTabPill(animate, withEnter) {
-    var bar = document.querySelector('.tabbar');
-    if (!bar) { return; }
-    var active = bar.querySelector('.nav-btn.active') || bar.querySelector('.nav-btn');
-    if (!active) { return; }
-    syncPillOn(bar, {
-      items: '.nav-btn', active: active, activeSel: '.nav-btn.active',
-      pillClass: 'tab-pill', key: 'tabbar', animate: animate, enter: withEnter
-    });
+    var railOn = !!(S && S.settings && S.settings.appearance && S.settings.appearance.railPillAnim === true);
+    var railNav = document.querySelector('.rail-nav');
+    if (railNav && !railOn) {
+      var oldRailPill = railNav.querySelector('.tab-pill');
+      if (oldRailPill) {
+        stopPillAnim(oldRailPill);
+        if (oldRailPill.parentNode) { oldRailPill.parentNode.removeChild(oldRailPill); }
+      }
+      delete segMemos.railnav;
+    }
+    var bars = [{ el: document.querySelector('.tabbar'), key: 'tabbar' }];
+    if (railOn && railNav) { bars.push({ el: railNav, key: 'railnav' }); }
+    for (var i = 0; i < bars.length; i++) {
+      var bar = bars[i].el;
+      if (!bar) { continue; }
+      var active = bar.querySelector('.nav-btn.active') || bar.querySelector('.nav-btn');
+      if (!active) { continue; }
+      syncPillOn(bar, {
+        items: '.nav-btn', active: active, activeSel: '.nav-btn.active',
+        pillClass: 'tab-pill', key: bars[i].key, animate: animate, enter: withEnter
+      });
+    }
   }
 
   /**
@@ -11660,11 +11773,11 @@ var AR = window.AR || (window.AR = {});
    * "进场 / 重画 / 尺寸变化直接落位、不播补间"能成立的前提。
    */
   function writePill(pill, g) {
-    pill.style.top = g.y + 'px';
+    pill.style.top = '0px';
     pill.style.width = g.w + 'px';
     pill.style.height = g.h + 'px';
     pill.style.transformOrigin = '0 0';
-    pill.style.transform = 'translateX(' + g.x + 'px)';
+    pill.style.transform = 'translate3d(' + g.x + 'px,' + g.y + 'px,0)';
     pill.style.opacity = '';
     pill.__x = g.x; pill.__y = g.y; pill.__w = g.w; pill.__h = g.h;
   }
@@ -11679,33 +11792,31 @@ var AR = window.AR || (window.AR = {});
 
   /**
    * 从 from 滑到 to（都是"容器坐标系"里的几何）。
-   * 同时补间 translateX / top / width / height，曲线与时长走统一的 AR.Motion。
+   * 等宽等高时只用合成层 translate3d，避免 macOS WebKit 中途丢帧。
    */
   function slidePill(pill, from, to, dur) {
     if (!pill.animate || !(dur > 0)) { return null; }
-    /**
-     * 进场淡入在播就先收掉：它同样写 transform，跟滑动同播会互相抢。
-     * （先有一次"没动"的 sync 建了淡入、紧接着一次"要滑"的 sync ——
-     *  切 Tab 的双 sync 就是这个次序；enterSegPill 那边有 __anim 守卫，
-     *  两个方向都堵上之后，淡入和滑动永远互斥。）
-     */
     if (pill.__enter) {
       try { pill.__enter.cancel(); } catch (e) { }
       pill.__enter = null;
     }
-    var fx = 'translateX(' + from.x + 'px)';
-    var tx = 'translateX(' + to.x + 'px)';
+    var fx = 'translate3d(' + from.x + 'px,' + from.y + 'px,0)';
+    var tx = 'translate3d(' + to.x + 'px,' + to.y + 'px,0)';
+    var sameSize = Math.abs((from.w || 0) - (to.w || 0)) < 0.8 && Math.abs((from.h || 0) - (to.h || 0)) < 0.8;
+    pill.style.top = '0px';
     pill.style.transform = fx;
-    pill.style.top = from.y + 'px';
-    pill.style.width = from.w + 'px';
-    pill.style.height = from.h + 'px';
+    pill.style.width = (sameSize ? to.w : from.w) + 'px';
+    pill.style.height = (sameSize ? to.h : from.h) + 'px';
     void pill.offsetWidth;               // 让浏览器拿"起点"当第一帧
     var wk = isSafariWebKit();
+    var kf = sameSize
+      ? [{ transform: fx }, { transform: tx }]
+      : [
+          { transform: fx, width: from.w + 'px', height: from.h + 'px' },
+          { transform: tx, width: to.w + 'px', height: to.h + 'px' }
+        ];
     var anim = pill.animate(
-      [
-        { transform: fx, top: from.y + 'px', width: from.w + 'px', height: from.h + 'px' },
-        { transform: tx, top: to.y + 'px', width: to.w + 'px', height: to.h + 'px' }
-      ],
+      kf,
       {
         duration: dur,
         easing: AR.Motion ? AR.Motion.ease('emphasized') : 'cubic-bezier(.05,.70,.10,1)',
@@ -11890,7 +12001,7 @@ var AR = window.AR || (window.AR = {});
     }
     stopPillAnim(pill);
     writePill(pill, g);
-    var moved = !!(from && (Math.abs(from.x - g.x) > 0.5 || Math.abs(from.w - g.w) > 0.5));
+    var moved = !!(from && (Math.abs(from.x - g.x) > 0.5 || Math.abs(from.y - g.y) > 0.5 || Math.abs(from.w - g.w) > 0.5 || Math.abs(from.h - g.h) > 0.5));
     segMemos[key] = { count: kids.length, idx: idx, x: g.x, y: g.y, w: g.w, h: g.h, anim: null };
     if (moved && opts.animate !== false && !rm) {
       if (slidePill(pill, from, g, left)) {
@@ -12020,7 +12131,20 @@ var AR = window.AR || (window.AR = {});
     }
 
     document.addEventListener('keydown', function (ev) {
-      if (ev.key === 'Escape') {
+      var key = ev.key || '';
+      var meta = !!(ev.metaKey || ev.ctrlKey);
+      var cmdMask = $('cmdMask');
+      var cmdOpen = !!(cmdMask && !cmdMask.hidden);
+
+      if (meta && key.toLowerCase() === 'k') {
+        ev.preventDefault();
+        if (cmdOpen) { closeCmdPalette(); }
+        else { openCmdPalette(); }
+        return;
+      }
+
+      if (key === 'Escape') {
+        if (cmdOpen) { closeCmdPalette(); return; }
         if (document.querySelector('.pk-root')) { return; }
         if (closeColorPicker()) { return; }
         var wh = $('whRoot');
@@ -12034,6 +12158,91 @@ var AR = window.AR || (window.AR = {});
           }
           if (Layout.expanded) { setExpanded(null); }
         }
+        return;
+      }
+
+      if (cmdOpen) {
+        if (handleCmdKey(ev)) { return; }
+      }
+
+      if (meta && key === ',') {
+        ev.preventDefault();
+        if (document.querySelector('.pk-root')) { return; }
+        var wh2 = $('whRoot');
+        if (wh2 && !wh2.hasAttribute('hidden')) { return; }
+        while (closeModal()) { }
+        show('settings');
+        return;
+      }
+
+      if (meta && key === 'Enter') {
+        if (modalStack.length > 0) {
+          var cards = document.querySelectorAll('.modal-card');
+          var topCard = cards.length ? cards[cards.length - 1] : null;
+          var pri = topCard ? topCard.querySelector('.modal-foot .btn.primary:not([disabled])') : null;
+          if (pri) {
+            ev.preventDefault();
+            pri.click();
+          }
+        }
+        return;
+      }
+
+      if (isEditingField()) { return; }
+      if (document.querySelector('.pk-root')) { return; }
+
+      var whRoot = $('whRoot');
+      var whOpen = !!(whRoot && !whRoot.hasAttribute('hidden'));
+
+      /* 上下方向键 / PageUp / PageDown：在当前最顶层可滚动容器内顺滑滚动 */
+      if (key === 'ArrowDown' || key === 'ArrowUp' || key === 'PageDown' || key === 'PageUp') {
+        var whLb = $('whLightbox');
+        if (whOpen && whLb && !whLb.hidden) { return; }
+        var scEl = findTopScrollContainer(whOpen);
+        if (scEl) {
+          ev.preventDefault();
+          var dirY = (key === 'ArrowDown' || key === 'PageDown') ? 1 : -1;
+          var stepY = (key === 'PageDown' || key === 'PageUp') ? Math.max(160, Math.round(scEl.clientHeight * 0.78)) : 88;
+          var rmScroll = !!(AR.Motion && AR.Motion.reduceMotion && AR.Motion.reduceMotion());
+          try {
+            scEl.scrollBy({ top: dirY * stepY, behavior: rmScroll ? 'auto' : 'smooth' });
+          } catch (e) {
+            scEl.scrollTop += dirY * stepY;
+          }
+          return;
+        }
+      }
+
+      if (whOpen || modalStack.length > 0) { return; }
+
+      var navBtns = document.querySelectorAll('.rail-nav .nav-btn');
+      if (!navBtns.length) { navBtns = document.querySelectorAll('.tabbar .nav-btn'); }
+      if ((key === '1' || key === '2' || key === '3' || key === '4') && !ev.altKey) {
+        var idx = Number(key) - 1;
+        if (navBtns[idx]) {
+          ev.preventDefault();
+          var vTarget = navBtns[idx].getAttribute('data-nav');
+          if (vTarget) { show(vTarget); AR.Bridge.haptic('light', navBtns[idx]); }
+        }
+        return;
+      }
+
+      if (meta || ev.altKey || ev.ctrlKey) { return; }
+
+      var lk = key.toLowerCase();
+      if (key === 'ArrowLeft') {
+        if (currentView === 'today') { ev.preventDefault(); shiftDay(-1); AR.Bridge.haptic('light', $('btnPrevDay')); }
+        else if (currentView === 'week' && $('btnPrevWeek')) { ev.preventDefault(); $('btnPrevWeek').click(); }
+      } else if (key === 'ArrowRight') {
+        if (currentView === 'today') { ev.preventDefault(); shiftDay(1); AR.Bridge.haptic('light', $('btnNextDay')); }
+        else if (currentView === 'week' && $('btnNextWeek')) { ev.preventDefault(); $('btnNextWeek').click(); }
+      } else if (lk === 't') {
+        if (currentView === 'today' && $('btnToday')) { ev.preventDefault(); $('btnToday').click(); }
+        else if (currentView === 'week' && $('btnThisWeek')) { ev.preventDefault(); $('btnThisWeek').click(); }
+      } else if (currentView === 'today' && (lk === 'q' || lk === 'w' || lk === 'e')) {
+        ev.preventDefault();
+        var zKey = (lk === 'q') ? 'week' : (lk === 'w' ? 'today' : 'next');
+        setExpanded(Layout.expanded === zKey ? null : zKey);
       }
     });
     // 调休 / 借课：默认来源用"当前正在看的那一天"
@@ -12054,6 +12263,8 @@ var AR = window.AR || (window.AR = {});
       Layout.profileKey = key;
       applyLayout(false);
       syncDayPillSoon();                 // 转屏 / 窗口尺寸变了，日期滑块跟着重贴
+      syncTabPill(false, false);
+      syncSegments(document);
       if (changed && currentView === 'week') { renderWeek(); }
       /**
        * 设置页只在「断点真的变了」且「没有正在输入」时才重建。
@@ -13233,6 +13444,11 @@ var AR = window.AR || (window.AR = {});
     else { document.body.removeAttribute('data-reduce-motion'); }
     if (ap.tabPillStyle === 'outline') { document.body.setAttribute('data-tab-pill', 'outline'); }
     else { document.body.removeAttribute('data-tab-pill'); }
+    if (ap.railPillAnim === true) { document.body.setAttribute('data-rail-pill', 'on'); }
+    else { document.body.removeAttribute('data-rail-pill'); }
+    if (ap.railPillAnim !== true || document.querySelector('.nav-btn.active')) {
+      syncTabPill(false, false);
+    }
     if (!root || !root.style) { return; }
     // 规格书里的时长令牌全是 calc(... * var(--motion-scale))，所以「动画速度」必须改
     // --motion-scale 才会真的生效；之前只改了旧的 --dur-* 变量，等于没生效。
@@ -13295,7 +13511,7 @@ var AR = window.AR || (window.AR = {});
         var v = byDay[k] || 0;
         cells += '<i class="tk-yr-cell' + (inRange && !future ? yrLevel(v, mx) : ' future')
           + (k === todayK ? ' today' : '') + (YR.sel === k ? ' sel' : '') + '"'
-          + (inRange && !future ? ' data-yr-cell="' + k + '"' : '') + '></i>';
+          + (inRange && !future ? (' data-yr-cell="' + k + '" data-ctip="' + U.escapeHtml(k + '|' + v + ' ' + YR_META[YR.domain].unit) + '"') : '') + '></i>';
       }
       var colDay = U.addDays(start, c * 7);
       var m = colDay.getMonth();
@@ -13312,17 +13528,21 @@ var AR = window.AR || (window.AR = {});
   }
 
   /** 折线：0–100 的比率 / 任意值都行，外部先归一 */
-  function yrLineHTML(vals, tail) {
+  function yrLineHTML(vals, tail, labels) {
     if (!vals || !vals.length) { return ''; }
     var W = 300, H = 66, pad = 6, mx = 1, i;
     for (i = 0; i < vals.length; i++) { if (vals[i] > mx) { mx = vals[i]; } }
-    var pts = [];
+    var pts = [], ser = [];
     for (i = 0; i < vals.length; i++) {
       var x = pad + (vals.length > 1 ? i * ((W - pad * 2) / (vals.length - 1)) : 0);
       var y = H - pad - (vals[i] / mx) * (H - pad * 2);
       pts.push(x.toFixed(1) + ',' + y.toFixed(1));
+      var lbl = (labels && labels[i]) ? (labels[i] + ' 月') : ('第 ' + (i + 1) + ' 项');
+      ser.push(lbl + ':' + vals[i] + ':' + vals[i] + (YR.domain === 'hw' ? '%' : (' ' + YR_META[YR.domain].unit)));
     }
-    return '<div class="tk-yr-chart"><svg class="tk-yr-line" viewBox="0 0 ' + W + ' ' + H + '" preserveAspectRatio="none">'
+    return '<div class="tk-yr-chart" data-cseries="' + U.escapeHtml(ser.join('|'))
+      + '" data-cmax="' + mx + '" data-cpad="' + pad + '" data-cw="' + W + '" data-ch="' + H + '">'
+      + '<svg class="tk-yr-line" viewBox="0 0 ' + W + ' ' + H + '" preserveAspectRatio="none">'
       + '<polygon class="area" points="' + pts.join(' ') + ' ' + (W - pad) + ',' + (H - pad) + ' ' + pad + ',' + (H - pad) + '"/>'
       + '<polyline class="stroke" points="' + pts.join(' ') + '"/></svg>'
       + '<div class="tk-yr-axis"><span>起点</span><span>' + U.escapeHtml(tail || '') + '</span><span>现在</span></div></div>';
@@ -13371,7 +13591,8 @@ var AR = window.AR || (window.AR = {});
       var ymKey = (keys && keys[i]) ? String(keys[i]) : '';
       var isOn = ymKey && ymKey === curYmKey && YR.mode === 'month';
       h += '<button class="tk-yr-m' + (isOn ? ' on' : '') + '" type="button"'
-        + ' data-yr-ymkey="' + U.escapeHtml(ymKey) + '" title="' + U.escapeHtml((ymKey || labels[i]) + ' · ' + vals[i] + ' ' + unit) + '">'
+        + ' data-yr-ymkey="' + U.escapeHtml(ymKey) + '" data-ctip="' + U.escapeHtml((ymKey || (labels[i] + ' 月')) + '|' + vals[i] + ' ' + unit)
+        + '" title="' + U.escapeHtml((ymKey || labels[i]) + ' · ' + vals[i] + ' ' + unit) + '">'
         + '<span class="tk-yr-mb" style="height:' + Math.max(3, Math.round(vals[i] / mx * 46)) + 'px"></span>'
         + '<span class="tk-yr-ml">' + U.escapeHtml(labels[i]) + '</span></button>';
     }
@@ -13528,7 +13749,7 @@ var AR = window.AR || (window.AR = {});
         barVals.push(yrMonthBarVal(m0, YR.domain));
       }
       if (YR.domain === 'hw') {
-        h += '<div class="tk-shead">每月布置完成率</div>' + yrLineHTML(vals, '按布置条数算');
+        h += '<div class="tk-shead">每月布置完成率</div>' + yrLineHTML(vals, '按布置条数算', months);
       }
       h += '<div class="tk-shead">' + (YR.domain === 'hw' ? '每月完成条数' : (YR.domain === 'todo' ? '每月打卡次数' : '每月活动数')) + '</div>'
         + yrBarsHTML(barVals, labels, YR_META[YR.domain].unit, months);
@@ -13648,6 +13869,7 @@ var AR = window.AR || (window.AR = {});
     function paint() {
       pageBox.innerHTML = YR.mode === 'year' ? yrYearBody() : yrMonthBody();
       playContentIn(pageBox);
+      bindChartScrub(pageBox);
       var head = $('modalCard') && $('modalCard').querySelector('.modal-title');
       if (head) { head.textContent = YR_META[YR.domain].name + (YR.mode === 'year' ? '年度报告' : '月度报告'); }
       var cells = pageBox.querySelectorAll('[data-yr-cell]');
@@ -13711,6 +13933,386 @@ var AR = window.AR || (window.AR = {});
     }
   }
 
+  /** ══════════ 统一图表悬停 / 移动端长按滑动读数引擎 ══════════ */
+  var chartScrubEls = null;
+  function ensureChartScrubEls() {
+    if (chartScrubEls && chartScrubEls.tip && chartScrubEls.tip.isConnected) { return chartScrubEls; }
+    var tip = $('arChartTip') || el('<div class="chart-tip" id="arChartTip" hidden></div>');
+    var guide = $('arChartGuide') || el('<i class="chart-guide" id="arChartGuide" hidden></i>');
+    var dot = $('arChartDot') || el('<i class="chart-dot" id="arChartDot" hidden></i>');
+    if (!tip.isConnected) { document.body.appendChild(tip); }
+    if (!guide.isConnected) { document.body.appendChild(guide); }
+    if (!dot.isConnected) { document.body.appendChild(dot); }
+    chartScrubEls = { tip: tip, guide: guide, dot: dot, hotEl: null, lastKey: '', hideT: null };
+    return chartScrubEls;
+  }
+
+  function hideChartScrub() {
+    if (!chartScrubEls) { return; }
+    if (chartScrubEls.hideT) { clearTimeout(chartScrubEls.hideT); chartScrubEls.hideT = null; }
+    if (chartScrubEls.hotEl && chartScrubEls.hotEl.classList) { chartScrubEls.hotEl.classList.remove('is-hot'); }
+    chartScrubEls.hotEl = null;
+    chartScrubEls.lastKey = '';
+    chartScrubEls.tip.hidden = true;
+    chartScrubEls.guide.hidden = true;
+    chartScrubEls.dot.hidden = true;
+  }
+
+  function placeChartTip(anchorX, anchorY, raw, hapticKey) {
+    var els = ensureChartScrubEls();
+    if (els.hideT) { clearTimeout(els.hideT); els.hideT = null; }
+    var parts = String(raw || '').split('|');
+    if (parts.length >= 2) {
+      els.tip.innerHTML = '<b>' + U.escapeHtml(parts[0]) + '</b> · ' + U.escapeHtml(parts.slice(1).join(' | '));
+    } else {
+      els.tip.textContent = raw;
+    }
+    els.tip.hidden = false;
+    var vw = window.innerWidth || document.documentElement.clientWidth || 360;
+    var tw = els.tip.offsetWidth || 120;
+    var th = els.tip.offsetHeight || 28;
+    var lx = Math.max(8, Math.min(vw - tw - 8, Math.round(anchorX - tw / 2)));
+    var ty = Math.round(anchorY - th - 10);
+    if (ty < 8) { ty = Math.round(anchorY + 14); }
+    els.tip.style.left = lx + 'px';
+    els.tip.style.top = ty + 'px';
+    if (hapticKey && els.lastKey !== hapticKey) {
+      els.lastKey = hapticKey;
+      AR.Bridge.haptic('light', false);
+    }
+  }
+
+  function showLineScrubAt(chartEl, clientX, hapticTick) {
+    var raw = chartEl.getAttribute('data-cseries');
+    var svg = chartEl.querySelector('svg');
+    if (!raw || !svg) { return false; }
+    var items = raw.split('|');
+    if (!items.length) { return false; }
+    var sr = svg.getBoundingClientRect();
+    if (!(sr.width > 4) || !(sr.height > 4)) { return false; }
+    var W = Number(chartEl.getAttribute('data-cw')) || 500;
+    var H = Number(chartEl.getAttribute('data-ch')) || 100;
+    var pad = Number(chartEl.getAttribute('data-cpad')) || 6;
+    var mx = Number(chartEl.getAttribute('data-cmax')) || 1;
+    var padPxL = (pad / W) * sr.width;
+    var spanPxW = Math.max(1, ((W - pad * 2) / W) * sr.width);
+    var rel = Math.max(0, Math.min(1, (clientX - (sr.left + padPxL)) / spanPxW));
+    var idx = items.length > 1 ? Math.round(rel * (items.length - 1)) : 0;
+    var seg = items[idx] ? items[idx].split(':') : ['—', '0', '—'];
+    var lbl = seg[0] || '';
+    var val = Number(seg[1]) || 0;
+    var disp = seg.slice(2).join(':') || String(val);
+    var sx = sr.left + padPxL + (items.length > 1 ? (idx / (items.length - 1)) * spanPxW : 0);
+    var yView = H - pad - (val / Math.max(1, mx)) * (H - pad * 2);
+    var sy = sr.top + (yView / H) * sr.height;
+
+    var els = ensureChartScrubEls();
+    if (els.hotEl && els.hotEl.classList) { els.hotEl.classList.remove('is-hot'); els.hotEl = null; }
+    els.guide.hidden = false;
+    els.guide.style.left = Math.round(sx) + 'px';
+    els.guide.style.top = Math.round(sr.top) + 'px';
+    els.guide.style.height = Math.round(sr.height) + 'px';
+
+    els.dot.hidden = false;
+    els.dot.style.left = Math.round(sx) + 'px';
+    els.dot.style.top = Math.round(sy) + 'px';
+
+    placeChartTip(sx, Math.min(sy, sr.top + 8), lbl + '|' + disp, hapticTick ? ('line:' + idx) : '');
+    return true;
+  }
+
+  function showTileScrubEl(elTile, hapticTick) {
+    var els = ensureChartScrubEls();
+    var tipTxt = elTile.getAttribute('data-ctip');
+    if (!tipTxt) { return false; }
+    if (els.hotEl && els.hotEl !== elTile && els.hotEl.classList) { els.hotEl.classList.remove('is-hot'); }
+    els.hotEl = elTile;
+    if (elTile.classList) { elTile.classList.add('is-hot'); }
+    els.guide.hidden = true;
+    els.dot.hidden = true;
+    var r = elTile.getBoundingClientRect();
+    placeChartTip(r.left + r.width / 2, r.top, tipTxt, hapticTick ? tipTxt : '');
+    return true;
+  }
+
+  /** 为容器内的柱状图、折线图、热力图、存储占比条绑定桌面悬停 + 手机长按滑动读数 */
+  function bindChartScrub(rootEl) {
+    if (!rootEl || rootEl.__cScrubBound) { return; }
+    rootEl.__cScrubBound = 1;
+    var touchScrub = false, lpTimer = null, sx = 0, sy = 0, activeLine = null;
+
+    function clearLp() { if (lpTimer) { clearTimeout(lpTimer); lpTimer = null; } }
+    function hitAt(x, y, withHaptic) {
+      var target = document.elementFromPoint(x, y);
+      if (!target || !target.closest) { hideChartScrub(); return; }
+      var lineHost = target.closest('[data-cseries]');
+      if (lineHost && rootEl.contains(lineHost) && target.closest('svg')) {
+        showLineScrubAt(lineHost, x, withHaptic);
+        return;
+      }
+      var tile = target.closest('[data-ctip]');
+      if (tile && rootEl.contains(tile)) {
+        showTileScrubEl(tile, withHaptic);
+        return;
+      }
+      if (lineHost && rootEl.contains(lineHost)) {
+        showLineScrubAt(lineHost, x, withHaptic);
+        return;
+      }
+      hideChartScrub();
+    }
+
+    rootEl.addEventListener('pointermove', function (ev) {
+      if (touchScrub || ev.pointerType === 'touch') { return; }
+      var t = ev.target && ev.target.closest ? ev.target : null;
+      if (!t) { hideChartScrub(); return; }
+      var lineHost = t.closest('[data-cseries]');
+      if (lineHost && t.closest('svg')) {
+        showLineScrubAt(lineHost, ev.clientX, false);
+        return;
+      }
+      var tile = t.closest('[data-ctip]');
+      if (tile) {
+        showTileScrubEl(tile, false);
+        return;
+      }
+      hideChartScrub();
+    });
+
+    rootEl.addEventListener('pointerleave', function (ev) {
+      if (ev.pointerType !== 'touch') { hideChartScrub(); }
+    });
+
+    rootEl.addEventListener('pointerdown', function (ev) {
+      if (ev.pointerType !== 'touch') { return; }
+      clearLp();
+      touchScrub = false;
+      sx = ev.clientX; sy = ev.clientY;
+      var lineHost = ev.target && ev.target.closest ? ev.target.closest('[data-cseries]') : null;
+      var tile = ev.target && ev.target.closest ? ev.target.closest('[data-ctip]') : null;
+      if (!lineHost && !tile) { return; }
+      activeLine = lineHost;
+      lpTimer = setTimeout(function () {
+        lpTimer = null;
+        touchScrub = true;
+        if (activeLine) { showLineScrubAt(activeLine, sx, true); }
+        else { hitAt(sx, sy, true); }
+      }, 200);
+    }, { passive: true });
+
+    rootEl.addEventListener('touchmove', function (ev) {
+      if (!lpTimer && !touchScrub) { return; }
+      var t = ev.touches && ev.touches[0];
+      if (!t) { return; }
+      if (!touchScrub) {
+        if (Math.hypot(t.clientX - sx, t.clientY - sy) > 10) { clearLp(); }
+        return;
+      }
+      if (ev.cancelable) { ev.preventDefault(); }
+      hitAt(t.clientX, t.clientY, true);
+    }, { passive: false });
+
+    function endTouch() {
+      clearLp();
+      if (!touchScrub) { return; }
+      touchScrub = false;
+      activeLine = null;
+      var els = ensureChartScrubEls();
+      els.hideT = setTimeout(hideChartScrub, 900);
+    }
+    rootEl.addEventListener('pointerup', endTouch);
+    rootEl.addEventListener('pointercancel', endTouch);
+  }
+
+  /** 查找当前最顶层可滚动容器（支持电脑端 ↑ / ↓ / PageUp / PageDown 平滑滚动） */
+  function findTopScrollContainer(whOpen) {
+    var canScroll = function (node) {
+      return !!(node && node.clientHeight > 0 && node.scrollHeight > node.clientHeight + 2);
+    };
+    if (whOpen) {
+      var screens = document.querySelectorAll('#whRoot .screen:not([hidden])');
+      for (var wi = screens.length - 1; wi >= 0; wi--) {
+        var ws = screens[wi].querySelector('.scroll, .body');
+        if (canScroll(ws)) { return ws; }
+      }
+      return null;
+    }
+    if (modalStack.length > 0) {
+      var mBodies = document.querySelectorAll('.modal-card .modal-body');
+      for (var mi = mBodies.length - 1; mi >= 0; mi--) {
+        if (canScroll(mBodies[mi])) { return mBodies[mi]; }
+      }
+      return null;
+    }
+    var viewEl = $('view-' + currentView);
+    if (!viewEl || viewEl.hidden) { return null; }
+    var hov = viewEl.querySelector('.zone-body.scroll:hover, .set-body:hover, .week-grid-wrap:hover, .custom-scroll:hover');
+    if (canScroll(hov)) { return hov; }
+    if (currentView === 'today' && Layout.expanded && ZONE_IDS[Layout.expanded]) {
+      var expBody = $(ZONE_IDS[Layout.expanded]) ? $(ZONE_IDS[Layout.expanded]).querySelector('.zone-body.scroll') : null;
+      if (canScroll(expBody)) { return expBody; }
+    }
+    var candidates = viewEl.querySelectorAll('.set-body, #settingsBody, .week-grid-wrap, .view-body, .scroll, .zone-body.scroll');
+    for (var ci = 0; ci < candidates.length; ci++) {
+      if (canScroll(candidates[ci])) { return candidates[ci]; }
+    }
+    return canScroll(viewEl) ? viewEl : null;
+  }
+
+  /** ══════════ 电脑端 ⌘/Ctrl+K 全局命令面板 ══════════ */
+  var cmdState = { sel: 0, items: [] };
+  function cmdAllItems() {
+    var list = [
+      { id: 'v-today', title: '切换到今日视图', sub: '查看今日课表、日程、作业与任务', kbd: '1', kw: 'today jr', act: function () { show('today'); } },
+      { id: 'v-week', title: '切换到周表视图', sub: '按周或按月浏览课程', kbd: '2', kw: 'week zb', act: function () { show('week'); } },
+      { id: 'v-third', title: customTabCfg().enabled ? '切换到模块页' : '切换到导入页', sub: customTabCfg().enabled ? '自定义工作台模块' : '导入课表与文本', kbd: '3', kw: 'import custom dr mk', act: function () { show(customTabCfg().enabled ? 'custom' : 'import'); } },
+      { id: 'v-set', title: '打开设置', sub: '外观、数据、通知与小组件', kbd: '4 / ⌘,', kw: 'settings sz', act: function () { show('settings'); } },
+      { id: 'n-ev', title: '新建日程', sub: '添加考试、讲座、活动或其他安排', kbd: '', kw: 'event rc', act: function () { openEventForm(null); } },
+      { id: 'n-hw', title: '新建作业', sub: '添加课程作业与截止日期', kbd: '', kw: 'homework zy', act: function () { openHomeworkEdit(null); } },
+      { id: 'n-tk', title: '新建任务', sub: '设置每日/每周打卡计划与 DDL', kbd: '', kw: 'task rw', act: function () { openTaskEdit(null); } },
+      { id: 's-hw', title: '查看作业统计', sub: '完成率、趋势、按课程分布', kbd: '', kw: 'hw stats zytj', act: function () { openHomeworkStats('overview'); } },
+      { id: 's-tk', title: '查看任务数据分析', sub: '连续天数、12 周热力图与洞察', kbd: '', kw: 'task stats rwsj', act: function () { openTaskStats(); } },
+      { id: 's-yr', title: '查看年度 / 月度报告', sub: '本学期与全年投入统计', kbd: '', kw: 'year report ndbg', act: function () { openYearReport('hw'); } },
+      { id: 't-wh', title: '打开 Whisper 手记', sub: '私密日记、回顾热力图与加密同步', kbd: '', kw: 'whisper rj sj', act: function () { if (AR.Whisper && AR.Whisper.open) { AR.Whisper.open(); } } },
+      { id: 't-tm', title: '管理日程类型', sub: '编辑内置类型颜色/名称或新建类型', kbd: '', kw: 'type rcg', act: function () { openTypeManage(); } },
+      { id: 't-theme', title: '切换浅色 / 深色主题', sub: '即时切换当前界面配色主题', kbd: '', kw: 'theme dark light zt', act: function () {
+        var curDark = document.body.getAttribute('data-theme') === 'dark';
+        S.settings.appearance.theme = curDark ? 'light' : 'dark';
+        AR.Store.save(true);
+        themeSwitch(!curDark, 'click');
+      } },
+      { id: 't-exp', title: Layout.expanded ? '恢复三栏布局' : '展开今日聚焦', sub: '快速切换今日页专注视图', kbd: 'Q / W / E', kw: 'focus expand zk', act: function () {
+        if (currentView !== 'today') { show('today'); }
+        setExpanded(Layout.expanded ? null : 'today');
+      } },
+      { id: 'p-data', title: '设置 → 数据与同步（存储明细）', sub: '查看各模块占用体积、清理缓存与云同步', kbd: '', kw: 'data sync storage cc', act: function () { show('settings'); if (AR.Panels && AR.Panels.openSettingsCat) { AR.Panels.openSettingsCat('syncdata'); } } },
+      { id: 'p-app', title: '设置 → 外观与动效', sub: '调整毛玻璃、震动与动画风格', kbd: '', kw: 'appearance anim haptic wg', act: function () { show('settings'); if (AR.Panels && AR.Panels.openSettingsCat) { AR.Panels.openSettingsCat('appearance'); } } },
+      { id: 'p-not', title: '设置 → 提醒与通知', sub: '配置课前/日程/作业智能简报提醒', kbd: '', kw: 'notif tx', act: function () { show('settings'); if (AR.Panels && AR.Panels.openSettingsCat) { AR.Panels.openSettingsCat('notif'); } } }
+    ];
+    var cs = AR.Store.courseList ? AR.Store.courseList() : [];
+    for (var i = 0; i < cs.length; i++) {
+      (function (c) {
+        list.push({
+          id: 'c-' + c.id,
+          title: '课程：' + (c.name || ''),
+          sub: (c.teacher ? c.teacher + ' · ' : '') + '打开课程详情 / 作业与备注',
+          kbd: '',
+          kw: 'course ' + (c.name || '') + ' ' + (c.teacher || ''),
+          act: function () { openCourseModal({ course: c }, { readOnly: true }); }
+        });
+      })(cs[i]);
+    }
+    return list;
+  }
+
+  function ensureCmdMask() {
+    var mask = $('cmdMask');
+    if (mask) { return mask; }
+    mask = el('<div class="cmd-mask" id="cmdMask" hidden>'
+      + '<div class="cmd-card" role="dialog" aria-label="快速命令">'
+      + '<input class="cmd-in" id="cmdIn" type="text" placeholder="搜索页面、课程或快捷操作… (Esc 关闭)" autocomplete="off">'
+      + '<div class="cmd-list" id="cmdList"></div>'
+      + '</div></div>');
+    document.body.appendChild(mask);
+    mask.addEventListener('click', function (ev) {
+      if (ev.target === mask) { closeCmdPalette(); }
+    });
+    var inp = $('cmdIn');
+    if (inp) {
+      inp.addEventListener('input', function () {
+        cmdState.sel = 0;
+        renderCmdList(inp.value);
+      });
+    }
+    return mask;
+  }
+
+  function renderCmdList(query) {
+    var listEl = $('cmdList');
+    if (!listEl) { return; }
+    var q = String(query || '').trim().toLowerCase();
+    var all = cmdAllItems();
+    var out = [];
+    for (var i = 0; i < all.length; i++) {
+      var it = all[i];
+      if (!q || (it.title + ' ' + it.sub + ' ' + it.kw).toLowerCase().indexOf(q) >= 0) {
+        out.push(it);
+        if (out.length >= 16) { break; }
+      }
+    }
+    cmdState.items = out;
+    if (cmdState.sel >= out.length) { cmdState.sel = Math.max(0, out.length - 1); }
+    listEl.innerHTML = '';
+    if (!out.length) {
+      listEl.innerHTML = '<div class="cmd-empty">没有找到匹配的指令</div>';
+      return;
+    }
+    for (var j = 0; j < out.length; j++) {
+      (function (item, idx) {
+        var btn = el('<button class="cmd-opt' + (idx === cmdState.sel ? ' sel' : '') + '" type="button">'
+          + '<span class="cmd-opt-main"><b>' + U.escapeHtml(item.title) + '</b>'
+          + '<span class="cmd-opt-sub">' + U.escapeHtml(item.sub) + '</span></span>'
+          + (item.kbd ? '<span class="cmd-kbd">' + U.escapeHtml(item.kbd) + '</span>' : '')
+          + '</button>');
+        btn.addEventListener('click', function () {
+          closeCmdPalette();
+          if (item.act) { item.act(); }
+        });
+        btn.addEventListener('pointerenter', function () {
+          cmdState.sel = idx;
+          var kids = listEl.querySelectorAll('.cmd-opt');
+          for (var k = 0; k < kids.length; k++) { kids[k].classList.toggle('sel', k === idx); }
+        });
+        listEl.appendChild(btn);
+      })(out[j], j);
+    }
+  }
+
+  function openCmdPalette() {
+    var mask = ensureCmdMask();
+    mask.hidden = false;
+    cmdState.sel = 0;
+    var inp = $('cmdIn');
+    if (inp) { inp.value = ''; }
+    renderCmdList('');
+    if (inp) { setTimeout(function () { try { inp.focus(); inp.select(); } catch (e) { } }, 16); }
+    AR.Bridge.haptic('light', false);
+  }
+
+  function closeCmdPalette() {
+    var mask = $('cmdMask');
+    if (mask) { mask.hidden = true; }
+  }
+
+  function handleCmdKey(ev) {
+    var k = ev.key || '';
+    if (k === 'ArrowDown' || k === 'ArrowUp') {
+      ev.preventDefault();
+      var n = cmdState.items.length;
+      if (!n) { return true; }
+      cmdState.sel = (k === 'ArrowDown') ? ((cmdState.sel + 1) % n) : ((cmdState.sel - 1 + n) % n);
+      var listEl = $('cmdList');
+      if (listEl) {
+        var kids = listEl.querySelectorAll('.cmd-opt');
+        for (var i = 0; i < kids.length; i++) {
+          kids[i].classList.toggle('sel', i === cmdState.sel);
+          if (i === cmdState.sel && kids[i].scrollIntoView) {
+            kids[i].scrollIntoView({ block: 'nearest' });
+          }
+        }
+      }
+      return true;
+    }
+    if (k === 'Enter') {
+      ev.preventDefault();
+      var picked = cmdState.items[cmdState.sel];
+      closeCmdPalette();
+      if (picked && picked.act) { picked.act(); }
+      return true;
+    }
+    return false;
+  }
+
   AR.UI = {
     init: init,
     show: show,
@@ -13718,6 +14320,7 @@ var AR = window.AR || (window.AR = {});
     renderToday: renderToday,
     renderWeek: renderWeek,
     renderSettings: function () { if (AR.Panels && AR.Panels.renderSettings) { AR.Panels.renderSettings(); } },
+    bindChartScrub: bindChartScrub,
     renderImport: function () { if (AR.Panels && AR.Panels.renderImport) { AR.Panels.renderImport(); } },
     openModal: openModal,
     closeModal: closeModal,
@@ -13930,7 +14533,7 @@ var AR = window.AR || (window.AR = {});
   function tkAdd(t) {
     var n = tkSwipeTimes(t);
     AR.Store.todoAddEntry(t.id, n, '', { src: 'swipe' });
-    AR.Bridge.haptic('medium', document.body);
+    AR.Bridge.haptic('check', document.body);
     var p = AR.Store.todoProgress(t, new Date());
     var msg = '「' + t.text + '」+' + n;
     if (p.hasGoal) { msg += ' · 累计 ' + p.total + '/' + p.target + (t.goal.unit || ''); }
@@ -14067,7 +14670,9 @@ var AR = window.AR || (window.AR = {});
         var lv = 0;
         if (v > 0) { lv = v <= p25 ? 1 : (v <= p50 ? 2 : (v <= p75 ? 3 : 4)); }
         cells += '<i class="tk-gh-cell' + (lv ? ' l' + lv : '') + (dk > todayK ? ' future' : '')
-          + (dk === todayK ? ' today' : '') + '" title="' + dk + ' · ' + v + ' 次"></i>';
+          + (dk === todayK ? ' today' : '') + '"'
+          + (dk <= todayK ? (' data-ctip="' + U.escapeHtml(dk + '|' + v + ' 次') + '"') : '')
+          + ' title="' + dk + ' · ' + v + ' 次"></i>';
       }
       var mk = (function (dd) { var p = U.dateKey(dd).split('-'); return Number(p[1]) + '月'; })(U.addDays(mon, w * 7));
       if (w === 0 || mk !== lastM) { months += '<span>' + mk + '</span>'; lastM = mk; }
@@ -14139,7 +14744,9 @@ var AR = window.AR || (window.AR = {});
         var tip = k + ' · ' + cnt + ' 次' + (sum ? (' · 共 ' + sumTxt + unit) : '');
         /* 有记录但净增为 0（回退平账 / 记了 0）：tooltip 说清楚，别让用户以为没记上 */
         if (sum === 0 && cnt > 0) { tip += '（净增 0）'; }
-        cells += '<i class="tk-gh-cell' + cls + '" title="' + U.escapeHtml(tip) + '"></i>';
+        cells += '<i class="tk-gh-cell' + cls + '"'
+          + (k <= todayK0 ? (' data-ctip="' + U.escapeHtml(k + '|' + cnt + ' 次' + (sum ? (' · 共 ' + sumTxt + unit) : '')) + '"') : '')
+          + ' title="' + U.escapeHtml(tip) + '"></i>';
       }
       var mk = (function (dd) { var p = U.dateKey(dd).split('-'); return Number(p[1]) + '月'; })(U.addDays(mon, w * 7));
       if (w === 0 || mk !== lastM) { months += '<span>' + mk + '</span>'; lastM = mk; }
@@ -14185,9 +14792,14 @@ var AR = window.AR || (window.AR = {});
     }
     var track = (pct === null) ? ''
       : ('<span class="tk-ltrack"><span class="tk-lfill" style="width:' + pct + '%;background:' + tkColor(t) + '"></span></span>');
+    var dueInfo = (AR.Store.todoDueInfo && t.due) ? AR.Store.todoDueInfo(t, U.dateKey(new Date())) : null;
+    var dueCls = (dueInfo && dueInfo.isOverdue) ? ' is-over' : ((dueInfo && dueInfo.isSoon) ? ' is-soon' : '');
+    var dueHtml = (dueInfo && dueInfo.label)
+      ? '<span class="tk-ddl' + dueCls + '">' + U.escapeHtml(dueInfo.label) + '</span>' : '';
     var row = el('<div class="tk-row">'
       + '<span class="tk-bar" style="background:' + tkColor(t) + '"></span>'
       + '<div class="tk-main"><div class="tk-l1"><span class="tk-text">' + U.escapeHtml(t.text) + '</span>'
+      + dueHtml
       + (marks ? '<span class="tk-marks">' + marks + '</span>' : '') + '</div>'
       + track
       + '<div class="tk-l2">' + l2 + '</div></div>'
@@ -14427,7 +15039,9 @@ var AR = window.AR || (window.AR = {});
     var out = '<div class="tk-chart"><div class="tk-cbars">';
     for (var i = 0; i < daily.length; i++) {
       var hp = Math.max(3, Math.round(daily[i].n / max * 92));
-      out += '<span class="tk-cbar" title="' + daily[i].k + ' · ' + daily[i].n + ' 次" style="height:'
+      var dLbl = (i === daily.length - 1) ? (daily[i].k.slice(5) + ' (今天)') : daily[i].k.slice(5);
+      out += '<span class="tk-cbar" data-ctip="' + U.escapeHtml(dLbl + '|' + daily[i].n + ' 次')
+        + '" title="' + daily[i].k + ' · ' + daily[i].n + ' 次" style="height:'
         + hp + 'px;animation-delay:' + (i * 9) + 'ms"></span>';
     }
     out += '</div><div class="tk-axis"><span>' + daily[0].k.slice(5) + '</span><span>峰值 ' + max + ' 次</span><span>今天</span></div></div>';
@@ -14437,12 +15051,15 @@ var AR = window.AR || (window.AR = {});
   function tkStatLine(daily) {
     var max = Math.max.apply(null, daily.map(function (x) { return x.n; }).concat([1]));
     var W = 500, H = 110, pad = 6;
+    var ser = [];
     var pts = daily.map(function (x, i) {
       var px = (pad + i * ((W - pad * 2) / (daily.length - 1))).toFixed(1);
       var py = (H - pad - (x.n / max) * (H - pad * 2)).toFixed(1);
+      ser.push(((i === daily.length - 1) ? (x.k.slice(5) + ' (今天)') : x.k.slice(5)) + ':' + x.n + ':' + x.n + ' 次');
       return px + ',' + py;
     }).join(' ');
-    return '<div class="tk-chart">'
+    return '<div class="tk-chart" data-cseries="' + U.escapeHtml(ser.join('|'))
+      + '" data-cmax="' + max + '" data-cpad="' + pad + '" data-cw="' + W + '" data-ch="' + H + '">'
       + '<svg class="tk-spark" viewBox="0 0 ' + W + ' ' + H + '" preserveAspectRatio="none" aria-hidden="true">'
       + '<polyline points="' + pts + '" fill="none" stroke="var(--accent)" stroke-width="2" '
       + 'stroke-linejoin="round" stroke-linecap="round"/></svg>'
@@ -14465,7 +15082,9 @@ var AR = window.AR || (window.AR = {});
       h += '<div class="tk-shead">近 30 天 · 每天完成次数</div>' + tkStatBars(D.daily);
       h += '<div class="tk-shead">星期分布</div>';
       for (i = 0; i < 7; i++) {
-        h += '<div class="tk-wdrow"><span class="tk-wdn">' + U.WEEKDAY_NAMES[i + 1].replace('周', '') + '</span>'
+        var tkWdName = U.WEEKDAY_NAMES[i + 1];
+        h += '<div class="tk-wdrow" data-ctip="' + U.escapeHtml(tkWdName + '|累计完成 ' + D.wd[i] + ' 次') + '">'
+          + '<span class="tk-wdn">' + tkWdName.replace('周', '') + '</span>'
           + '<span class="tk-wdt"><i style="width:' + Math.round(D.wd[i] / D.wdMax * 100)
           + '%;animation-delay:' + (i * 40) + 'ms"></i></span>'
           + '<span class="tk-wdc">' + D.wd[i] + '</span></div>';
@@ -14494,9 +15113,12 @@ var AR = window.AR || (window.AR = {});
             : ('累计 ' + r.p.total + ' 次'))
           + ' · 近 7 天 ' + r.last7 + ' 次 · 连续 ' + r.cur + ' 天</div>'
           + '<div class="tk-sparkrow">';
+        var spNow = new Date();
         for (var q = 0; q < r.spark.length; q++) {
           var v = r.spark[q];
-          h += '<i style="height:' + (v ? Math.max(3, Math.round(v / r.sparkMax * 24)) : 2)
+          var spDay = U.dateKey(U.addDays(spNow, -(r.spark.length - 1 - q))).slice(5);
+          h += '<i data-ctip="' + U.escapeHtml((q === r.spark.length - 1 ? spDay + ' (今天)' : spDay) + '|' + v + ' 次')
+            + '" style="height:' + (v ? Math.max(3, Math.round(v / r.sparkMax * 24)) : 2)
             + 'px;opacity:' + (v ? .85 : .2) + ';background:' + tkColor(t) + '"></i>';
         }
         h += '</div>';
@@ -14566,6 +15188,7 @@ var AR = window.AR || (window.AR = {});
       }
       var bars = pageBox.querySelectorAll('.tk-cbar');
       for (var i = 0; i < bars.length; i++) { bars[i].style.animationDelay = (i * 9) + 'ms'; }
+      bindChartScrub(pageBox);
     }
     paintPage();
 
@@ -15119,11 +15742,16 @@ var AR = window.AR || (window.AR = {});
     var pct = hasGoal ? p.percent : (p.periodGoal ? Math.round(Math.min(1, p.periodDone / p.periodGoal) * 100) : 0);
     var need = (t.cadence && t.cadence.type !== 'unlimited') ? (t.cadence.times || 1) : 0;
 
+    var dueLineInfo = (AR.Store.todoDueInfo && t.due) ? AR.Store.todoDueInfo(t, U.dateKey(d)) : null;
+    var dueLineCls = (dueLineInfo && dueLineInfo.isOverdue) ? ' is-over' : ((dueLineInfo && dueLineInfo.isSoon) ? ' is-soon' : '');
+    var dueLineBadge = (dueLineInfo && dueLineInfo.label)
+      ? '<span class="tk-ddl' + dueLineCls + '">' + U.escapeHtml(dueLineInfo.label) + '</span>' : '';
     var html = '<div class="tk-line" style="position:relative">'
       + '<div class="tk-t2head">'
       + '<span class="tk-t2ico">' + tkIcoHtml() + '</span>'
       + '<span class="tk-t2name">' + U.escapeHtml(t.text) + '</span>'
       + '<span class="tk-t2right">'
+      + dueLineBadge
       + (p.done ? '<span class="tk-badge">本期已达成</span>' : '')
       + '<button class="tk-edit-btn" type="button"><i>✎</i>编辑</button>'
       + '<button class="tk-exp-btn" type="button">'
@@ -15298,10 +15926,11 @@ var AR = window.AR || (window.AR = {});
   }
   function openTaskEdit(t) {
     var isNew = !t;
-    var src = t || { text: '', colorKey: '#5B8DEF', cadence: null, goal: null };
+    var src = t || { text: '', colorKey: '#5B8DEF', cadence: null, goal: null, due: '' };
     var draft = {
       text: src.text || '',
       colorKey: src.colorKey || '#5B8DEF',
+      due: src.due || '',
       goal: src.goal ? { target: src.goal.target, unit: src.goal.unit || '' } : null,
       cadence: (src.cadence && src.cadence.type && src.cadence.type !== 'unlimited') ? {
         type: src.cadence.type, times: src.cadence.times || 1,
@@ -15396,7 +16025,7 @@ var AR = window.AR || (window.AR = {});
         seg.appendChild(b);
       });
       wrap.appendChild(seg);
-      tkSyncSegPills(tkSegAnimate); tkSegAnimate = false;
+      tkSyncSegPills(tkSegAnimate);
       if (draft.cadence) {
         wrap.appendChild(el('<div class="field-label" style="margin-top:10px">'
           + (draft.cadence.type === 'weekly' ? '每周做几次' : '每天做几次') + '</div>'));
@@ -15429,6 +16058,49 @@ var AR = window.AR || (window.AR = {});
       } else {
         wrap.appendChild(el('<p class="muted" style="margin:8px 0 0;font-size:12px">'
           + '不做计划：想记就记，不会自动进「已完成」，今日卡上只显示累计进度。</p>'));
+      }
+      /* ③ 截止日期 DDL（可选；开启才展开日期框与快选） */
+      wrap.appendChild(el('<div class="field-label" style="margin-top:14px">截止日期（DDL · 可选）</div>'));
+      var dseg = el('<div class="segmented" data-segkey="tk-edit-due" style="margin-top:6px"></div>');
+      [{ k: 'off', t: '无截止' }, { k: 'on', t: '设置 DDL' }].forEach(function (o) {
+        var dOn = (o.k === 'on') === !!draft.due;
+        var db = el('<button class="seg' + (dOn ? ' active' : '') + '" type="button">' + o.t + '</button>');
+        db.addEventListener('click', function () {
+          tkSegAnimate = true;
+          draft.due = (o.k === 'on') ? (draft.due || U.dateKey(U.addDays(new Date(), 3))) : '';
+          paint();
+        });
+        dseg.appendChild(db);
+      });
+      wrap.appendChild(dseg);
+      tkSyncSegPills(tkSegAnimate); tkSegAnimate = false;
+      if (draft.due) {
+        var dueRow = el('<div class="tk-due-row" style="margin-top:8px">'
+          + '<input class="input" type="date" id="tkDue" value="' + U.escapeHtml(draft.due) + '">'
+          + '<div class="row gap" style="flex-wrap:wrap;margin-top:6px"></div></div>');
+        var qWrap = dueRow.querySelector('.row');
+        var today0 = new Date();
+        var sunOff = (7 - U.weekdayOf(today0)) % 7;
+        [
+          { t: '今天', d: 0 },
+          { t: '明天', d: 1 },
+          { t: '3 天后', d: 3 },
+          { t: '本周日', d: sunOff }
+        ].forEach(function (qc) {
+          var kVal = U.dateKey(U.addDays(today0, qc.d));
+          var qb = el('<button type="button" class="chip-btn' + (draft.due === kVal ? ' active' : '') + '">' + qc.t + '</button>');
+          qb.addEventListener('click', function () {
+            draft.due = kVal;
+            paint();
+          });
+          qWrap.appendChild(qb);
+        });
+        wrap.appendChild(dueRow);
+        var di = dueRow.querySelector('#tkDue');
+        if (di) {
+          di.addEventListener('change', function () { draft.due = String(di.value || ''); });
+          di.addEventListener('input', function () { draft.due = String(di.value || ''); });
+        }
       }
       var ti = wrap.querySelector('#tkText');
       ti.addEventListener('input', function () { draft.text = ti.value; });
@@ -15488,7 +16160,7 @@ var AR = window.AR || (window.AR = {});
         var t2 = AR.Store.todoUpsert({
           id: isNew ? null : src.id,
           text: txt, colorKey: draft.colorKey,
-          cadence: draft.cadence, goal: draft.goal
+          cadence: draft.cadence, goal: draft.goal, due: draft.due || ''
         });
         if (!isNew && t2) { t2.aside = null; }
         AR.Store.save(true);

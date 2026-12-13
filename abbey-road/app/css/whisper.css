@@ -440,12 +440,13 @@ body.wh-open{overflow:hidden}
 .wh-root[data-font="serif"] .acthead .m .x,
 .wh-root[data-font="serif"] .entry-cmts .cmt-x{font-family:var(--font-serif)}
 
-/* ── 日记配图（原图展示 + 缩略图 + 全屏大图查看器） ── */
+/* ── 日记配图（原图展示 + 等高齐边杂志拼版 + 全屏大图查看器） ── */
 .wh-root .entry-media{display:grid;gap:6px;margin-top:9px}
 .wh-root .entry-media.n1{grid-template-columns:auto;justify-items:start;max-width:260px}
-.wh-root .entry-media.n2{grid-template-columns:1fr 1fr;max-width:300px}
-.wh-root .entry-media.n3,.wh-root .entry-media.n4{grid-template-columns:1fr 1fr;max-width:300px}
+.wh-root .entry-media.jrows{display:flex;flex-direction:column;gap:6px;max-width:340px;width:100%}
+.wh-root .entry-media .m-jrow{display:flex;gap:6px;width:100%;align-items:stretch}
 .wh-root .entry-media .m-thumb{position:relative;border:1px solid var(--w-subtle);border-radius:10px;overflow:hidden;background:var(--w-subtle);cursor:pointer;padding:0;display:block;width:100%;aspect-ratio:4/3;transition:opacity .22s cubic-bezier(.22,1,.36,1)}
+.wh-root .entry-media.jrows .m-thumb{width:auto;min-width:0}
 .wh-root .entry-media .m-thumb.lb-src-hidden{opacity:0!important;pointer-events:none;transition:none}
 .wh-root .entry-media .m-thumb.lb-src-returning{opacity:1;pointer-events:none}
 .wh-root .entry-media .m-thumb.lb-src-returning img{opacity:0!important}
@@ -468,7 +469,7 @@ body.wh-open{overflow:hidden}
 .wh-root .wh-lb-top span{font-size:12px;color:#b0aea5;margin-right:auto}
 .wh-root .wh-lb-top button{border:1px solid rgba(255,255,255,.22);background:transparent;color:#faf9f5;font:inherit;font-size:12px;padding:5px 11px;border-radius:999px;cursor:pointer}
 .wh-root .wh-lb-stage{flex:1 1 auto;min-height:0;display:flex;align-items:center;justify-content:center;padding:10px 14px 20px;position:relative;z-index:1;overflow:hidden;touch-action:none;-webkit-user-select:none;user-select:none}
-.wh-root .wh-lb-stage img{max-width:100%;max-height:100%;object-fit:contain;border-radius:6px;transform-origin:center center;opacity:1;will-change:transform;touch-action:none;-webkit-user-select:none;user-select:none;-webkit-user-drag:none}
+.wh-root .wh-lb-stage img{max-width:100%;max-height:100%;object-fit:contain;border-radius:6px;transform-origin:center center;opacity:1;will-change:transform,opacity,clip-path;touch-action:none;-webkit-user-select:none;user-select:none;-webkit-user-drag:none}
 .wh-root .wh-lb-nav{display:flex;justify-content:space-between;padding:0 16px 18px;position:relative;z-index:2;transition:opacity .2s ease}
 .wh-root .wh-lb-nav button{border:1px solid rgba(255,255,255,.22);background:rgba(255,255,255,.08);color:#faf9f5;font:inherit;font-size:12px;padding:7px 14px;border-radius:10px;cursor:pointer}
 .wh-root .wh-lightbox.lb-chrome-hidden .wh-lb-top,
