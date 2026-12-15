@@ -29,9 +29,13 @@
 const ALLOWED_ORIGIN = 'https://abbeyroad.local';
 const MAX_BODY_BYTES = 2 * 1024 * 1024;
 const HISTORY_KEEP = 20;
-const BLOB_NS = ['whisper'];      // 只允许这两种命名空间（以后要加就写在这里）
+const BLOB_NS = ['whisper', 'pocket'];
 const BLOB_MAX_BYTES = 5 * 1024 * 1024;
 const MEDIA_MAX_BYTES = 1024 * 1024;
+const POCKET_R2_CHUNK_MAX = 6 * 1024 * 1024;
+const POCKET_D1_CHUNK_MAX = 1600 * 1024;
+const POCKET_R2_FILE_MAX = 200 * 1024 * 1024;
+const POCKET_D1_FILE_MAX = 15 * 1024 * 1024;
 const TEXT_ENC = new TextEncoder();
 
 function utf8Bytes(str) {
@@ -71,6 +75,25 @@ async function withMediaTable(env, fn) {
     const msg = String(err && err.message ? err.message : err);
     if (/no such table/i.test(msg)) {
       await ensureMediaTable(env);
+      return await fn();
+    }
+    throw err;
+  }
+}
+
+async function ensurePocketChunksTable(env) {
+  await env.DB.prepare(
+    'CREATE TABLE IF NOT EXISTS pocket_chunks (id TEXT NOT NULL, idx INTEGER NOT NULL, envelope TEXT NOT NULL, size INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (id, idx))'
+  ).run();
+}
+
+async function withPocketChunksTable(env, fn) {
+  try {
+    return await fn();
+  } catch (err) {
+    const msg = String(err && err.message ? err.message : err);
+    if (/no such table/i.test(msg)) {
+      await ensurePocketChunksTable(env);
       return await fn();
     }
     throw err;
@@ -238,6 +261,102 @@ export default {
         ]);
 
         return json({ rev: next }, 200, cors);
+      }
+
+      if (path === '/pocket/info' && request.method === 'GET') {
+        const hasR2 = !!(env.POCKET_R2 && typeof env.POCKET_R2.get === 'function' && typeof env.POCKET_R2.put === 'function');
+        return json({
+          ok: true,
+          r2: hasR2,
+          backend: hasR2 ? 'r2' : 'd1',
+          chunkBytes: hasR2 ? 4 * 1024 * 1024 : 960 * 1024,
+          maxFileBytes: hasR2 ? POCKET_R2_FILE_MAX : POCKET_D1_FILE_MAX
+        }, 200, cors);
+      }
+
+      const mPocketChunk = /^\/pocket\/chunks\/([A-Za-z0-9_-]{4,64})\/(\d+)$/.exec(path);
+      if (mPocketChunk) {
+        const fid = mPocketChunk[1];
+        const idx = Number(mPocketChunk[2]);
+        const hasR2 = !!(env.POCKET_R2 && typeof env.POCKET_R2.get === 'function' && typeof env.POCKET_R2.put === 'function');
+        if (!Number.isSafeInteger(idx) || idx < 0 || idx > 500) {
+          return json({ error: 'bad chunk index' }, 400, cors);
+        }
+        const r2Key = 'pocket/' + fid + '/' + idx;
+        if (hasR2) {
+          if (request.method === 'GET') {
+            const obj = await env.POCKET_R2.get(r2Key);
+            if (!obj) { return json({ error: 'chunk not found' }, 404, cors); }
+            const envelope = await obj.text();
+            return json({ id: fid, idx: idx, envelope: envelope, size: utf8Bytes(envelope), backend: 'r2' }, 200, cors);
+          }
+          if (request.method === 'PUT') {
+            const checked = await readCheckedBody(request, POCKET_R2_CHUNK_MAX);
+            if (checked.error) { return json({ error: checked.error }, checked.status, cors); }
+            const { envelope, parsed } = checked;
+            if (!parsed || parsed.v !== 1 || parsed.ns !== 'pocket-chunk' || parsed.id !== fid || parsed.idx !== idx || !parsed.ct || !parsed.iv || !parsed.salt) {
+              return json({ error: 'unsupported pocket chunk' }, 400, cors);
+            }
+            const now = Date.now();
+            const size = utf8Bytes(envelope);
+            await env.POCKET_R2.put(r2Key, envelope, { httpMetadata: { contentType: 'application/json' } });
+            return json({ id: fid, idx: idx, size: size, updatedAt: now, backend: 'r2' }, 200, cors);
+          }
+          if (request.method === 'DELETE') {
+            if (typeof env.POCKET_R2.delete === 'function') { await env.POCKET_R2.delete(r2Key); }
+            return json({ id: fid, idx: idx, deleted: true, backend: 'r2' }, 200, cors);
+          }
+          return json({ error: 'method not allowed' }, 405, cors);
+        }
+        return await withPocketChunksTable(env, async () => {
+          if (request.method === 'GET') {
+            const row = await env.DB.prepare('SELECT id, idx, envelope, size, updated_at FROM pocket_chunks WHERE id = ? AND idx = ?').bind(fid, idx).first();
+            if (!row) { return json({ error: 'chunk not found' }, 404, cors); }
+            return json({ id: row.id, idx: row.idx, envelope: row.envelope, size: row.size, updatedAt: row.updated_at, backend: 'd1' }, 200, cors);
+          }
+          if (request.method === 'PUT') {
+            const checked = await readCheckedBody(request, POCKET_D1_CHUNK_MAX);
+            if (checked.error) { return json({ error: checked.error }, checked.status, cors); }
+            const { envelope, parsed } = checked;
+            if (!parsed || parsed.v !== 1 || parsed.ns !== 'pocket-chunk' || parsed.id !== fid || parsed.idx !== idx || !parsed.ct || !parsed.iv || !parsed.salt) {
+              return json({ error: 'unsupported pocket chunk' }, 400, cors);
+            }
+            const size = utf8Bytes(envelope);
+            const sumRow = await env.DB.prepare('SELECT COALESCE(SUM(size), 0) AS total FROM pocket_chunks WHERE id = ? AND idx != ?').bind(fid, idx).first();
+            const existingOther = sumRow ? (Number(sumRow.total) || 0) : 0;
+            if (existingOther + size > POCKET_D1_FILE_MAX) {
+              return json({ error: 'file exceeds d1 limit' }, 413, cors);
+            }
+            const now = Date.now();
+            await env.DB.prepare(
+              'INSERT OR REPLACE INTO pocket_chunks (id, idx, envelope, size, updated_at) VALUES (?, ?, ?, ?, ?)'
+            ).bind(fid, idx, envelope, size, now).run();
+            return json({ id: fid, idx: idx, size: size, updatedAt: now, backend: 'd1' }, 200, cors);
+          }
+          if (request.method === 'DELETE') {
+            await env.DB.prepare('DELETE FROM pocket_chunks WHERE id = ? AND idx = ?').bind(fid, idx).run();
+            return json({ id: fid, idx: idx, deleted: true, backend: 'd1' }, 200, cors);
+          }
+          return json({ error: 'method not allowed' }, 405, cors);
+        });
+      }
+
+      const mPocketFileDel = /^\/pocket\/chunks\/([A-Za-z0-9_-]{4,64})$/.exec(path);
+      if (mPocketFileDel) {
+        const fid = mPocketFileDel[1];
+        if (request.method !== 'DELETE') { return json({ error: 'method not allowed' }, 405, cors); }
+        const hasR2 = !!(env.POCKET_R2 && typeof env.POCKET_R2.list === 'function' && typeof env.POCKET_R2.delete === 'function');
+        if (hasR2) {
+          const prefix = 'pocket/' + fid + '/';
+          const listed = await env.POCKET_R2.list({ prefix: prefix });
+          const keys = (listed && listed.objects) ? listed.objects.map((o) => o.key) : [];
+          if (keys.length) { await env.POCKET_R2.delete(keys); }
+          return json({ id: fid, deleted: true, count: keys.length, backend: 'r2' }, 200, cors);
+        }
+        return await withPocketChunksTable(env, async () => {
+          await env.DB.prepare('DELETE FROM pocket_chunks WHERE id = ?').bind(fid).run();
+          return json({ id: fid, deleted: true, backend: 'd1' }, 200, cors);
+        });
       }
 
       if (path === '/blob/whisper/media') {

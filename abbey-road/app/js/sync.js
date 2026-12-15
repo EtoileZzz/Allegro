@@ -159,7 +159,8 @@
     scope: 'all',       // v0.5.1：'all' 全部 | 'data' 只同步数据（不含设置）
     syncConfigEnabled: true,   // v0.5.5：课表与配置同步开关
     syncWhisperEnabled: true,  // v0.5.5：Whisper 日记同步开关
-    syncWhisperMedia: true     // v0.5.5：Whisper 图片附件同步开关
+    syncWhisperMedia: true,    // v0.5.5：Whisper 图片附件同步开关
+    syncPocketEnabled: true    // v0.5.9：Pocket 文件归档同步开关
   });
   var run = readJSON(RUN_KEY, { lastRev: 0, lastSyncAt: 0, lastConflicts: 0, dirty: false });
   var memPass = '';          // rememberPass=false 时只在内存里
@@ -198,6 +199,7 @@
       syncConfigEnabled: cfg.syncConfigEnabled !== false,
       syncWhisperEnabled: cfg.syncWhisperEnabled !== false,
       syncWhisperMedia: cfg.syncWhisperMedia !== false,
+      syncPocketEnabled: cfg.syncPocketEnabled !== false,
       hasPass: !!getPass()
     };
   }
@@ -205,6 +207,14 @@
   function isConfigSyncEnabled() { return isConfigured() && cfg.syncConfigEnabled !== false; }
   function isWhisperSyncEnabled() { return isConfigured() && cfg.syncWhisperEnabled !== false; }
   function isWhisperMediaSyncEnabled() { return isWhisperSyncEnabled() && cfg.syncWhisperMedia !== false; }
+  function isPocketSyncEnabled() {
+    var devOn = false;
+    try {
+      var st = AR.Store && AR.Store.get ? AR.Store.get() : null;
+      devOn = !!(st && st.settings && st.settings.appearance && st.settings.appearance.devMode === true);
+    } catch (e) { }
+    return devOn && isConfigured() && cfg.syncPocketEnabled !== false;
+  }
 
   function getPass() {
     if (cfg.rememberPass === false) { return memPass || ''; }
@@ -270,6 +280,7 @@
     if (next.syncConfigEnabled !== undefined) { cfg.syncConfigEnabled = next.syncConfigEnabled !== false; }
     if (next.syncWhisperEnabled !== undefined) { cfg.syncWhisperEnabled = next.syncWhisperEnabled !== false; }
     if (next.syncWhisperMedia !== undefined) { cfg.syncWhisperMedia = next.syncWhisperMedia !== false; }
+    if (next.syncPocketEnabled !== undefined) { cfg.syncPocketEnabled = next.syncPocketEnabled !== false; }
     if (next.passphrase !== undefined) { setPass(String(next.passphrase || '')); keyCache = null; blobKeyCache = null; }
     writeJSON(CFG_KEY, cfg);
     syncInterval();
@@ -283,7 +294,8 @@
       silent: cfg.silent === true, scope: cfg.scope === 'data' ? 'data' : 'all',
       syncConfigEnabled: cfg.syncConfigEnabled !== false,
       syncWhisperEnabled: cfg.syncWhisperEnabled !== false,
-      syncWhisperMedia: cfg.syncWhisperMedia !== false
+      syncWhisperMedia: cfg.syncWhisperMedia !== false,
+      syncPocketEnabled: cfg.syncPocketEnabled !== false
     };
     writeJSON(CFG_KEY, cfg);
     if (!keepPass) { setPass(''); }
@@ -1002,13 +1014,110 @@
     });
   }
 
+  /* ── Pocket 文件切片加解密与同步（/pocket/info, /pocket/chunks） ── */
+  var POCKET_AAD_PREFIX = 'ARS1PK|';
+  var POCKET_CHUNK_TIMEOUT = 45000;
+  function pocketAad(id, idx) { return enc(POCKET_AAD_PREFIX + String(id || '') + '|' + String(Number(idx) || 0)); }
+
+  function pocketInfo() {
+    if (!cfg.baseUrl || !cfg.token) { return Promise.reject(new Error('还没配置同步')); }
+    return apiCall('GET', '/pocket/info').then(function (res) {
+      if (res.status === 404) {
+        return { ok: false, r2: false, backend: 'd1', chunkBytes: 960 * 1024, maxFileBytes: 15 * 1024 * 1024 };
+      }
+      if (res.status !== 200) { throw classify(res); }
+      return res.json || { ok: true, r2: false, backend: 'd1', chunkBytes: 960 * 1024, maxFileBytes: 15 * 1024 * 1024 };
+    });
+  }
+
+  function pocketChunkEncrypt(fileId, idx, plainBytes) {
+    var u8 = (plainBytes instanceof Uint8Array) ? plainBytes : new Uint8Array(plainBytes || 0);
+    var salt = blobSalt();
+    var cIdx = Math.max(0, Number(idx) || 0);
+    return blobDeriveKey('pocket-chunk', salt).then(function (key) {
+      var iv = randBytes(12);
+      return subtle().encrypt(
+        { name: 'AES-GCM', iv: iv, additionalData: pocketAad(fileId, cIdx) },
+        key,
+        u8
+      ).then(function (ctBuf) {
+        return {
+          v: 1,
+          ns: 'pocket-chunk',
+          id: String(fileId || ''),
+          idx: cIdx,
+          salt: salt,
+          iv: bytesToB64(iv),
+          ct: bytesToB64(new Uint8Array(ctBuf))
+        };
+      });
+    });
+  }
+
+  function pocketChunkDecrypt(fileId, idx, env) {
+    var parsed = typeof env === 'string' ? parseEnv(env) : env;
+    if (!parsed || parsed.v !== 1 || !parsed.salt || !parsed.iv || !parsed.ct) {
+      var bad = new Error('云端文件分片已损坏');
+      bad.code = 'BAD_ENVELOPE';
+      return Promise.reject(bad);
+    }
+    var cIdx = Math.max(0, Number(idx) || 0);
+    return blobDeriveKey('pocket-chunk', parsed.salt).then(function (key) {
+      return subtle().decrypt(
+        { name: 'AES-GCM', iv: b64ToBytes(parsed.iv), additionalData: pocketAad(fileId, cIdx) },
+        key,
+        b64ToBytes(parsed.ct)
+      ).then(function (plainBuf) {
+        return new Uint8Array(plainBuf);
+      }).catch(function () {
+        var e = new Error('口令不对，无法解密文件分片');
+        e.code = 'BAD_PASSPHRASE';
+        throw e;
+      });
+    });
+  }
+
+  function pocketChunkPush(fileId, idx, plainBytes) {
+    if (!cfg.baseUrl || !cfg.token) { return Promise.reject(new Error('还没配置同步')); }
+    var cIdx = Math.max(0, Number(idx) || 0);
+    return pocketChunkEncrypt(fileId, cIdx, plainBytes).then(function (env) {
+      var envelope = JSON.stringify(env);
+      return apiCall('PUT', '/pocket/chunks/' + encodeURIComponent(fileId) + '/' + cIdx, { envelope: envelope }, null, POCKET_CHUNK_TIMEOUT);
+    }).then(function (res) {
+      if (res.status === 200) { return res.json || { id: fileId, idx: cIdx }; }
+      throw classify(res);
+    });
+  }
+
+  function pocketChunkPull(fileId, idx) {
+    if (!cfg.baseUrl || !cfg.token) { return Promise.reject(new Error('还没配置同步')); }
+    var cIdx = Math.max(0, Number(idx) || 0);
+    return apiCall('GET', '/pocket/chunks/' + encodeURIComponent(fileId) + '/' + cIdx, null, null, POCKET_CHUNK_TIMEOUT).then(function (res) {
+      if (res.status === 404) { return null; }
+      if (res.status !== 200) { throw classify(res); }
+      var env = res.json && res.json.envelope;
+      if (!env) { return null; }
+      return pocketChunkDecrypt(fileId, cIdx, env);
+    });
+  }
+
+  function pocketChunkDelete(fileId) {
+    if (!cfg.baseUrl || !cfg.token) { return Promise.reject(new Error('还没配置同步')); }
+    return apiCall('DELETE', '/pocket/chunks/' + encodeURIComponent(fileId)).then(function (res) {
+      if (res.status === 200 || res.status === 404) { return res.json || { deleted: true }; }
+      throw classify(res);
+    });
+  }
+
   AR.Sync = {
     blobPull: blobPull, blobPush: blobPush, blobDecrypt: blobDecrypt,
     blobHistory: blobHistory, blobPullRev: blobPullRev,
     blobMediaList: blobMediaList, blobMediaPull: blobMediaPull, blobMediaPush: blobMediaPush, blobMediaDelete: blobMediaDelete,
+    pocketInfo: pocketInfo, pocketChunkPush: pocketChunkPush, pocketChunkPull: pocketChunkPull, pocketChunkDelete: pocketChunkDelete,
     /* 配置 */
     config: config, setConfig: setConfig, clearConfig: clearConfig, isConfigured: isConfigured,
     isConfigSyncEnabled: isConfigSyncEnabled, isWhisperSyncEnabled: isWhisperSyncEnabled, isWhisperMediaSyncEnabled: isWhisperMediaSyncEnabled,
+    isPocketSyncEnabled: isPocketSyncEnabled,
     /* 动作 */
     syncNow: syncNow, pullOnly: pullOnly, overwriteCloud: overwriteCloud,
     listHistory: listHistory, restoreRev: restoreRev, ping: ping,
@@ -1019,6 +1128,7 @@
     /* 测试用 */
     _internal: {
       deriveKey: deriveKey, decryptEnvelope: decryptEnvelope, encryptState: encryptState,
+      pocketChunkEncrypt: pocketChunkEncrypt, pocketChunkDecrypt: pocketChunkDecrypt,
       b64ToBytes: b64ToBytes, bytesToB64: bytesToB64, AAD_PREFIX: AAD_PREFIX, ITER: ITER,
       localDataSig: localDataSig, dataChangedSinceLastSync: dataChangedSinceLastSync,
       localContentSig: localContentSig, hasLocalChange: hasLocalChange,

@@ -28,7 +28,7 @@ const readline = require('readline');
 const API_HOST = 'api.cloudflare.com';
 const API_BASE = '/client/v4';
 const APP_ORIGIN = 'https://abbeyroad.local';
-const REQUIRED_TABLES = ['state', 'history', 'blob_state', 'blob_history', 'whisper_media'];
+const REQUIRED_TABLES = ['state', 'history', 'blob_state', 'blob_history', 'whisper_media', 'pocket_chunks'];
 
 class FatalError extends Error {}
 

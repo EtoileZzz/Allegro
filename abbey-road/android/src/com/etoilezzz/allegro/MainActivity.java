@@ -26,6 +26,7 @@ import android.provider.AlarmClock;
 import android.provider.CalendarContract;
 import android.provider.MediaStore;
 import android.provider.Settings;
+import android.util.Base64;
 import android.util.Log;
 import android.view.View;
 import android.view.Window;
@@ -44,7 +45,9 @@ import org.json.JSONObject;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.File;
 import java.io.FileNotFoundException;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -846,6 +849,115 @@ public class MainActivity extends Activity {
                     });
                 }
             }).start();
+        }
+
+        private final java.util.Map<String, BinaryDraft> binaryDrafts = new java.util.HashMap<String, BinaryDraft>();
+
+        private class BinaryDraft {
+            Uri uri;
+            File fallbackFile;
+            OutputStream os;
+            String mime;
+            String name;
+        }
+
+        private String safeBinaryName(String raw) {
+            if (raw == null || raw.trim().length() == 0) { return "pocket-file"; }
+            String s = raw.trim().replace('\\', '/');
+            int idx = s.lastIndexOf('/');
+            if (idx >= 0) { s = s.substring(idx + 1); }
+            s = s.replace("..", "").replaceAll("[:*?\"<>|\\x00-\\x1F]", "_").trim();
+            return s.length() > 0 ? s : "pocket-file";
+        }
+
+        @JavascriptInterface
+        public synchronized String beginBinaryFile(final String fileName, final String mime, final String mode) {
+            String safeName = safeBinaryName(fileName);
+            String mType = (mime == null || mime.length() == 0) ? "application/octet-stream" : mime;
+            String tok = "bf_" + System.currentTimeMillis() + "_" + (binaryDrafts.size() + 1);
+            BinaryDraft d = new BinaryDraft();
+            d.name = safeName;
+            d.mime = mType;
+            try {
+                if (Build.VERSION.SDK_INT >= 29) {
+                    ContentValues cv = new ContentValues();
+                    cv.put(MediaStore.MediaColumns.DISPLAY_NAME, safeName);
+                    cv.put(MediaStore.MediaColumns.MIME_TYPE, mType);
+                    cv.put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/Allegro");
+                    cv.put(MediaStore.Downloads.IS_PENDING, 1);
+                    d.uri = getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv);
+                    if (d.uri != null) { d.os = getContentResolver().openOutputStream(d.uri); }
+                }
+                if (d.os == null) {
+                    File dir = new File(getCacheDir(), "pocket_open");
+                    if (!dir.exists()) { dir.mkdirs(); }
+                    d.fallbackFile = new File(dir, safeName);
+                    d.os = new FileOutputStream(d.fallbackFile, false);
+                }
+                binaryDrafts.put(tok, d);
+                return tok;
+            } catch (Exception e) {
+                Log.w(TAG, "beginBinaryFile failed", e);
+                return "error:" + e.getMessage();
+            }
+        }
+
+        @JavascriptInterface
+        public synchronized boolean writeBinaryChunk(final String tok, final String b64) {
+            BinaryDraft d = binaryDrafts.get(tok);
+            if (d == null || d.os == null) { return false; }
+            try {
+                if (b64 != null && b64.length() > 0) {
+                    byte[] buf = Base64.decode(b64, Base64.DEFAULT);
+                    d.os.write(buf);
+                }
+                return true;
+            } catch (Exception e) {
+                Log.w(TAG, "writeBinaryChunk failed", e);
+                return false;
+            }
+        }
+
+        @JavascriptInterface
+        public synchronized String finishBinaryFile(final String tok, final String mode) {
+            final BinaryDraft d = binaryDrafts.remove(tok);
+            if (d == null) { return "error"; }
+            try { if (d.os != null) { d.os.flush(); d.os.close(); } } catch (Exception ignored) { }
+            if (d.uri != null && Build.VERSION.SDK_INT >= 29) {
+                try {
+                    ContentValues done = new ContentValues();
+                    done.put(MediaStore.Downloads.IS_PENDING, 0);
+                    getContentResolver().update(d.uri, done, null, null);
+                } catch (Exception ignored) { }
+            }
+            final Uri targetUri = d.uri;
+            final String mime = d.mime;
+            runOnUiThread(new Runnable() {
+                public void run() {
+                    if (targetUri == null) {
+                        toast("已保存临时副本：" + d.name);
+                        return;
+                    }
+                    if ("save".equals(mode)) {
+                        toast("已保存到「下载 / Allegro」");
+                        return;
+                    }
+                    try {
+                        Intent i = new Intent("share".equals(mode) ? Intent.ACTION_SEND : Intent.ACTION_VIEW);
+                        if ("share".equals(mode)) {
+                            i.setType("*/*");
+                            i.putExtra(Intent.EXTRA_STREAM, targetUri);
+                        } else {
+                            i.setDataAndType(targetUri, mime);
+                        }
+                        i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+                        startActivity("share".equals(mode) ? Intent.createChooser(i, "分享文件") : i);
+                    } catch (Exception e) {
+                        toast("已保存到「下载 / Allegro」，当前无默认应用打开此格式");
+                    }
+                }
+            });
+            return "ok";
         }
 
         @JavascriptInterface

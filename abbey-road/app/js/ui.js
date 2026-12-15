@@ -1412,9 +1412,9 @@ var AR = window.AR || (window.AR = {});
       }
     }
     if (!host.children.length) {
-      host.appendChild(el('<div class="empty"><div class="big">🧩</div>'
+      host.appendChild(el('<div class="empty"><div class="big"><svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg></div>'
         + '<div class="t">还没有选模块</div>'
-        + '<div class="muted">到 设置 → 开发者模式 → 实验性功能 里勾选要显示的模块</div></div>'));
+        + '<div class="muted">到 设置 → 我的页面 里勾选要显示的模块</div></div>'));
     }
     // 进场动画交给统一的 viewIn（enterRise 走 RISE_SEL，模块卡片在名单里），
     // 这里不另播一套 —— 「我的」和其他页面的进场完全一致。
@@ -1911,8 +1911,28 @@ var AR = window.AR || (window.AR = {});
     });
   }
 
-  /** 长按菜单：标星 / 取消星标（确认）/ 删除（确认）/ 编辑 —— 没有任何一键星标 */
+  /** 快捷操作与详情弹窗：类型/时间/地点/备注 + 标星 / 周表显示 / 归档 / 删除 / 编辑 */
   function openAgendaActions(ev) {
+    if (!ev) { return; }
+    var t = AR.Store.eventType(ev.type);
+    var tc = AR.Util.cssColor(t.hex);
+    var whenTxt = eventWhenText(ev) || '全天';
+    if (!ev.start && ev.date) { whenTxt = ev.date + ' · 全天'; }
+    var detailRows = [];
+    detailRows.push('<div class="ev-detail-row"><span class="ev-detail-k">类型</span>'
+      + '<span class="ev-detail-v"><span class="ev-tag" style="background:' + tc + '">' + U.escapeHtml(t.label) + '</span>'
+      + (ev.star ? ' <span class="ev-detail-star">★ 星标日程</span>' : '') + '</span></div>');
+    detailRows.push('<div class="ev-detail-row"><span class="ev-detail-k">时间</span><span class="ev-detail-v">' + U.escapeHtml(whenTxt) + '</span></div>');
+    if (ev.place) {
+      detailRows.push('<div class="ev-detail-row"><span class="ev-detail-k">地点</span><span class="ev-detail-v">' + U.escapeHtml(ev.place) + '</span></div>');
+    }
+    detailRows.push('<div class="ev-detail-row"><span class="ev-detail-k">周表</span><span class="ev-detail-v">'
+      + (ev.showOnTimetable ? '已在周表显示' : '仅在日程列表') + '</span></div>');
+    if (ev.note) {
+      detailRows.push('<div class="ev-detail-note">' + U.escapeHtml(ev.note) + '</div>');
+    }
+    var detailHtml = '<div class="ev-detail-box">' + detailRows.join('') + '</div>';
+
     var acts = [];
     if (!ev.star) {
       acts.push({
@@ -1943,6 +1963,24 @@ var AR = window.AR || (window.AR = {});
               }
             ]
           });
+        }
+      });
+    }
+    if (!ev.archived) {
+      acts.push({
+        label: ev.showOnTimetable ? '从周表隐藏' : '显示在周表',
+        onClick: function (close) {
+          var nextOn = !ev.showOnTimetable;
+          if (nextOn && !ev.start) {
+            close();
+            toast('要显示在周表，请先填一个开始时间');
+            openEventForm(Object.assign({}, ev, { showOnTimetable: true }));
+            return;
+          }
+          patchEvent(ev, { showOnTimetable: nextOn });
+          AR.Bridge.haptic('light', $('modalCard'));
+          close(); afterEventChange();
+          toast(nextOn ? '已显示在周表' : '已从周表隐藏');
         }
       });
     }
@@ -1997,12 +2035,12 @@ var AR = window.AR || (window.AR = {});
         });
       }
     });
-    acts.push({ label: '编辑', onClick: function () { openEventForm(ev); } });
+    acts.push({ label: '编辑', kind: 'primary', onClick: function () { openEventForm(ev); } });
     acts.push({ label: '关闭', onClick: function (close) { close(); } });
     openModal({
       title: ev.title || '日程',
-      sub: ev.date + (ev.start ? ' ' + ev.start : ''),
-      body: '<p class="muted">选一个操作。</p>',
+      sub: whenTxt,
+      body: detailHtml,
       actions: acts,
       entityAlive: function () {
         var list = (S && S.events) || [];
@@ -2014,25 +2052,29 @@ var AR = window.AR || (window.AR = {});
     });
   }
 
-  /** 行长按（450ms）弹快捷菜单；移动/抬手取消，触发后拦截抬手 click */
-  function bindAgendaLongPress(node, ev) {
+  /** 行长按（450ms）直接进编辑表单，右键保持弹出快捷操作；移动/抬手取消，触发后拦截抬手 click */
+  function bindAgendaLongPress(node, ev, opts) {
+    opts = opts || {};
+    var onHold = opts.onLongPress || function () { openEventForm(ev); };
+    var onCtx = opts.onContextMenu || function () { openAgendaActions(ev); };
     var timer = null, sx = 0, sy = 0;
     var cancel = function () {
       if (timer) { clearTimeout(timer); timer = null; }
       node.classList.remove('lp-wait');
     };
-    function fire() {
+    function fire(isCtx) {
       cancel();
       if (node.__swipeReset) { node.__swipeReset(); }
       node.__lpFired = true;
       setTimeout(function () { node.__lpFired = false; }, 400);
       AR.Bridge.haptic('medium', node);
-      openAgendaActions(ev);
+      if (isCtx) { onCtx(); } else { onHold(); }
     }
     node.addEventListener('contextmenu', function (e) {
       if (e.target && e.target.closest && e.target.closest('button, a, input, select, textarea, [data-no-swipe]')) { return; }
       e.preventDefault();
-      fire();
+      e.stopPropagation();
+      fire(true);
     });
     node.addEventListener('pointerdown', function (e) {
       if (e.button) { return; }
@@ -2043,7 +2085,7 @@ var AR = window.AR || (window.AR = {});
       node.classList.add('lp-wait');
       timer = setTimeout(function () {
         timer = null;
-        fire();
+        fire(false);
       }, 450);
     });
     node.addEventListener('pointermove', function (e) {
@@ -2094,7 +2136,7 @@ var AR = window.AR || (window.AR = {});
     row.addEventListener('click', function () {
       if (row.__swiped || row.__lpFired) { row.__swiped = false; row.__lpFired = false; return; }     // 刚划过或长按：不当作点击
       AR.Bridge.haptic('light', row);
-      openEventForm(ev);
+      openAgendaActions(ev);
     });
     if (!noPin) {
       row.querySelector('.cm-eye').addEventListener('click', function (e2) {
@@ -2116,14 +2158,23 @@ var AR = window.AR || (window.AR = {});
       bindAgendaLongPress(row, ev);
     } else {
       /**
-       * 普通日程：左右滑动 = 归档，长按 = 快捷菜单（共用 bindSwipeRow 同一套指针，不互相抢占）。
+       * 普通日程：单击 = 详情与快捷操作，长按 = 直接编辑，左右滑动 = 归档，右键 = 快捷操作。
        * 阻尼比作业那边明显大（跟手 0.78、橡皮筋 0.18、阈值 92px），
        * 而且划到位先滑回原位、再弹确认 —— 不会一划就归档。
        */
+      row.addEventListener('contextmenu', function (e) {
+        if (e.target && e.target.closest && e.target.closest('button, a, input, select, textarea, [data-no-swipe]')) { return; }
+        e.preventDefault();
+        if (row.__swipeReset) { row.__swipeReset(); }
+        row.__lpFired = true;
+        setTimeout(function () { row.__lpFired = false; }, 400);
+        AR.Bridge.haptic('medium', row);
+        openAgendaActions(ev);
+      });
       bindSwipeRow(row, {
         max: 150, follow: 0.78, rubber: 0.18, threshold: 92,
         holdMs: 450,
-        onHold: function () { openAgendaActions(ev); },
+        onHold: function () { openEventForm(ev); },
         onCommit: function () {
           confirmDanger({
             title: '归档这条日程？', sub: ev.title || '',
@@ -3280,7 +3331,7 @@ var AR = window.AR || (window.AR = {});
       if (!hasCourses) {
         for (var ei0 = 0; ei0 < dayEvents.length; ei0++) { body.appendChild(eventStrip(dayEvents[ei0])); }
         eventsRendered = true;
-        var empNew = el('<div class="empty"><div class="big">☕</div>'
+        var empNew = el('<div class="empty"><div class="big"><svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 10h18"/></svg></div>'
           + '<div class="t">还没有导入课表</div>'
           + '<div class="muted">导入已有课表，或手动添加第一节课</div>'
           + '<div class="row gap" style="justify-content:center;margin-top:12px">'
@@ -3303,7 +3354,7 @@ var AR = window.AR || (window.AR = {});
           body.appendChild(el('<div class="muted" style="text-align:center;font-size:12px;padding:10px 4px 4px">'
             + noClassTxt + '</div>'));
         } else {
-          body.appendChild(el('<div class="empty"><div class="big">☕</div><div class="t">' + noClassTxt
+          body.appendChild(el('<div class="empty"><div class="big"><svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 8h1a4 4 0 0 1 0 8h-1"/><path d="M2 8h16v9a4 4 0 0 1-4 4H6a4 4 0 0 1-4-4V8z"/><path d="M6 2v3M10 2v3M14 2v3"/></svg></div><div class="t">' + noClassTxt
             + '</div><div class="muted">' + (isToday ? '去「周表」看看这周的其他安排' : '点左上角「今天」可回到今天') + '</div></div>'));
         }
       }
@@ -3635,13 +3686,18 @@ var AR = window.AR || (window.AR = {});
       + (ev.place ? ' · ' + U.escapeHtml(ev.place) : '')
       + (ev.note ? ' · ' + U.escapeHtml(ev.note) : '') + '</div>'
       + '</div></div>');
-    node.addEventListener('click', function () { openEventModal(ev); });
+    node.addEventListener('click', function () {
+      if (node.__lpFired) { node.__lpFired = false; return; }
+      AR.Bridge.haptic('light', node);
+      openAgendaActions(ev);
+    });
+    bindAgendaLongPress(node, ev);
     return node;
   }
 
-  /** v0.4.0：点日程（今日页 / 周表 / 模块）统一进编辑表单 */
+  /** v0.5.9：点日程（今日页 / 周表 / 模块）统一进详情与快捷操作，长按直接编辑 */
   function openEventModal(ev) {
-    openEventForm(ev);
+    openAgendaActions(ev);
   }
 
   /** 展开的「本周概览」里，把这一周的考试/讲座列出来（可点开详情） */
@@ -3656,7 +3712,12 @@ var AR = window.AR || (window.AR = {});
         var row = el('<div class="ev-row' + (ev.star ? ' ev-row-star' : '') + '"><span class="ev-tag" style="background:' + AR.Util.cssColor(t.hex) + '">'
           + U.escapeHtml(t.label) + '</span><span class="ev-name">' + (ev.star ? '<span class="cm-star-badge">★</span>' : '') + U.escapeHtml(ev.title) + '</span>'
           + '<span class="ev-when">' + U.escapeHtml(eventWhenText(ev)) + '</span></div>');
-        row.addEventListener('click', function () { openEventModal(ev); });
+        row.addEventListener('click', function () {
+          if (row.__lpFired) { row.__lpFired = false; return; }
+          AR.Bridge.haptic('light', row);
+          openAgendaActions(ev);
+        });
+        bindAgendaLongPress(row, ev);
         wrap.appendChild(row);
       })(evs[i]);
     }
@@ -4082,7 +4143,7 @@ var AR = window.AR || (window.AR = {});
         body.appendChild(compactBlock('最近没有安排', '未来两周都没有课', '点开看看'));
         return;
       }
-      body.appendChild(el('<div class="empty"><div class="big">🌤</div><div class="t">最近没有安排</div><div class="muted">未来两周都没有课</div></div>'));
+      body.appendChild(el('<div class="empty"><div class="big"><svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg></div><div class="t">最近没有安排</div><div class="muted">未来两周都没有课</div></div>'));
       // 没有下一节课时，作业 / 长期任务照样要出现在这张卡片里
       if (hwZoneVisible()) {
         var hwNextEmpty = homeworkNode('next');
@@ -4759,7 +4820,7 @@ var AR = window.AR || (window.AR = {});
     }
     openModal({
       title: '冲突检测',
-      sub: conflicts.length ? ('共 ' + conflicts.length + ' 处，建议按提示调整') : '一切正常',
+      sub: conflicts.length ? ('共 ' + conflicts.length + ' 处') : '一切正常',
       body: box,
       actions: [{ label: '知道了', kind: 'primary', onClick: function (close) { close(); } }]
     });
@@ -5055,8 +5116,11 @@ var AR = window.AR || (window.AR = {});
               + '</button>');
             chip.addEventListener('click', function (ev2) {
               ev2.stopPropagation();
+              if (chip.__lpFired) { chip.__lpFired = false; return; }
               openEventModal(ev);
             });
+            chip.addEventListener('pointerdown', function (ev2) { ev2.stopPropagation(); });
+            bindAgendaLongPress(chip, ev);
             cellBox.appendChild(chip);
           })(mine[mi]);
         }
@@ -5173,8 +5237,11 @@ var AR = window.AR || (window.AR = {});
             + '</div>');
           block2.addEventListener('click', function (ev3) {
             ev3.stopPropagation();
-            openEventForm(evb);
+            if (block2.__lpFired) { block2.__lpFired = false; return; }
+            openAgendaActions(evb);
           });
+          block2.addEventListener('pointerdown', function (ev3) { ev3.stopPropagation(); });
+          bindAgendaLongPress(block2, evb);
           table.appendChild(block2);
         })(evPlacements[ebi]);
       }
@@ -6430,7 +6497,7 @@ var AR = window.AR || (window.AR = {});
     actions.push({ label: '取消', onClick: function (close) { close(); } });
     openModal({
       title: cur ? '编辑日程' : '添加日程',
-      sub: cur ? v.title : '考试 / 讲座 / 活动 / 小目标，一张表全收',
+      sub: cur ? v.title : '',
       body: body,
       actions: actions,
       onResume: function () { paintTypes(); },
@@ -11483,9 +11550,11 @@ var AR = window.AR || (window.AR = {});
       var railEl = document.querySelector('.rail');
       var isRail = railEl ? (railEl.offsetWidth > 0) : (document.documentElement.clientWidth >= 900);
       var rm = !!(AR.Motion && AR.Motion.reduceMotion && AR.Motion.reduceMotion());
+      var lvl = (AR.Motion && AR.Motion.perfLevel) ? AR.Motion.perfLevel() : 'full';
       var damp = rm ? 0.25 : 1;
       var dSign = (opts && opts.dirSign) ? opts.dirSign : 1;
       var staggerMs = m.stagger != null ? m.stagger : 28;
+      var maxSlots = m.maxSlots != null ? m.maxSlots : 4;
       for (var ai = 0; ai < maxAnim; ai++) {
         var an = nodes[ai];
         if (!an.animate) { continue; }
@@ -11499,15 +11568,22 @@ var AR = window.AR || (window.AR = {});
           : (isHead ? 0 : Math.round((m.y != null ? m.y : 6) * damp));
         var op0 = isHead ? (m.headOp != null ? m.headOp : 0.5) : (m.op0 != null ? m.op0 : 0.22);
         var hold = isHead ? 0.42 : (m.hold != null ? m.hold : 0.42);
-        var delay = isHead ? 0 : Math.min(ai, 4) * staggerMs;
+        var delay = isHead ? 0 : Math.min(ai, maxSlots) * staggerMs;
         var dMs = isHead ? Math.round((m.headDur || 240) / speed) : dur;
+        var scale0 = (!rm && !isHead && m.s != null && m.s !== 1) ? m.s : 1;
+        var blurPx = (!rm && lvl === 'full' && m.blur) ? (isHead ? Math.max(0, m.blur * 0.6) : m.blur) : 0;
+        var tfStart = 'translate3d(' + tx + 'px,' + ty + 'px,0)' + (scale0 !== 1 ? ' scale(' + scale0 + ')' : '');
+        var tfEnd = 'translate3d(0px,0px,0)' + (scale0 !== 1 ? ' scale(1)' : '');
+        var kf0 = { opacity: op0, transform: tfStart, offset: 0 };
+        var kfMid = { opacity: 1, offset: hold };
+        var kfEnd = { opacity: 1, transform: tfEnd, offset: 1 };
+        if (blurPx > 0) {
+          kf0.filter = 'blur(' + blurPx.toFixed(1) + 'px)';
+          kfEnd.filter = 'none';
+        }
         if (an.__rise) { an.__rise.cancel(); }
         an.__rise = an.animate(
-          [
-            { opacity: op0, transform: 'translate3d(' + tx + 'px,' + ty + 'px,0)', offset: 0 },
-            { opacity: 1, offset: hold },
-            { opacity: 1, transform: 'translate3d(0px,0px,0)', offset: 1 }
-          ],
+          [kf0, kfMid, kfEnd],
           { duration: dMs, delay: Math.round(delay / speed), easing: ease, fill: 'backwards' }
         );
       }
@@ -12131,12 +12207,16 @@ var AR = window.AR || (window.AR = {});
     }
 
     document.addEventListener('keydown', function (ev) {
+      if (AR.Pocket && AR.Pocket.isOpen && AR.Pocket.isOpen()) { return; }
       var key = ev.key || '';
       var meta = !!(ev.metaKey || ev.ctrlKey);
+      var whTop = $('whRoot');
+      var whOpenTop = !!(whTop && !whTop.hasAttribute('hidden'));
       var cmdMask = $('cmdMask');
       var cmdOpen = !!(cmdMask && !cmdMask.hidden);
 
       if (meta && key.toLowerCase() === 'k') {
+        if (whOpenTop) { return; }
         ev.preventDefault();
         if (cmdOpen) { closeCmdPalette(); }
         else { openCmdPalette(); }
@@ -13100,7 +13180,7 @@ var AR = window.AR || (window.AR = {});
     var scrim = el('<div class="modal-scrim"></div>');
     var card = el('<div class="modal-card cp-card" role="dialog" aria-modal="true" tabindex="-1"></div>');
     var head = el('<div class="modal-head"><div><h3 class="modal-title">' + U.escapeHtml(opts.title || '选择颜色')
-      + '</h3><p class="modal-sub">拖方块调深浅、拖色条换色相，也可以直接填十六进制</p></div>'
+      + '</h3></div>'
       + '<button class="modal-close" type="button" aria-label="关闭">✕</button></div>');
     var bodyWrap = el('<div class="modal-body"></div>');
     bodyWrap.appendChild(body);
@@ -14846,7 +14926,7 @@ var AR = window.AR || (window.AR = {});
       animateAccordion(bodyAcc, TK_OPEN, { reveal: true });
     });
     card.appendChild(sum);
-    if (!pend.length) { body.appendChild(el('<div class="tk-empty">今天的都做完了 👋</div>')); }
+    if (!pend.length) { body.appendChild(el('<div class="tk-empty">今天的都做完了</div>')); }
     pend.forEach(function (t) { body.appendChild(tkTaskRow(t)); });
     if (done.length) {
       var dw = el('<div class="tk-donewrap"></div>');

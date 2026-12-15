@@ -7,8 +7,8 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
 <title>Allegro · 课表与日程</title>
-<link rel="stylesheet" href="css/tokens.css?v=0.5.8d">
-<link rel="stylesheet" href="css/app.css?v=0.5.8d">
+<link rel="stylesheet" href="css/tokens.css?v=0.5.9">
+<link rel="stylesheet" href="css/app.css?v=0.5.9">
 </head>
 <body data-theme="light" data-platform="web" data-preset="dual-horizontal" data-focus="off" data-bg="plain">
 
@@ -147,7 +147,6 @@
       <header class="view-head">
         <div class="head-left">
           <h1 class="view-title">导入</h1>
-          <p class="view-sub">用手机上的 AI（DeepSeek / 豆包）整理课表，或直接导入配置文件</p>
         </div>
       </header>
 
@@ -190,9 +189,25 @@
 
         <!-- 课表文本（AI 整理结果粘贴区） -->
         <div class="tab-body" data-tab-body="md" hidden>
+          <div class="imp-target-bar" id="impTargetBar">
+            <div class="field">
+              <label class="field-label">导入目标</label>
+              <span class="pick-slot" data-pick="optImportTarget"></span>
+            </div>
+            <div class="field" id="impWriteModeField" hidden>
+              <label class="field-label">写入方式</label>
+              <div class="segmented imp-mode-seg" id="impWriteModeSeg">
+                <button class="seg active" data-imp-mode="merge" type="button">追加合并</button>
+                <button class="seg" data-imp-mode="replace" type="button">覆盖原课表</button>
+              </div>
+            </div>
+          </div>
+          <div class="imp-replace-warn" id="impReplaceWarn" hidden>
+            覆盖将移除该学期原有课程、上课时段和调课记录；作业记录、特殊事件和原节次表会保留，覆盖后支持立即撤销。
+          </div>
           <div class="opt-grid">
             <div class="field"><label class="field-label">学期名称</label>
-              <input class="input" id="optSemName" placeholder="留空则用当前学期"></div>
+              <input class="input" id="optSemName" placeholder="留空按开学日期自动起名"></div>
             <div class="field"><label class="field-label">开学第一周周一</label>
               <input class="input" id="optSemStart" type="date"></div>
             <div class="field"><label class="field-label">总周数</label>
@@ -200,7 +215,6 @@
             <div class="field"><label class="field-label">文本没写单双周时按</label>
               <span class="pick-slot" data-pick="optParity"></span></div>
           </div>
-          <div class="scroll-hint">↓ 继续下滑，把 AI 整理好的课表文本粘贴到下面的输入框</div>
           <div class="fmt-hint">一行一门课，字段用全角 ｜ 分隔（半角 | 也认）：
 课程名 ｜ 星期 ｜ 节次 ｜ 周次 ｜ 地点 ｜ 老师 ｜ 备注
 例：高等数学 ｜ 周一 ｜ 1-2 ｜ 1-16 ｜ XX大学 信息楼305 ｜ 张三 ｜ 需带教材
@@ -222,13 +236,7 @@
         <!-- 配置文件（本地 JSON 文件，手机 / 电脑手动同步用） -->
         <div class="tab-body" data-tab-body="json" hidden>
           <p class="muted">
-            配置文件就是 App 自己的数据（.json / .txt）。用法和「课表文本」一模一样：
-            这里复制走 → 在另一台设备整段粘回来 → 点右下角「合并导入」。
-          </p>
-          <p class="muted">
-            换手机最省事的走法：点「复制配置文本」发到微信「文件传输助手」（或点「导出到微信」发文件），
-            在新手机上复制那段文字，粘到下面就能导入；也可以用「选择 .json / .txt 文件」或
-            「从导出目录导入」。
+            在旧设备「设置 → 数据与备份」导出 JSON 文件，直接粘贴或选文件导入即可迁移。
           </p>
           <div class="row gap">
             <button class="btn primary" id="btnCopyJson" type="button">复制配置文本</button>
@@ -237,7 +245,6 @@
             <button class="btn" id="btnImportJson" type="button">选择 .json / .txt 文件</button>
             <button class="btn" id="btnImportFromExports" type="button">从导出目录导入</button>
           </div>
-          <div class="scroll-hint">↓ 继续下滑，把配置内容整段粘贴到下面的输入框（粘贴完自动解析）</div>
           <div class="fmt-hint">配置内容形如：{"kind":"abbeyroad.sync", …}
 整段复制 / 粘贴即可，内容里换行、缩进乱掉都没关系；粘错成课表文本时会自动转到「课表文本」页。</div>
           <div class="row gap">
@@ -256,6 +263,8 @@
         <div class="tab-body" data-tab-body="manual" hidden>
           <h3 class="sub-title">添加一门课</h3>
           <div class="opt-grid">
+            <div class="field"><label class="field-label">所属学期</label>
+              <span class="pick-slot" data-pick="manSemester"></span></div>
             <div class="field"><label class="field-label">课程名 *</label>
               <input class="input" id="manName" placeholder="例如：高等数学"></div>
             <div class="field"><label class="field-label">星期 *</label>
@@ -338,7 +347,7 @@
         <button class="chip-btn set-head-back" id="settingsBackBtn" type="button" hidden aria-label="返回上一级">‹ 返回</button>
         <div class="head-left">
           <h1 class="view-title" id="settingsTitle">设置</h1>
-          <p class="view-sub" id="settingsSub">外观、布局、课表、提醒、导入、系统集成、数据、关于</p>
+          <p class="view-sub" id="settingsSub" hidden></p>
         </div>
       </header>
       <div class="settings-shell">
@@ -372,19 +381,20 @@
 
 <div class="toast-host" id="toastHost" role="status" aria-live="polite"></div>
 
-<script src="js/core.js?v=0.5.8d"></script>
-  <script src="js/bridge.js?v=0.5.8d"></script>
+<script src="js/core.js?v=0.5.9"></script>
+  <script src="js/bridge.js?v=0.5.9"></script>
   <!-- 过渡动画注册表：ui.js 里的所有动效都从这里取参数（开发者模式可换样式） -->
-  <script src="js/motion.js?v=0.5.8d"></script>
+  <script src="js/motion.js?v=0.5.9"></script>
   <!-- 课程配色：按文理/公共/体育/水课分色系（设置里可一键应用） -->
-  <script src="js/palette.js?v=0.5.8d"></script>
+  <script src="js/palette.js?v=0.5.9"></script>
   <!-- 课前提醒：算出要排的提醒并整批交给原生（只有 Android 会真的响） -->
-  <script src="js/reminders.js?v=0.5.8d"></script>
-<script src="js/sync.js?v=0.5.8d"></script>
-  <script src="js/ui.js?v=0.5.8d"></script>
-<script src="js/widgetdata.js?v=0.5.8d"></script>
-<script src="js/panels.js?v=0.5.8d"></script>
-  <script src="js/whisper-entry.js?v=0.5.8d"></script>
-  <script src="js/boot.js?v=0.5.8d"></script>
+  <script src="js/reminders.js?v=0.5.9"></script>
+<script src="js/sync.js?v=0.5.9"></script>
+  <script src="js/ui.js?v=0.5.9"></script>
+<script src="js/widgetdata.js?v=0.5.9"></script>
+<script src="js/panels.js?v=0.5.9"></script>
+  <script src="js/whisper-entry.js?v=0.5.9"></script>
+  <script src="js/pocket-entry.js?v=0.5.9" defer></script>
+  <script src="js/boot.js?v=0.5.9"></script>
 </body>
 </html>

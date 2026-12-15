@@ -376,7 +376,8 @@ var AR = window.AR || (window.AR = {});
     // 首选：自定义文本格式（一行一门课，竖线分隔）
     var ar = looksLikeArTxt(raw) ? parseArTxt(raw, opts) : null;
 
-    /* 学期 */
+    /* 学期：先提取纯文本里的学期信息 textSem，再与表单 opts.semester 按优先级合并 */
+    var textSem = { name: '', startDate: null, weekCount: null };
     if (sections.semester) {
       var t = parseTable(sections.semester);
       if (t.rows.length) {
@@ -385,41 +386,44 @@ var AR = window.AR || (window.AR = {});
         var name = cell(r0, cm.semName);
         var start = cell(r0, cm.semStart);
         var wc = cell(r0, cm.semWeeks);
-        result.semester = {
-          name: isEmpty(name) ? '' : name,
-          startDate: parseDateLoose(start, new Date().getFullYear()),
-          weekCount: isEmpty(wc) ? null : (parseInt(wc, 10) || null)
-        };
-        if (!result.semester.startDate) {
+        textSem.name = isEmpty(name) ? '' : String(name).trim();
+        textSem.startDate = parseDateLoose(start, new Date().getFullYear());
+        textSem.weekCount = isEmpty(wc) ? null : (parseInt(wc, 10) || null);
+        if (!textSem.startDate && !(opts.semester && opts.semester.startDate)) {
           issues.push({ code: 'W105', level: 'warn', message: '学期开始日期缺失或无法识别，导入后请在设置里补上（否则"第几周"会不准）。' });
         }
       }
     }
-    // AR-TXT 的元信息行 / 导入页选项 / 宽松的「开学日期：…」行
-    if (!result.semester && ar && (ar.meta.startDate || ar.meta.weekCount || ar.meta.name)) {
-      result.semester = {
-        name: ar.meta.name || '',
-        startDate: ar.meta.startDate || null,
-        weekCount: ar.meta.weekCount || null
-      };
+    if (ar && (ar.meta.startDate || ar.meta.weekCount || ar.meta.name)) {
+      if (!textSem.name && ar.meta.name) { textSem.name = String(ar.meta.name).trim(); }
+      if (!textSem.startDate && ar.meta.startDate) { textSem.startDate = ar.meta.startDate; }
+      if (!textSem.weekCount && ar.meta.weekCount) { textSem.weekCount = ar.meta.weekCount; }
     }
-    if (!result.semester && opts.semester && (opts.semester.startDate || opts.semester.name)) {
-      result.semester = {
-        name: opts.semester.name || '',
-        startDate: opts.semester.startDate || null,
-        weekCount: opts.semester.weekCount || null
-      };
-    }
-    if (!result.semester) {
+    if (!textSem.startDate || !textSem.weekCount) {
       var mStart = /开学(?:日期|时间)\s*[:：]?\s*(\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{1,2}[-/.]\d{1,2})/.exec(raw);
       var mWeeks = /总周数\s*[:：]?\s*(\d{1,2})/.exec(raw);
-      if (mStart || mWeeks) {
-        result.semester = {
-          name: '',
-          startDate: mStart ? parseDateLoose(mStart[1], new Date().getFullYear()) : null,
-          weekCount: mWeeks ? (parseInt(mWeeks[1], 10) || null) : null
-        };
-      }
+      if (!textSem.startDate && mStart) { textSem.startDate = parseDateLoose(mStart[1], new Date().getFullYear()); }
+      if (!textSem.weekCount && mWeeks) { textSem.weekCount = parseInt(mWeeks[1], 10) || null; }
+    }
+    result.textSemester = (textSem.name || textSem.startDate || textSem.weekCount) ? textSem : null;
+
+    var formSem = opts.semester || null;
+    var mergedName = '', mergedStart = null, mergedWeeks = null;
+    if (opts.preferFormSemester && formSem) {
+      mergedName = (formSem.name && String(formSem.name).trim()) || textSem.name || '';
+      mergedStart = formSem.startDate || textSem.startDate || null;
+      mergedWeeks = formSem.weekCount || textSem.weekCount || null;
+    } else {
+      mergedName = textSem.name || (formSem && formSem.name && String(formSem.name).trim()) || '';
+      mergedStart = textSem.startDate || (formSem && formSem.startDate) || null;
+      mergedWeeks = textSem.weekCount || (formSem && formSem.weekCount) || null;
+    }
+    if (mergedName || mergedStart || mergedWeeks) {
+      result.semester = {
+        name: mergedName,
+        startDate: mergedStart,
+        weekCount: mergedWeeks
+      };
     }
 
     /* 节次表 */
@@ -542,8 +546,14 @@ var AR = window.AR || (window.AR = {});
       }
     }
 
-    /* 冲突检测（C200 / C210 / C220） */
+    /* 冲突检测（C200 / C220 文本内部 + 可选 C230 与目标学期已有课交叉检测） */
     result.conflicts = detectConflicts(result.rows, weekCount);
+    if (opts.checkExistingConflicts && opts.existingState && opts.targetSemesterId) {
+      var exConflicts = detectExistingConflicts(result.rows, opts.existingState, opts.targetSemesterId);
+      for (var ec = 0; ec < exConflicts.length; ec++) {
+        result.conflicts.push(exConflicts[ec]);
+      }
+    }
     for (var cf = 0; cf < result.conflicts.length; cf++) { issues.push(result.conflicts[cf]); }
 
     result.summary.courses = result.rows.length;
@@ -564,6 +574,7 @@ var AR = window.AR || (window.AR = {});
       else if (issues[s].level === 'warn') { result.summary.warnings++; }
       else if (issues[s].level === 'conflict') { result.summary.conflicts++; }
     }
+    result.summary.conflicts = result.conflicts.length;
     return result;
   }
 
@@ -1294,10 +1305,10 @@ var AR = window.AR || (window.AR = {});
         seen[sig] = true;
         if (ra.place !== rb.place && !isEmpty(ra.place) && !isEmpty(rb.place)) {
           out.push({
-            code: 'C220', level: 'conflict',
+            code: 'C220', level: 'conflict', kind: 'internal-conflict',
             message: '「' + ra.courseName + '」第 ' + parts[0] + ' 周 ' + U.WEEKDAY_NAMES[Number(parts[1])]
               + ' 第 ' + parts[2] + ' 节出现两个地点：' + ra.place + ' / ' + rb.place + '（是换教室还是重复？）',
-            rowIndex: b
+            rowIndex: b, otherRowIndex: a
           });
         }
       } else {
@@ -1305,28 +1316,203 @@ var AR = window.AR || (window.AR = {});
         if (seen[sig]) { continue; }
         seen[sig] = true;
         out.push({
-          code: 'C200', level: 'conflict',
+          code: 'C200', level: 'conflict', kind: 'internal-conflict',
           message: '第 ' + parts[0] + ' 周 ' + U.WEEKDAY_NAMES[Number(parts[1])] + ' 第 ' + parts[2] + ' 节：'
             + ra.courseName + ' 与 ' + rb.courseName + ' 时间冲突',
-          rowIndex: b
+          rowIndex: b, otherRowIndex: a
         });
       }
     }
     return out;
   }
 
+  function sortedWeeksSig(list) {
+    return (list || []).slice().sort(function (x, y) { return x - y; }).join('.');
+  }
+
+  function formatPeriodSpan(periods) {
+    if (!periods || !periods.length) { return ''; }
+    var arr = [];
+    var seenP = {};
+    for (var i = 0; i < periods.length; i++) {
+      if (!seenP[periods[i]]) { seenP[periods[i]] = true; arr.push(periods[i]); }
+    }
+    arr.sort(function (a, b) { return a - b; });
+    return arr[0] === arr[arr.length - 1] ? String(arr[0]) : (arr[0] + '-' + arr[arr.length - 1]);
+  }
+
+  function formatWeekLabelShort(weeks) {
+    var arr = [];
+    var seenW = {};
+    for (var i = 0; i < weeks.length; i++) {
+      if (!seenW[weeks[i]]) { seenW[weeks[i]] = true; arr.push(weeks[i]); }
+    }
+    arr.sort(function (a, b) { return a - b; });
+    if (AR.Store && AR.Store.compressWeeks) {
+      return '第 ' + AR.Store.compressWeeks(arr) + ' 周';
+    }
+    return '第 ' + arr.join(',') + ' 周';
+  }
+
+  /**
+   * 检测新解析行与目标已有学期课程的交叉时间冲突（仅警告 C230，不阻断导入）
+   */
+  function detectExistingConflicts(rows, existingState, targetSemesterId) {
+    U = AR.Util;
+    var out = [];
+    if (!rows || !rows.length || !existingState || !targetSemesterId) { return out; }
+    var sem = AR.Store.semesterById ? AR.Store.semesterById(targetSemesterId) : null;
+    if (!sem) {
+      var sems = existingState.semesters || [];
+      for (var si = 0; si < sems.length; si++) {
+        if (sems[si] && !sems[si].deletedAt && sems[si].id === targetSemesterId) { sem = sems[si]; break; }
+      }
+    }
+    var semWeeks = (sem && sem.weekCount) || 20;
+    var courseById = {};
+    var courses = existingState.courses || [];
+    for (var c = 0; c < courses.length; c++) {
+      var crs = courses[c];
+      if (!crs || crs.deletedAt) { continue; }
+      if (String(crs.semesterId || '') === String(targetSemesterId)) { courseById[crs.id] = crs; }
+    }
+    var occ = {};
+    var blocks = existingState.blocks || [];
+    var i, w, s, p;
+    for (i = 0; i < blocks.length; i++) {
+      var blk = blocks[i];
+      if (!blk || blk.deletedAt || !courseById[blk.courseId]) { continue; }
+      var exWeeks = (AR.Schedule && AR.Schedule.expandWeeks)
+        ? AR.Schedule.expandWeeks(blk, semWeeks)
+        : (blk.weeks || []);
+      var exWeeksSig = sortedWeeksSig(exWeeks);
+      for (w = 0; w < exWeeks.length; w++) {
+        for (p = blk.periodStart; p <= blk.periodEnd; p++) {
+          var k = exWeeks[w] + '|' + blk.weekday + '|' + p;
+          if (!occ[k]) { occ[k] = []; }
+          occ[k].push({ course: courseById[blk.courseId], block: blk, weeksSig: exWeeksSig });
+        }
+      }
+    }
+
+    var pairOrder = [];
+    var pairs = {};
+    for (i = 0; i < rows.length; i++) {
+      var r = rows[i];
+      if (!r || hasError(r.issues || [])) { continue; }
+      if (!r.weekday || !r.periodSegments || !r.weeks || !r.weeks.weeks.length) { continue; }
+      var rWeeks = r.weeks.weeks;
+      var rWeeksSig = sortedWeeksSig(rWeeks);
+      var segs = r.periodSegments.segments;
+      for (w = 0; w < rWeeks.length; w++) {
+        for (s = 0; s < segs.length; s++) {
+          var seg = segs[s];
+          for (p = seg[0]; p <= seg[1]; p++) {
+            var hits = occ[rWeeks[w] + '|' + r.weekday + '|' + p];
+            if (!hits) { continue; }
+            for (var h = 0; h < hits.length; h++) {
+              var hit = hits[h];
+              // 幂等重复导入同一门同一时间段：更新地点/老师不算冲突
+              if (hit.course.name === r.courseName
+                && hit.block.weekday === r.weekday
+                && hit.block.periodStart === seg[0]
+                && hit.block.periodEnd === seg[1]
+                && hit.weeksSig === rWeeksSig) {
+                continue;
+              }
+              var pKey = i + '|' + hit.block.id;
+              if (!pairs[pKey]) {
+                pairs[pKey] = {
+                  rowIndex: i, row: r,
+                  course: hit.course, block: hit.block,
+                  weeks: [], periods: []
+                };
+                pairOrder.push(pKey);
+              }
+              pairs[pKey].weeks.push(rWeeks[w]);
+              pairs[pKey].periods.push(p);
+            }
+          }
+        }
+      }
+    }
+
+    for (i = 0; i < pairOrder.length; i++) {
+      var item = pairs[pairOrder[i]];
+      var pRange = formatPeriodSpan(item.periods);
+      var wLabel = formatWeekLabelShort(item.weeks);
+      out.push({
+        code: 'C230',
+        level: 'warn',
+        kind: 'existing-conflict',
+        rowIndex: item.rowIndex,
+        existingBlockId: item.block.id,
+        existingCourseId: item.course.id,
+        existingCourseName: item.course.name,
+        message: '「' + item.row.courseName + '」与已有课「' + item.course.name + '」时间冲突（'
+          + U.WEEKDAY_NAMES[item.row.weekday] + ' 第 ' + pRange + ' 节，' + wLabel + '）'
+      });
+    }
+    return out;
+  }
+
+  /** 根据开学日期自动生成一个不重名的学期名称（如「2026 秋季学期」） */
+  function autoSemesterName(startDate, semesters) {
+    var d = startDate ? U.parseDateKey(startDate) : null;
+    if (!d) { d = new Date(); }
+    var y = d.getFullYear();
+    var m = d.getMonth() + 1;
+    var base;
+    if (m === 1) { base = (y - 1) + ' 秋季学期'; }
+    else if (m >= 2 && m <= 7) { base = y + ' 春季学期'; }
+    else { base = y + ' 秋季学期'; }
+
+    var used = {};
+    var list = semesters || [];
+    for (var i = 0; i < list.length; i++) {
+      if (list[i] && !list[i].deletedAt && list[i].name) {
+        used[String(list[i].name).trim()] = true;
+      }
+    }
+    if (!used[base]) { return base; }
+    var n = 2;
+    while (used[base + ' (' + n + ')']) { n++; }
+    return base + ' (' + n + ')';
+  }
+
   /* ── 转成可写入的数据（含连堂课合并） ────────────────────── */
 
   /**
    * 把解析结果转成实体；只处理「没有 error 的行」。
-   * 返回 { semester, periods, teachers, locations, courses, blocks, overrides, mergedCount, suggestions }
+   * options:
+   *   · mergeMode: 'auto' | 'never'
+   *   · targetMode: 'new' | 'merge' | 'replace'（默认 'merge'，兼容历史调用）
+   *   · targetSemesterId: 指定写入的已有学期 id（targetMode 为 merge/replace 时）
+   *   · clonePeriodsFromSemesterId: 新建学期且文本未带节次表时，优先从该学期继承作息
+   * 返回 { semester, periods, teachers, locations, courses, blocks, overrides, events,
+   *        mergedCount, suggestions, targetMode, targetSemesterId, isNewSemester, periodsInherited }
    */
   function toEntities(parsed, existingState, options) {
     U = AR.Util;
     options = options || {};
     var nowIso = new Date().toISOString();
-    var sem = existingState ? AR.Store.currentSemester() : null;
-    var weekCount = (parsed.semester && parsed.semester.weekCount) || (sem ? sem.weekCount : 20);
+    var targetMode = options.targetMode || 'merge';
+    var curSem = existingState ? AR.Store.currentSemester() : null;
+    var sem = null;
+    if (targetMode !== 'new' && existingState) {
+      if (options.targetSemesterId) {
+        var semList = existingState.semesters || [];
+        for (var si = 0; si < semList.length; si++) {
+          if (semList[si] && !semList[si].deletedAt && semList[si].id === options.targetSemesterId) {
+            sem = semList[si];
+            break;
+          }
+        }
+      }
+      if (!sem && !options.targetSemesterId) { sem = curSem; }
+    }
+    var refSem = sem || curSem;
+    var weekCount = (parsed.semester && parsed.semester.weekCount) || (refSem ? refSem.weekCount : 20);
     var teacherMap = {}, locationMap = {};
     var i, j;
     if (existingState) {
@@ -1336,27 +1522,79 @@ var AR = window.AR || (window.AR = {});
 
     var out = {
       semester: null, periods: [], teachers: [], locations: [],
-      courses: [], blocks: [], overrides: [], events: [], mergedCount: 0, suggestions: []
+      courses: [], blocks: [], overrides: [], events: [], mergedCount: 0, suggestions: [],
+      targetMode: targetMode, targetSemesterId: null, isNewSemester: false, periodsInherited: false
     };
 
-    if (parsed.semester && parsed.semester.startDate) {
+    if (targetMode === 'new') {
+      var newSemId = U.uid();
+      var newStart = (parsed.semester && parsed.semester.startDate) || U.dateKey(U.mondayOf(new Date()));
+      var rawNewName = (parsed.semester && parsed.semester.name) ? String(parsed.semester.name).trim() : '';
+      var newName = rawNewName || autoSemesterName(newStart, existingState ? existingState.semesters : null);
       out.semester = {
-        id: sem ? sem.id : U.uid(),
-        name: parsed.semester.name || (sem ? sem.name : '我的学期'),
-        startDate: parsed.semester.startDate,
-        weekCount: parsed.semester.weekCount || (sem ? sem.weekCount : 20),
+        id: newSemId,
+        name: newName,
+        startDate: newStart,
+        weekCount: (parsed.semester && parsed.semester.weekCount) || (curSem ? curSem.weekCount : 20),
         isCurrent: true,
-        holidays: sem ? sem.holidays || [] : [],
+        holidays: [],
         updatedAt: nowIso
       };
+      out.isNewSemester = true;
+      out.targetSemesterId = newSemId;
+    } else {
+      var targetId = sem ? sem.id : U.uid();
+      out.targetSemesterId = targetId;
+      if (parsed.semester && (parsed.semester.startDate || parsed.semester.name || parsed.semester.weekCount)) {
+        if (sem || parsed.semester.startDate) {
+          out.semester = {
+            id: targetId,
+            name: (parsed.semester.name && String(parsed.semester.name).trim()) || (sem ? sem.name : '我的学期'),
+            startDate: parsed.semester.startDate || (sem ? sem.startDate : null),
+            weekCount: parsed.semester.weekCount || (sem ? sem.weekCount : 20),
+            isCurrent: sem ? !!sem.isCurrent : true,
+            holidays: sem ? (sem.holidays || []) : [],
+            updatedAt: nowIso
+          };
+        }
+      }
     }
 
-    for (i = 0; i < parsed.periods.length; i++) {
-      var p = parsed.periods[i];
-      out.periods.push({
-        id: U.uid(), semesterId: out.semester ? out.semester.id : (sem ? sem.id : null),
-        index: p.index, label: p.label, start: p.start, end: p.end, updatedAt: nowIso
-      });
+    var finalSemId = out.semester ? out.semester.id : out.targetSemesterId;
+    out.targetSemesterId = finalSemId;
+
+    if (parsed.periods.length) {
+      for (i = 0; i < parsed.periods.length; i++) {
+        var p = parsed.periods[i];
+        out.periods.push({
+          id: U.uid(), semesterId: finalSemId,
+          index: p.index, label: p.label, start: p.start, end: p.end, updatedAt: nowIso
+        });
+      }
+    } else if (targetMode === 'new') {
+      // 新建学期未带节次表：优先继承当前学期的作息时间，没有则用系统默认表
+      var srcSemId = options.clonePeriodsFromSemesterId || (curSem ? curSem.id : null);
+      var srcPeriods = [];
+      if (existingState && srcSemId && Array.isArray(existingState.periods)) {
+        for (i = 0; i < existingState.periods.length; i++) {
+          var ep = existingState.periods[i];
+          if (ep && !ep.deletedAt && ep.semesterId === srcSemId) { srcPeriods.push(ep); }
+        }
+      }
+      if (srcPeriods.length) {
+        srcPeriods.sort(function (a, b) { return (a.index || 0) - (b.index || 0); });
+        for (i = 0; i < srcPeriods.length; i++) {
+          var sp = srcPeriods[i];
+          out.periods.push({
+            id: U.uid(), semesterId: finalSemId,
+            index: sp.index, label: sp.label || ('第' + sp.index + '节'),
+            start: sp.start, end: sp.end, updatedAt: nowIso
+          });
+        }
+        out.periodsInherited = true;
+      } else if (AR.Store && AR.Store.makePeriods) {
+        out.periods = AR.Store.makePeriods(finalSemId);
+      }
     }
 
     var courseMap = {};
@@ -1396,8 +1634,8 @@ var AR = window.AR || (window.AR = {});
         locIds.push(locationMap[placeRaw].id);
       }
 
-      // 课程（仅同学期且未删除的同名课复用 id；跨学期只复用配色，绝不共享 course.id）
-      var targetSemId = out.semester ? out.semester.id : (sem ? sem.id : null);
+      // 课程（仅 merge 模式下且同学期未删除的同名课复用 id；跨学期或 replace 绝不复用旧 course.id，只复用配色）
+      var targetSemId = out.targetSemesterId;
       var key = r.courseName;
       if (!courseMap[key]) {
         var exist = null, colorRef = null;
@@ -1406,7 +1644,10 @@ var AR = window.AR || (window.AR = {});
             var ec = existingState.courses[ci];
             if (!ec || ec.deletedAt || ec.name !== r.courseName) { continue; }
             if (!colorRef) { colorRef = ec; }
-            if (String(ec.semesterId || '') === String(targetSemId || '')) { exist = ec; break; }
+            if (targetMode === 'merge' && String(ec.semesterId || '') === String(targetSemId || '')) {
+              exist = ec;
+              break;
+            }
           }
         }
         // 颜色优先级：AI 从原图认出来的颜色 > 已有活同名课的颜色 > 按名字自动分配
@@ -1470,10 +1711,15 @@ var AR = window.AR || (window.AR = {});
       if (hasError(ov.issues)) { continue; }
       var target = courseMap[ov.courseName];
       if (!target) {
-        // 在已有课程里找
-        if (existingState) {
+        // 仅在 merge 模式下查找同一目标学期里未删除的已有课程，绝不跨学期匹配
+        if (targetMode === 'merge' && existingState && Array.isArray(existingState.courses)) {
+          var ovSemId = String(out.targetSemesterId || '');
           for (j = 0; j < existingState.courses.length; j++) {
-            if (existingState.courses[j].name === ov.courseName) { target = existingState.courses[j]; break; }
+            var oc = existingState.courses[j];
+            if (oc && !oc.deletedAt && String(oc.semesterId || '') === ovSemId && oc.name === ov.courseName) {
+              target = oc;
+              break;
+            }
           }
         }
       }
@@ -1563,23 +1809,93 @@ var AR = window.AR || (window.AR = {});
    * 合并到当前数据（导入应用时调用）
    */
   function applyEntities(entities, state) {
-    var U2 = AR.Util;
     var i;
+    var targetMode = entities.targetMode || 'merge';
+    var semId = (entities.semester && entities.semester.id)
+      || entities.targetSemesterId
+      || (state.settings && state.settings.schedule && state.settings.schedule.currentSemesterId);
+
+    var undoToken = null;
+    if (targetMode === 'replace' && semId) {
+      undoToken = {
+        semesterId: semId,
+        prevSemMeta: null,
+        prevPeriods: null,
+        deleted: { courses: [], blocks: [], overrides: [] },
+        added: { courses: [], blocks: [], overrides: [], events: [] }
+      };
+      var semRec = null;
+      for (i = 0; i < (state.semesters || []).length; i++) {
+        if (state.semesters[i] && state.semesters[i].id === semId && !state.semesters[i].deletedAt) {
+          semRec = state.semesters[i];
+          break;
+        }
+      }
+      if (semRec) {
+        undoToken.prevSemMeta = {
+          name: semRec.name,
+          startDate: semRec.startDate,
+          weekCount: semRec.weekCount
+        };
+      }
+      if (entities.periods && entities.periods.length) {
+        var oldP = [];
+        for (i = 0; i < (state.periods || []).length; i++) {
+          if (state.periods[i] && state.periods[i].semesterId === semId) {
+            oldP.push(JSON.parse(JSON.stringify(state.periods[i])));
+          }
+        }
+        undoToken.prevPeriods = oldP;
+      }
+      // 软删除目标学期的旧课程、上课时段与调课记录（保留作业 tasks、特殊事件 events 与未替换的节次表）
+      var oldCourseIds = {};
+      var coursesArr = state.courses || [];
+      for (i = 0; i < coursesArr.length; i++) {
+        var c0 = coursesArr[i];
+        if (c0 && !c0.deletedAt && String(c0.semesterId || '') === String(semId)) {
+          oldCourseIds[c0.id] = 1;
+          AR.Store.softDelete('courses', c0);
+          undoToken.deleted.courses.push(c0.id);
+        }
+      }
+      var oldBlockIds = {};
+      var blocksArr = state.blocks || [];
+      for (i = 0; i < blocksArr.length; i++) {
+        var b0 = blocksArr[i];
+        if (b0 && !b0.deletedAt && oldCourseIds[b0.courseId]) {
+          oldBlockIds[b0.id] = 1;
+          AR.Store.softDelete('blocks', b0);
+          undoToken.deleted.blocks.push(b0.id);
+        }
+      }
+      var ovArr = state.overrides || [];
+      for (i = 0; i < ovArr.length; i++) {
+        var ov0 = ovArr[i];
+        if (ov0 && !ov0.deletedAt && (oldCourseIds[ov0.courseId] || oldBlockIds[ov0.blockId])) {
+          AR.Store.softDelete('overrides', ov0);
+          undoToken.deleted.overrides.push(ov0.id);
+        }
+      }
+    }
+
     if (entities.semester) {
       var found = null;
-      for (i = 0; i < state.semesters.length; i++) { if (state.semesters[i].id === entities.semester.id) { found = state.semesters[i]; } }
+      for (i = 0; i < state.semesters.length; i++) {
+        if (state.semesters[i] && state.semesters[i].id === entities.semester.id && !state.semesters[i].deletedAt) {
+          found = state.semesters[i];
+        }
+      }
       if (found) {
-        found.name = entities.semester.name;
-        found.startDate = entities.semester.startDate;
-        found.weekCount = entities.semester.weekCount;
+        if (entities.semester.name) { found.name = entities.semester.name; }
+        if (entities.semester.startDate) { found.startDate = entities.semester.startDate; }
+        if (entities.semester.weekCount) { found.weekCount = entities.semester.weekCount; }
         found.updatedAt = entities.semester.updatedAt;
       } else {
         state.semesters.push(entities.semester);
         state.settings.schedule.currentSemesterId = entities.semester.id;
       }
     }
-    if (entities.periods.length) {
-      var semId = entities.semester ? entities.semester.id : state.settings.schedule.currentSemesterId;
+    if (entities.periods.length && semId) {
       // 覆盖同一个学期的节次表
       var kept = [];
       for (i = 0; i < state.periods.length; i++) {
@@ -1622,6 +1938,7 @@ var AR = window.AR || (window.AR = {});
           state[name].push(incoming);
           if (ik) { byKey[ik] = incoming; }
           idMap[single][incoming.id] = incoming.id;
+          if (undoToken && name === 'courses') { undoToken.added.courses.push(incoming.id); }
         }
       }
     }
@@ -1662,6 +1979,7 @@ var AR = window.AR || (window.AR = {});
       }
       haveBlocks[fp] = mapped;
       state.blocks.push(mapped);
+      if (undoToken) { undoToken.added.blocks.push(mapped.id); }
     }
 
     // 变动记录（调课 / 停课 …）：同课程同日期同类型只留一条（跳过已删）
@@ -1680,6 +1998,7 @@ var AR = window.AR || (window.AR = {});
       if (haveOv[ovKey]) { continue; }
       haveOv[ovKey] = true;
       state.overrides.push(ovCopy);
+      if (undoToken) { undoToken.added.overrides.push(ovCopy.id); }
     }
 
     // 特殊事件（考试 / 讲座）：同日期同时间同标题同类型只留一条（跳过已删）
@@ -1696,16 +2015,74 @@ var AR = window.AR || (window.AR = {});
       if (haveEv[evKey]) { continue; }
       haveEv[evKey] = true;
       state.events.push(ev);
+      if (undoToken) { undoToken.added.events.push(ev.id); }
     }
     /**
      * v0.2.2：课表里有第 13 节甚至更晚的课，但节次表只到第 12 节 ——
      * 这些课会变成「没有时间」，周表左栏也是空的。这里按实际用到的最大节次自动补齐。
      */
-    var added = AR.Store.syncPeriodsToUsage(entities.semester ? entities.semester.id : null);
+    var added = AR.Store.syncPeriodsToUsage(semId || null);
     // 导入的课挂在别的学期上（比如刚清空过数据）：把当前学期切过去，别让界面空着
-    AR.Store.ensureCurrentSemesterHasData(entities.semester ? entities.semester.id : null);
+    if (targetMode !== 'new') {
+      AR.Store.ensureCurrentSemesterHasData(semId || null);
+    }
     AR.Store.save(true);
-    return { state: state, periodsAdded: added || 0 };
+    return { state: state, periodsAdded: added || 0, semesterId: semId || null, undoToken: undoToken };
+  }
+
+  /**
+   * 撤销一次「覆盖原课表」导入：
+   * 软删除本次新写入的实体（保留墓碑），并恢复覆盖前被软删的旧课程 / 时段 / 调课 / 学期信息。
+   */
+  function undoReplace(undoToken, state) {
+    if (!undoToken || !state) { return false; }
+    var i, idMap, arr, id;
+    var addEnts = ['events', 'overrides', 'blocks', 'courses'];
+    for (var t = 0; t < addEnts.length; t++) {
+      var ent = addEnts[t];
+      var ids = (undoToken.added && undoToken.added[ent]) || [];
+      if (!ids.length) { continue; }
+      idMap = {};
+      for (i = 0; i < ids.length; i++) { idMap[ids[i]] = true; }
+      arr = state[ent] || [];
+      for (i = 0; i < arr.length; i++) {
+        if (arr[i] && !arr[i].deletedAt && idMap[arr[i].id]) {
+          AR.Store.softDelete(ent, arr[i]);
+        }
+      }
+    }
+
+    var del = undoToken.deleted || {};
+    var delC = del.courses || [];
+    for (i = 0; i < delC.length; i++) { AR.Store.restore('courses', delC[i]); }
+    var delB = del.blocks || [];
+    for (i = 0; i < delB.length; i++) { AR.Store.restore('blocks', delB[i]); }
+    var delO = del.overrides || [];
+    for (i = 0; i < delO.length; i++) { AR.Store.restore('overrides', delO[i]); }
+
+    if (undoToken.prevSemMeta && undoToken.semesterId) {
+      var sems = state.semesters || [];
+      for (i = 0; i < sems.length; i++) {
+        if (sems[i] && sems[i].id === undoToken.semesterId && !sems[i].deletedAt) {
+          sems[i].name = undoToken.prevSemMeta.name;
+          sems[i].startDate = undoToken.prevSemMeta.startDate;
+          sems[i].weekCount = undoToken.prevSemMeta.weekCount;
+          sems[i].updatedAt = new Date().toISOString();
+          break;
+        }
+      }
+    }
+    if (undoToken.prevPeriods && undoToken.semesterId) {
+      var keptP = [];
+      for (i = 0; i < (state.periods || []).length; i++) {
+        if (state.periods[i] && state.periods[i].semesterId !== undoToken.semesterId) {
+          keptP.push(state.periods[i]);
+        }
+      }
+      state.periods = keptP.concat(undoToken.prevPeriods);
+    }
+    AR.Store.save(true);
+    return true;
   }
 
   /* ── 示例文本（界面上「填入示例」用） ────────────────────── */
@@ -1749,12 +2126,14 @@ var AR = window.AR || (window.AR = {});
     parse: parse,
     toEntities: toEntities,
     applyEntities: applyEntities,
+    undoReplace: undoReplace,
     stripFences: stripFences,
     parseWeekday: parseWeekday,
     parsePeriods: parsePeriods,
     parseWeeks: parseWeeks,
     parseDateLoose: parseDateLoose,
     detectConflicts: detectConflicts,
+    detectExistingConflicts: detectExistingConflicts,
     parsePlaceParts: parsePlaceParts,
     sample: SAMPLE,
     demoEntities: demoEntities,

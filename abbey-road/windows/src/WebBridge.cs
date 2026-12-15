@@ -127,6 +127,9 @@ namespace Allegro
                 case "sharefile": return ShareFile(Str(a, 0), Str(a, 1), Str(a, 3));
                 case "saveimage": return SaveImage(Str(a, 0), Str(a, 1));
                 case "shareimage": return ShareImage(Str(a, 0), Str(a, 1));
+                case "beginbinaryfile": return BeginBinaryFile(Str(a, 0), Str(a, 1), Str(a, 2));
+                case "writebinarychunk": return WriteBinaryChunk(Str(a, 0), Str(a, 1));
+                case "finishbinaryfile": return FinishBinaryFile(Str(a, 0), Str(a, 1));
                 case "listexports": return ListExports();
                 case "readtexturi": return ReadTextUri(Str(a, 0));
                 case "setsystembars": SetBars(Str(a, 0), Bool(a, 1)); return "ok";
@@ -221,6 +224,65 @@ namespace Allegro
             File.WriteAllText(path, sb.ToString(), new UTF8Encoding(false));
             Shell(path);
             return "ics";
+        }
+
+        private readonly Dictionary<string, BinaryDraft> _binaryDrafts = new Dictionary<string, BinaryDraft>();
+
+        private class BinaryDraft
+        {
+            public string Path;
+            public string Name;
+            public FileStream Stream;
+        }
+
+        private string BeginBinaryFile(string fileName, string mime, string mode)
+        {
+            string clean = Path.GetFileName((fileName ?? "").Replace('\\', '/'));
+            foreach (char c in Path.GetInvalidFileNameChars()) { clean = clean.Replace(c, '_'); }
+            if (string.IsNullOrWhiteSpace(clean)) { clean = "pocket-file"; }
+            string dir = Path.Combine(Path.GetTempPath(), "AllegroPocket");
+            Directory.CreateDirectory(dir);
+            string tok = "bf_" + DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + "_" + Guid.NewGuid().ToString("N").Substring(0, 6);
+            string path = Path.Combine(dir, tok + "_" + clean);
+            FileStream fs = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.None);
+            _binaryDrafts[tok] = new BinaryDraft { Path = path, Name = clean, Stream = fs };
+            return tok;
+        }
+
+        private bool WriteBinaryChunk(string tok, string b64)
+        {
+            BinaryDraft d;
+            if (!_binaryDrafts.TryGetValue(tok ?? "", out d) || d.Stream == null) { return false; }
+            if (!string.IsNullOrEmpty(b64))
+            {
+                byte[] buf = Convert.FromBase64String(b64);
+                d.Stream.Write(buf, 0, buf.Length);
+            }
+            return true;
+        }
+
+        private string FinishBinaryFile(string tok, string mode)
+        {
+            BinaryDraft d;
+            if (!_binaryDrafts.TryGetValue(tok ?? "", out d)) { return "error"; }
+            _binaryDrafts.Remove(tok);
+            try { d.Stream.Flush(); d.Stream.Close(); } catch (Exception) { }
+            if (string.Equals(mode, "save", StringComparison.OrdinalIgnoreCase))
+            {
+                using (SaveFileDialog dlg = new SaveFileDialog())
+                {
+                    dlg.Title = "保存文件";
+                    dlg.FileName = d.Name;
+                    if (dlg.ShowDialog(_form) == DialogResult.OK)
+                    {
+                        File.Copy(d.Path, dlg.FileName, true);
+                        return "ok";
+                    }
+                    return "cancel";
+                }
+            }
+            Shell(d.Path);
+            return "ok";
         }
 
         private string ExportText(string fileName, string content, string mime)

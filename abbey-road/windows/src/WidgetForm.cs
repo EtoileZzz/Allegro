@@ -89,7 +89,7 @@ namespace Allegro
             StartPosition = FormStartPosition.Manual;
             DoubleBuffered = true;
             SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer, true);
-            Font = new Font("Microsoft YaHei UI", 9.5f, FontStyle.Regular);
+            Font = new Font("Microsoft YaHei UI", 12.5f, FontStyle.Regular, GraphicsUnit.Pixel);
 
             LoadConfigFromDisk();
             LoadPayloadFromDisk();
@@ -337,7 +337,8 @@ namespace Allegro
         protected override void OnHandleCreated(EventArgs e)
         {
             base.OnHandleCreated(e);
-            ApplyRoundRegion(20);
+            float sc = DeviceDpi / 96f;
+            ApplyRoundRegion((int)Math.Round(20 * sc));
             ApplyClickThroughStyle(_cfg.clickThrough);
             SendToDesktopBottom();
         }
@@ -417,10 +418,13 @@ namespace Allegro
                 {
                     g.FillRectangle(barBr, 0, 0, Width, barH);
                 }
-                using (Font fBar = new Font(Font.FontFamily, 8f, FontStyle.Regular))
+                using (Font fBar = PxFont(11f * sc, FontStyle.Regular))
                 using (SolidBrush dimBr = new SolidBrush(cDim))
+                using (StringFormat sf = SingleLineFmt())
                 {
-                    g.DrawString("⋮⋮ 拖动贴片 · 托盘菜单可锁定或穿透", fBar, dimBr, 12 * sc, 4 * sc);
+                    float fH = fBar.GetHeight(g);
+                    RectangleF barRect = new RectangleF(12 * sc, Math.Max(0f, (barH - fH) / 2f), Math.Max(40f, Width - 24 * sc), fH + 2 * sc);
+                    g.DrawString("⋮⋮ 拖动贴片 · 托盘菜单可锁定或穿透", fBar, dimBr, barRect, sf);
                 }
                 topOffset = barH;
             }
@@ -442,6 +446,26 @@ namespace Allegro
             }
         }
 
+        private Font PxFont(float px, FontStyle style)
+        {
+            return new Font(Font.FontFamily, Math.Max(9f, px), style, GraphicsUnit.Pixel);
+        }
+
+        private static StringFormat SingleLineFmt()
+        {
+            StringFormat sf = (StringFormat)StringFormat.GenericTypographic.Clone();
+            sf.FormatFlags |= StringFormatFlags.NoWrap;
+            sf.Trimming = StringTrimming.EllipsisCharacter;
+            return sf;
+        }
+
+        private static StringFormat MultiLineFmt()
+        {
+            StringFormat sf = (StringFormat)StringFormat.GenericTypographic.Clone();
+            sf.Trimming = StringTrimming.EllipsisWord;
+            return sf;
+        }
+
         private void PaintNext(Graphics g, RectangleF area, float sc, Color accent, Color accentSoft, Color cTitle, Color cText, Color cDim)
         {
             string lbl = Str(_payload, "nextLabel", "下一节课");
@@ -451,29 +475,42 @@ namespace Allegro
             string time = Str(_payload, "nextTime");
             bool has = !string.IsNullOrEmpty(name);
 
-            using (Font fDim = new Font(Font.FontFamily, 9f, FontStyle.Regular))
-            using (Font fPill = new Font(Font.FontFamily, 8.5f, FontStyle.Bold))
-            using (Font fName = new Font(Font.FontFamily, 12.5f, FontStyle.Bold))
-            using (Font fPlace = new Font(Font.FontFamily, 11.5f, FontStyle.Bold))
-            using (Font fTime = new Font(Font.FontFamily, 9.2f, FontStyle.Regular))
+            using (Font fDim = PxFont(12f * sc, FontStyle.Regular))
+            using (Font fPill = PxFont(11.5f * sc, FontStyle.Bold))
+            using (Font fName = PxFont(17f * sc, FontStyle.Bold))
+            using (Font fPlace = PxFont(14.5f * sc, FontStyle.Bold))
+            using (Font fTime = PxFont(12.5f * sc, FontStyle.Regular))
             using (SolidBrush brTitle = new SolidBrush(cTitle))
             using (SolidBrush brText = new SolidBrush(cText))
             using (SolidBrush brDim = new SolidBrush(cDim))
             using (SolidBrush brAccent = new SolidBrush(accent))
+            using (StringFormat sfOne = SingleLineFmt())
+            using (StringFormat sfWrap = MultiLineFmt())
             {
-                g.DrawString(lbl, fDim, brDim, area.Left, area.Top);
+                float pillW = 0f;
                 if (!string.IsNullOrEmpty(inTxt))
                 {
-                    DrawPill(g, inTxt, fPill, accent, accentSoft, area.Right, area.Top - 1 * sc, true);
+                    pillW = DrawPill(g, inTxt, fPill, accent, accentSoft, area.Right, area.Top - 1 * sc, sc, true);
                 }
+                float headW = pillW > 0f ? Math.Max(40f, area.Width - pillW - 8 * sc) : area.Width;
+                g.DrawString(lbl, fDim, brDim, new RectangleF(area.Left, area.Top, headW, fDim.GetHeight(g) + 2 * sc), sfOne);
 
-                float midY = area.Top + 34 * sc;
-                g.DrawString(has ? name : "最近没有安排", fName, brTitle, new RectangleF(area.Left, midY, area.Width, 42 * sc));
+                float bottomH = fTime.GetHeight(g) + 4 * sc;
+                float midTop = area.Top + fDim.GetHeight(g) + 12 * sc;
+                float placeH = (has && !string.IsNullOrEmpty(place)) ? (fPlace.GetHeight(g) + 4 * sc) : 0f;
+                float availNameH = Math.Max(fName.GetHeight(g), area.Bottom - bottomH - placeH - midTop - 6 * sc);
+                float maxTwoLines = fName.GetHeight(g) * 2.15f;
+                string displayName = has ? name : "最近没有安排";
+                SizeF measured = g.MeasureString(displayName, fName, (int)Math.Ceiling(area.Width), sfWrap);
+                float nameH = Math.Min(Math.Min(maxTwoLines, availNameH), Math.Max(fName.GetHeight(g), measured.Height + 2 * sc));
+
+                g.DrawString(displayName, fName, brTitle, new RectangleF(area.Left, midTop, area.Width, nameH), sfWrap);
                 if (has && !string.IsNullOrEmpty(place))
                 {
-                    g.DrawString(place, fPlace, brAccent, new RectangleF(area.Left, midY + 28 * sc, area.Width, 26 * sc));
+                    float placeY = midTop + nameH + 6 * sc;
+                    g.DrawString(place, fPlace, brAccent, new RectangleF(area.Left, placeY, area.Width, placeH), sfOne);
                 }
-                g.DrawString(has ? time : "打开 Allegro 导入课表", fTime, brText, new RectangleF(area.Left, area.Bottom - 20 * sc, area.Width, 20 * sc));
+                g.DrawString(has ? time : "打开 Allegro 导入课表", fTime, brText, new RectangleF(area.Left, area.Bottom - fTime.GetHeight(g), area.Width, fTime.GetHeight(g) + 2 * sc), sfOne);
             }
         }
 
@@ -482,37 +519,46 @@ namespace Allegro
             string dateTxt = Str(_payload, "dateText", "今天");
             List<Dictionary<string, object>> rows = DictList(_payload, "today");
             int count = rows.Count;
-            using (Font fHd = new Font(Font.FontFamily, 10.2f, FontStyle.Bold))
-            using (Font fPill = new Font(Font.FontFamily, 8.5f, FontStyle.Bold))
-            using (Font fRow = new Font(Font.FontFamily, 10f, FontStyle.Bold))
-            using (Font fMeta = new Font(Font.FontFamily, 8.5f, FontStyle.Regular))
+            using (Font fHd = PxFont(14f * sc, FontStyle.Bold))
+            using (Font fPill = PxFont(11.5f * sc, FontStyle.Bold))
+            using (Font fRow = PxFont(13.5f * sc, FontStyle.Bold))
+            using (Font fMeta = PxFont(11.5f * sc, FontStyle.Regular))
             using (SolidBrush brTitle = new SolidBrush(cTitle))
             using (SolidBrush brDim = new SolidBrush(cDim))
+            using (StringFormat sfOne = SingleLineFmt())
             {
-                g.DrawString(dateTxt, fHd, brTitle, area.Left, area.Top);
-                DrawPill(g, count > 0 ? (count + " 节课") : "无课", fPill, accent, accentSoft, area.Right, area.Top - 1 * sc, true);
+                float pillW = DrawPill(g, count > 0 ? (count + " 节课") : "无课", fPill, accent, accentSoft, area.Right, area.Top - 1 * sc, sc, true);
+                float headW = Math.Max(60f, area.Width - pillW - 8 * sc);
+                g.DrawString(dateTxt, fHd, brTitle, new RectangleF(area.Left, area.Top, headW, fHd.GetHeight(g) + 2 * sc), sfOne);
 
-                float y = area.Top + 28 * sc;
+                float y = area.Top + fHd.GetHeight(g) + 12 * sc;
                 if (count == 0)
                 {
-                    g.DrawString("今天没有课，好好休息 ☕", fRow, brDim, area.Left, y + 26 * sc);
+                    g.DrawString("今天没有课，好好休息 ☕", fRow, brDim, new RectangleF(area.Left, y + 18 * sc, area.Width, fRow.GetHeight(g) + 4 * sc), sfOne);
                     return;
                 }
+                float rowTitleH = fRow.GetHeight(g);
+                float rowMetaH = fMeta.GetHeight(g);
+                float minRowH = rowTitleH + rowMetaH + 10 * sc;
                 int maxRows = _cfg.size == "large" ? 5 : (_cfg.size == "small" ? 2 : 3);
-                float rowH = Math.Min(42 * sc, (area.Bottom - y) / Math.Max(1, Math.Min(count, maxRows)));
-                for (int i = 0; i < count && i < maxRows; i++)
+                int showN = Math.Min(count, Math.Min(maxRows, Math.Max(1, (int)Math.Floor((area.Bottom - y + 6 * sc) / minRowH))));
+                float rowH = (area.Bottom - y) / Math.Max(1, showN);
+                float barH = Math.Max(20 * sc, rowTitleH + rowMetaH - 2 * sc);
+                for (int i = 0; i < showN; i++)
                 {
                     Dictionary<string, object> r = rows[i];
                     Color col = ParseColor(Str(r, "color"), accent);
                     using (SolidBrush barBr = new SolidBrush(col))
                     {
-                        FillRoundedRect(g, barBr, new RectangleF(area.Left, y + 3 * sc, 3 * sc, 24 * sc), 1.5f * sc);
+                        FillRoundedRect(g, barBr, new RectangleF(area.Left, y + 3 * sc, 3.5f * sc, barH), 1.75f * sc);
                     }
-                    g.DrawString(Str(r, "name"), fRow, brTitle, new RectangleF(area.Left + 10 * sc, y, area.Width - 10 * sc, 18 * sc));
+                    float tx = area.Left + 11 * sc;
+                    float tw = Math.Max(40f, area.Width - 11 * sc);
+                    g.DrawString(Str(r, "name"), fRow, brTitle, new RectangleF(tx, y, tw, rowTitleH + 2 * sc), sfOne);
                     string meta = Str(r, "time");
                     string pl = Str(r, "place");
                     if (!string.IsNullOrEmpty(pl)) { meta = string.IsNullOrEmpty(meta) ? pl : (meta + " · " + pl); }
-                    g.DrawString(meta, fMeta, brDim, new RectangleF(area.Left + 10 * sc, y + 17 * sc, area.Width - 10 * sc, 15 * sc));
+                    g.DrawString(meta, fMeta, brDim, new RectangleF(tx, y + rowTitleH + 2 * sc, tw, rowMetaH + 2 * sc), sfOne);
                     y += rowH;
                 }
             }
@@ -525,24 +571,24 @@ namespace Allegro
             string summary = Str(fc, "summary", "打开同步");
             List<string> order = StrList(fc, "activeOrder");
 
-            using (Font fHd = new Font(Font.FontFamily, 10.2f, FontStyle.Bold))
-            using (Font fPill = new Font(Font.FontFamily, 8.2f, FontStyle.Bold))
-            using (Font fBoxK = new Font(Font.FontFamily, 8.5f, FontStyle.Bold))
-            using (Font fBoxMain = new Font(Font.FontFamily, 10f, FontStyle.Bold))
-            using (Font fBoxSub = new Font(Font.FontFamily, 8.3f, FontStyle.Regular))
+            using (Font fHd = PxFont(14f * sc, FontStyle.Bold))
+            using (Font fPill = PxFont(11f * sc, FontStyle.Bold))
+            using (Font fBoxK = PxFont(11.5f * sc, FontStyle.Bold))
+            using (Font fBoxMain = PxFont(13f * sc, FontStyle.Bold))
+            using (Font fBoxSub = PxFont(11f * sc, FontStyle.Regular))
             using (SolidBrush brTitle = new SolidBrush(cTitle))
             using (SolidBrush brDim = new SolidBrush(cDim))
-            using (SolidBrush brAccent = new SolidBrush(accent))
-            using (SolidBrush brSurf = new SolidBrush(surface))
+            using (StringFormat sfOne = SingleLineFmt())
             {
                 string head = _cfg.size == "small" ? "聚焦" : ("聚焦 · " + dateTxt);
-                g.DrawString(head, fHd, brTitle, area.Left, area.Top);
-                DrawPill(g, summary, fPill, accent, accentSoft, area.Right, area.Top - 1 * sc, true);
+                float pillW = DrawPill(g, summary, fPill, accent, accentSoft, area.Right, area.Top - 1 * sc, sc, true);
+                float headW = Math.Max(50f, area.Width - pillW - 8 * sc);
+                g.DrawString(head, fHd, brTitle, new RectangleF(area.Left, area.Top, headW, fHd.GetHeight(g) + 2 * sc), sfOne);
 
-                float y = area.Top + 28 * sc;
+                float y = area.Top + fHd.GetHeight(g) + 11 * sc;
                 if (order.Count == 0)
                 {
-                    g.DrawString("当前筛选范围暂无待办", fBoxMain, brDim, area.Left, y + 26 * sc);
+                    g.DrawString("当前筛选范围暂无待办", fBoxMain, brDim, new RectangleF(area.Left, y + 18 * sc, area.Width, fBoxMain.GetHeight(g) + 4 * sc), sfOne);
                     return;
                 }
 
@@ -554,7 +600,7 @@ namespace Allegro
 
                 if (_cfg.size == "large")
                 {
-                    float topBoxH = Math.Min(116 * sc, (area.Bottom - y - 10 * sc) * 0.45f);
+                    float topBoxH = Math.Min(122 * sc, (area.Bottom - y - 8 * sc) * 0.44f);
                     PaintFocusBox(g, new RectangleF(area.Left, y, area.Width, topBoxH), order[0], fc, sc, accent, surface, cTitle, cDim, fBoxK, fBoxMain, fBoxSub);
                     y += topBoxH + 8 * sc;
                     if (order.Count >= 2)
@@ -595,81 +641,145 @@ namespace Allegro
             using (SolidBrush tBr = new SolidBrush(cTitle))
             using (SolidBrush dBr = new SolidBrush(cDim))
             using (SolidBrush aBr = new SolidBrush(accent))
+            using (StringFormat sfOne = SingleLineFmt())
+            using (StringFormat sfWrap = MultiLineFmt())
             {
                 FillRoundedRect(g, sBr, rect, 12 * sc);
-                float p = 9 * sc;
-                float ix = rect.Left + p, iy = rect.Top + p, iw = rect.Width - p * 2;
+                float p = 10 * sc;
+                float ix = rect.Left + p, iy = rect.Top + p, iw = Math.Max(30f, rect.Width - p * 2);
+                float kH = fK.GetHeight(g);
+                float mainH = fMain.GetHeight(g);
+                float subH = fSub.GetHeight(g);
+                float safeBottom = rect.Bottom - p * 0.6f;
+
                 if (modKey == "next")
                 {
-                    g.DrawString(Str(_payload, "nextLabel", "下节课"), fK, dBr, ix, iy);
-                    g.DrawString(Str(_payload, "nextName", "最近无课"), fMain, tBr, new RectangleF(ix, iy + 18 * sc, iw, 22 * sc));
+                    g.DrawString(Str(_payload, "nextLabel", "下节课"), fK, dBr, new RectangleF(ix, iy, iw, kH + 2 * sc), sfOne);
+                    float ny = iy + kH + 6 * sc;
+                    float availName = Math.Max(mainH, safeBottom - subH - ny - 4 * sc);
+                    float maxName = Math.Min(availName, mainH * 2.15f);
+                    string nm = Str(_payload, "nextName", "最近无课");
+                    SizeF ms = g.MeasureString(nm, fMain, (int)Math.Ceiling(iw), sfWrap);
+                    float actualNameH = Math.Min(maxName, Math.Max(mainH, ms.Height + 2 * sc));
+                    g.DrawString(nm, fMain, tBr, new RectangleF(ix, ny, iw, actualNameH), sfWrap);
                     string sub = Str(_payload, "nextPlace");
                     string tm = Str(_payload, "nextTime");
                     if (!string.IsNullOrEmpty(sub) && !string.IsNullOrEmpty(tm)) { sub += " · " + tm; }
                     else if (string.IsNullOrEmpty(sub)) { sub = tm; }
-                    g.DrawString(sub, fSub, aBr, new RectangleF(ix, iy + 40 * sc, iw, 28 * sc));
+                    float sy = ny + actualNameH + 4 * sc;
+                    if (!string.IsNullOrEmpty(sub) && sy + subH <= rect.Bottom - 3 * sc)
+                    {
+                        g.DrawString(sub, fSub, aBr, new RectangleF(ix, sy, iw, subH + 2 * sc), sfOne);
+                    }
                 }
                 else if (modKey == "events")
                 {
                     List<Dictionary<string, object>> evs = DictList(fc, "events");
-                    g.DrawString("日程与考试 (" + evs.Count + ")", fK, dBr, ix, iy);
-                    float ly = iy + 19 * sc;
-                    for (int i = 0; i < evs.Count && ly < rect.Bottom - 26 * sc; i++)
+                    g.DrawString("日程与考试 (" + evs.Count + ")", fK, dBr, new RectangleF(ix, iy, iw, kH + 2 * sc), sfOne);
+                    float ly = iy + kH + 7 * sc;
+                    if (evs.Count == 0)
                     {
-                        g.DrawString("• " + Str(evs[i], "title"), fMain, tBr, new RectangleF(ix, ly, iw, 17 * sc));
-                        g.DrawString("  " + Str(evs[i], "time"), fSub, dBr, new RectangleF(ix, ly + 16 * sc, iw, 15 * sc));
-                        ly += 34 * sc;
+                        g.DrawString("近期暂无安排", fSub, dBr, new RectangleF(ix, ly, iw, subH + 2 * sc), sfOne);
+                        return;
+                    }
+                    float itemH = mainH + subH + 2 * sc;
+                    float stepH = itemH + 6 * sc;
+                    float dotSz = 6 * sc;
+                    for (int i = 0; i < evs.Count && (ly + itemH <= safeBottom); i++)
+                    {
+                        Color evCol = ParseColor(Str(evs[i], "color"), accent);
+                        using (SolidBrush dotBr = new SolidBrush(evCol))
+                        {
+                            g.FillEllipse(dotBr, ix, ly + Math.Max(1f, (mainH - dotSz) * 0.5f), dotSz, dotSz);
+                        }
+                        float tx = ix + dotSz + 6 * sc;
+                        float tw = Math.Max(24f, iw - dotSz - 6 * sc);
+                        string title = (Bool(Obj(evs[i], "star"), false) ? "★ " : "") + Str(evs[i], "title");
+                        g.DrawString(title, fMain, tBr, new RectangleF(tx, ly, tw, mainH + 2 * sc), sfOne);
+                        string subLine = Str(evs[i], "time");
+                        string evPlace = Str(evs[i], "place");
+                        if (!string.IsNullOrEmpty(evPlace))
+                        {
+                            subLine = string.IsNullOrEmpty(subLine) ? evPlace : (subLine + " · " + evPlace);
+                        }
+                        g.DrawString(subLine, fSub, dBr, new RectangleF(tx, ly + mainH + 1 * sc, tw, subH + 2 * sc), sfOne);
+                        ly += stepH;
                     }
                 }
                 else if (modKey == "homework")
                 {
                     List<Dictionary<string, object>> hws = DictList(fc, "homework");
-                    g.DrawString("待交作业 (" + Int(Obj(fc, "hwCount"), hws.Count) + ")", fK, dBr, ix, iy);
-                    float ly = iy + 19 * sc;
-                    for (int i = 0; i < hws.Count && ly < rect.Bottom - 26 * sc; i++)
+                    g.DrawString("待交作业 (" + Int(Obj(fc, "hwCount"), hws.Count) + ")", fK, dBr, new RectangleF(ix, iy, iw, kH + 2 * sc), sfOne);
+                    float ly = iy + kH + 7 * sc;
+                    if (hws.Count == 0)
                     {
-                        g.DrawString("• " + Str(hws[i], "text"), fMain, tBr, new RectangleF(ix, ly, iw, 17 * sc));
-                        g.DrawString("  " + Str(hws[i], "meta"), fSub, dBr, new RectangleF(ix, ly + 16 * sc, iw, 15 * sc));
-                        ly += 34 * sc;
+                        g.DrawString("作业全部完成 ✓", fSub, dBr, new RectangleF(ix, ly, iw, subH + 2 * sc), sfOne);
+                        return;
+                    }
+                    float itemH = mainH + subH + 2 * sc;
+                    float stepH = itemH + 6 * sc;
+                    float dotSz = 6 * sc;
+                    for (int i = 0; i < hws.Count && (ly + itemH <= safeBottom); i++)
+                    {
+                        g.FillEllipse(aBr, ix, ly + Math.Max(1f, (mainH - dotSz) * 0.5f), dotSz, dotSz);
+                        float tx = ix + dotSz + 6 * sc;
+                        float tw = Math.Max(24f, iw - dotSz - 6 * sc);
+                        g.DrawString(Str(hws[i], "text"), fMain, tBr, new RectangleF(tx, ly, tw, mainH + 2 * sc), sfOne);
+                        g.DrawString(Str(hws[i], "meta"), fSub, dBr, new RectangleF(tx, ly + mainH + 1 * sc, tw, subH + 2 * sc), sfOne);
+                        ly += stepH;
                     }
                 }
                 else
                 {
                     List<Dictionary<string, object>> tks = DictList(fc, "tasks");
-                    g.DrawString("任务打卡 " + Int(Obj(fc, "taskDoneCount"), 0) + "/" + Int(Obj(fc, "taskTotalCount"), 0), fK, dBr, ix, iy);
-                    float ly = iy + 19 * sc;
-                    for (int i = 0; i < tks.Count && ly < rect.Bottom - 24 * sc; i++)
+                    g.DrawString("任务打卡 " + Int(Obj(fc, "taskDoneCount"), 0) + "/" + Int(Obj(fc, "taskTotalCount"), 0), fK, dBr, new RectangleF(ix, iy, iw, kH + 2 * sc), sfOne);
+                    float ly = iy + kH + 7 * sc;
+                    if (tks.Count == 0)
+                    {
+                        g.DrawString("暂无待打卡任务", fSub, dBr, new RectangleF(ix, ly, iw, subH + 2 * sc), sfOne);
+                        return;
+                    }
+                    float barH = Math.Max(4f, 4.5f * sc);
+                    float itemH = subH + 4 * sc + barH;
+                    float stepH = itemH + 7 * sc;
+                    for (int i = 0; i < tks.Count && (ly + itemH <= safeBottom); i++)
                     {
                         string tLine = Str(tks[i], "text") + " " + Str(tks[i], "done") + "/" + Str(tks[i], "target") + Str(tks[i], "unit");
-                        g.DrawString(tLine, fSub, tBr, new RectangleF(ix, ly, iw, 16 * sc));
+                        g.DrawString(tLine, fSub, tBr, new RectangleF(ix, ly, iw, subH + 2 * sc), sfOne);
                         int pct = ClampInt(Int(Obj(tks[i], "pct"), 0), 0, 100);
-                        RectangleF track = new RectangleF(ix, ly + 17 * sc, iw, 4 * sc);
+                        RectangleF track = new RectangleF(ix, ly + subH + 3 * sc, iw, barH);
                         using (SolidBrush trBr = new SolidBrush(Color.FromArgb(40, cDim.R, cDim.G, cDim.B)))
                         {
-                            FillRoundedRect(g, trBr, track, 2 * sc);
+                            FillRoundedRect(g, trBr, track, barH / 2f);
                         }
                         if (pct > 0)
                         {
-                            RectangleF fill = new RectangleF(ix, ly + 17 * sc, Math.Max(4 * sc, iw * pct / 100f), 4 * sc);
-                            FillRoundedRect(g, aBr, fill, 2 * sc);
+                            RectangleF fill = new RectangleF(ix, track.Top, Math.Max(barH, iw * pct / 100f), barH);
+                            FillRoundedRect(g, aBr, fill, barH / 2f);
                         }
-                        ly += 27 * sc;
+                        ly += stepH;
                     }
                 }
             }
         }
 
-        private static void DrawPill(Graphics g, string txt, Font font, Color fg, Color bg, float anchorX, float y, bool rightAlign)
+        private static float DrawPill(Graphics g, string txt, Font font, Color fg, Color bg, float anchorX, float y, float sc, bool rightAlign)
         {
-            SizeF sz = g.MeasureString(txt, font);
-            float w = sz.Width + 12f;
-            float h = sz.Height + 4f;
-            float x = rightAlign ? (anchorX - w) : anchorX;
-            using (SolidBrush bgBr = new SolidBrush(bg))
-            using (SolidBrush fgBr = new SolidBrush(fg))
+            using (StringFormat sf = SingleLineFmt())
             {
-                FillRoundedRect(g, bgBr, new RectangleF(x, y, w, h), h / 2f);
-                g.DrawString(txt, font, fgBr, x + 6f, y + 2f);
+                SizeF sz = g.MeasureString(txt, font, 320, sf);
+                float px = 7f * sc;
+                float py = 2.5f * sc;
+                float w = sz.Width + px * 2f;
+                float h = sz.Height + py * 2f;
+                float x = rightAlign ? (anchorX - w) : anchorX;
+                using (SolidBrush bgBr = new SolidBrush(bg))
+                using (SolidBrush fgBr = new SolidBrush(fg))
+                {
+                    FillRoundedRect(g, bgBr, new RectangleF(x, y, w, h), h / 2f);
+                    g.DrawString(txt, font, fgBr, x + px, y + py, sf);
+                }
+                return w;
             }
         }
 

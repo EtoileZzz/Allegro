@@ -418,6 +418,12 @@ completionHandler:(void (^)(NSArray<NSURL *> * _Nullable))completionHandler {
         [self handleSaveImage:args msgId:msgId];
     } else if ([m isEqualToString:@"shareimage"]) {
         [self handleShareImage:args msgId:msgId];
+    } else if ([m isEqualToString:@"beginbinaryfile"]) {
+        [self handleBeginBinaryFile:args msgId:msgId];
+    } else if ([m isEqualToString:@"writebinarychunk"]) {
+        [self handleWriteBinaryChunk:args msgId:msgId];
+    } else if ([m isEqualToString:@"finishbinaryfile"]) {
+        [self handleFinishBinaryFile:args msgId:msgId];
     } else if ([m isEqualToString:@"listexports"]) {
         [self handleListExports:msgId];
     } else if ([m isEqualToString:@"readtexturi"]) {
@@ -551,6 +557,71 @@ completionHandler:(void (^)(NSArray<NSURL *> * _Nullable))completionHandler {
 }
 
 /* ── File / Calendar / Image / Notification Helpers ──────────────────── */
+
+- (NSMutableDictionary *)binaryDraftsMap {
+    static NSMutableDictionary *dict = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{ dict = [NSMutableDictionary dictionary]; });
+    return dict;
+}
+
+- (void)handleBeginBinaryFile:(NSArray *)args msgId:(NSString *)msgId {
+    NSString *name = [self safeFileName:[self strArg:args at:0] fallback:@"pocket-file"];
+    NSString *dir = [NSTemporaryDirectory() stringByAppendingPathComponent:@"AllegroPocket"];
+    [[NSFileManager defaultManager] createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+    NSString *tok = [NSString stringWithFormat:@"bf_%lld_%u", (long long)([[NSDate date] timeIntervalSince1970] * 1000.0), arc4random_uniform(9999)];
+    NSString *path = [dir stringByAppendingPathComponent:[NSString stringWithFormat:@"%@_%@", tok, name]];
+    [[NSFileManager defaultManager] createFileAtPath:path contents:[NSData data] attributes:nil];
+    NSFileHandle *fh = [NSFileHandle fileHandleForWritingAtPath:path];
+    if (!fh) {
+        [self replyToId:msgId result:@"error:cannot_open" error:nil];
+        return;
+    }
+    NSMutableDictionary *draft = [NSMutableDictionary dictionaryWithObjectsAndKeys:
+        path, @"path", name, @"name", fh, @"fh", nil];
+    [self binaryDraftsMap][tok] = draft;
+    [self replyToId:msgId result:tok error:nil];
+}
+
+- (void)handleWriteBinaryChunk:(NSArray *)args msgId:(NSString *)msgId {
+    NSString *tok = [self strArg:args at:0];
+    NSString *b64 = [self strArg:args at:1];
+    NSMutableDictionary *draft = [self binaryDraftsMap][tok];
+    NSFileHandle *fh = draft[@"fh"];
+    if (!fh) { [self replyToId:msgId result:@NO error:nil]; return; }
+    NSData *chunk = [[NSData alloc] initWithBase64EncodedString:b64 options:NSDataBase64DecodingIgnoreUnknownCharacters];
+    if (chunk && chunk.length > 0) { [fh writeData:chunk]; }
+    [self replyToId:msgId result:@YES error:nil];
+}
+
+- (void)handleFinishBinaryFile:(NSArray *)args msgId:(NSString *)msgId {
+    NSString *tok = [self strArg:args at:0];
+    NSString *mode = [self strArg:args at:1];
+    NSMutableDictionary *draft = [self binaryDraftsMap][tok];
+    if (!draft) { [self replyToId:msgId result:@"error" error:nil]; return; }
+    [[self binaryDraftsMap] removeObjectForKey:tok];
+    NSFileHandle *fh = draft[@"fh"];
+    if (fh) { [fh closeFile]; }
+    NSString *path = draft[@"path"];
+    NSString *name = draft[@"name"] ?: @"pocket-file";
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if ([mode isEqualToString:@"save"]) {
+            NSSavePanel *panel = [NSSavePanel savePanel];
+            panel.nameFieldStringValue = name;
+            [panel beginWithCompletionHandler:^(NSModalResponse resp) {
+                if (resp == NSModalResponseOK && panel.URL) {
+                    [[NSFileManager defaultManager] removeItemAtURL:panel.URL error:nil];
+                    [[NSFileManager defaultManager] copyItemAtPath:path toPath:panel.URL.path error:nil];
+                }
+                [self replyToId:msgId result:@"ok" error:nil];
+            }];
+            return;
+        }
+        NSURL *u = [NSURL fileURLWithPath:path];
+        if (u) { [[NSWorkspace sharedWorkspace] openURL:u]; }
+        [self replyToId:msgId result:@"ok" error:nil];
+    });
+}
 
 - (NSString *)safeFileName:(NSString *)name fallback:(NSString *)fallback {
     if (name.length == 0) { return fallback; }

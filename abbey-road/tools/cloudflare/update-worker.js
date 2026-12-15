@@ -76,7 +76,7 @@ async function main() {
     { sql: "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name" });
   const names = ((check.body && check.body.result && check.body.result[0] && check.body.result[0].results) || []).map((x) => x.name);
   console.log('tables:', names.join(','));
-  for (const reqTable of ['state', 'history', 'blob_state', 'blob_history', 'whisper_media']) {
+  for (const reqTable of ['state', 'history', 'blob_state', 'blob_history', 'whisper_media', 'pocket_chunks']) {
     if (names.indexOf(reqTable) < 0) {
       throw new Error('missing required table after schema apply: ' + reqTable);
     }

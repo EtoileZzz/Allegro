@@ -278,6 +278,78 @@ var AR = window.AR || (window.AR = {});
 
   function openUrl(url) { return call('openUrl', [url]); }
 
+  function u8ToB64(u8) {
+    var CHUNK = 8192;
+    if (u8.length <= CHUNK) { return btoa(String.fromCharCode.apply(null, u8)); }
+    var parts = [];
+    for (var i = 0; i < u8.length; i += CHUNK) {
+      parts.push(String.fromCharCode.apply(null, u8.subarray(i, i + CHUNK)));
+    }
+    return btoa(parts.join(''));
+  }
+
+  function browserSaveOrOpen(fileName, blob, mode) {
+    try {
+      var url = URL.createObjectURL(blob);
+      if (mode === 'open' && /^(image|text|application\/pdf)/i.test(blob.type || '')) {
+        var win = window.open(url, '_blank');
+        if (win) { setTimeout(function () { URL.revokeObjectURL(url); }, 60000); return Promise.resolve('ok'); }
+      }
+      var a = document.createElement('a');
+      a.href = url;
+      a.download = fileName || 'file';
+      document.body.appendChild(a);
+      a.click();
+      setTimeout(function () { URL.revokeObjectURL(url); document.body.removeChild(a); }, 1000);
+      if (AR.UI && AR.UI.toast) { AR.UI.toast('已导出 ' + (fileName || '文件')); }
+      return Promise.resolve('ok');
+    } catch (e) {
+      return Promise.reject(e);
+    }
+  }
+
+  /**
+   * 按 256 KB 分片将大二进制 Blob 写入原生壳并打开/保存/分享，
+   * 规避 Android/WebView 整包 base64 OOM。
+   */
+  function saveBinaryBlob(fileName, blob, mode, mime) {
+    var name = fileName || 'pocket-file';
+    var mType = mime || (blob && blob.type) || 'application/octet-stream';
+    var actMode = mode || 'open';
+    if (!blob) { return Promise.reject(new Error('文件为空')); }
+    var canChunkNative = hasAndroid
+      ? (window.ARBridge && typeof window.ARBridge.beginBinaryFile === 'function')
+      : hasWebView2;
+    if (!canChunkNative || typeof blob.arrayBuffer !== 'function') {
+      return browserSaveOrOpen(name, blob, actMode);
+    }
+    return blob.arrayBuffer().then(function (buf) {
+      var u8 = new Uint8Array(buf);
+      return call('beginBinaryFile', [name, mType, actMode], 10000).then(function (tok) {
+        if (!tok || typeof tok !== 'string' || tok.indexOf('error:') === 0) {
+          return browserSaveOrOpen(name, blob, actMode);
+        }
+        var SLICE = 256 * 1024;
+        var offset = 0;
+        function pushNext() {
+          if (offset >= u8.length) {
+            return call('finishBinaryFile', [tok, actMode], 20000);
+          }
+          var end = Math.min(u8.length, offset + SLICE);
+          var b64 = u8ToB64(u8.subarray(offset, end));
+          offset = end;
+          return call('writeBinaryChunk', [tok, b64], 15000).then(function (ok) {
+            if (ok === false || ok === 'error') { throw new Error('写入失败'); }
+            return pushNext();
+          });
+        }
+        return pushNext();
+      });
+    }).catch(function () {
+      return browserSaveOrOpen(name, blob, actMode);
+    });
+  }
+
   /**
    * 列出「导出目录」里 App 自己导出的配置文件。
    * Android：媒体库里的 下载/Allegro；Windows：用户「下载」目录。
@@ -519,6 +591,7 @@ var AR = window.AR || (window.AR = {});
     biometricVerify: biometricVerify,
     share: share,
     shareFile: shareFile,
+    saveBinaryBlob: saveBinaryBlob,
     saveImage: saveImage,
     shareImage: shareImage,
     listExports: listExports,

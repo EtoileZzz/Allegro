@@ -209,9 +209,10 @@ var AR = window.AR || (window.AR = {});
     },
     viewIn: {
       name: '页面切换 · 入场',
-      default: 'dirStagger',
+      default: 'focusDirCalm',
       styles: [
-        { k: 'dirStagger', name: '方向错峰轻移（默认）', axis: 'auto', dir: true, dur: 340, headDur: 240, ease: 'ios', stagger: 28, distX: 32, distY: 28, headDist: 12, y: 6, op0: 0.22, headOp: 0.5, hold: 0.42 },
+        { k: 'focusDirCalm', name: '微距显影 · 弱错峰（默认）', axis: 'auto', dir: true, dur: 320, headDur: 200, ease: 'ios', stagger: 20, maxSlots: 4, distX: 10, distY: 9, headDist: 4, y: 4, s: 0.984, blur: 4.5, op0: 0, headOp: 0, hold: 0.42 },
+        { k: 'dirStagger', name: '方向错峰轻移', axis: 'auto', dir: true, dur: 340, headDur: 240, ease: 'ios', stagger: 28, distX: 32, distY: 28, headDist: 12, y: 6, op0: 0.22, headOp: 0.5, hold: 0.42 },
         { k: 'rise', name: '错峰上浮（旧版）', dur: 500, ease: 'gentle', y: 12, headY: -24, stagger: 60, s: .97 },
         { k: 'tile', name: '磁贴翻入', dur: 460, ease: 'tile', y: 0, headY: 0, stagger: 55, s: 1,
           rx: -82, origin: 'center top', tile: true },
@@ -466,6 +467,7 @@ var AR = window.AR || (window.AR = {});
     delete out.rx;
     delete out.ry;
     delete out.rot;
+    delete out.blur;
     if (out.from) { out.from = cleanPose(out.from, 'min'); }
     if (out.to) { out.to = cleanPose(out.to, 'min'); }
     return out;

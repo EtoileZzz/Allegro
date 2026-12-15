@@ -12,7 +12,7 @@ const fs = require('fs');
 const path = require('path');
 
 const appDir = path.join(__dirname, '..', 'app');
-const cssFiles = ['css/tokens.css', 'css/app.css', 'css/whisper.css'].map((f) => path.join(appDir, f));
+const cssFiles = ['css/tokens.css', 'css/app.css', 'css/whisper.css', 'css/pocket.css'].map((f) => path.join(appDir, f));
 let pass = 0, fail = 0;
 function ok(name, cond, detail) {
   if (cond) { pass++; console.log('[PASS] ' + name + (detail ? '  |  ' + detail : '')); }
@@ -1199,6 +1199,37 @@ if (fs.existsSync(macPlistPath)) {
       && whJs.indexOf('wheelState.unlockT') >= 0
       && whJs.indexOf('lbState.resetWheel') >= 0
       && whJs.indexOf('wheelState.minAbs') >= 0);
+
+    const winWidgetCs = fs.readFileSync(path.join(root5, 'windows/src/WidgetForm.cs'), 'utf8');
+    ok('C245 日程单击详情菜单/长按直接编辑互换与 Windows 桌面卡片 Pixel/省略号排版契约',
+      uiSrc.indexOf('ev-detail-box') >= 0
+      && uiSrc.indexOf("onHold: function () { openEventForm(ev); }") >= 0
+      && uiSrc.indexOf('function openEventModal(ev) {\n    openAgendaActions(ev);') >= 0
+      && winWidgetCs.indexOf('GraphicsUnit.Pixel') >= 0
+      && winWidgetCs.indexOf('StringTrimming.EllipsisCharacter') >= 0);
+
+    ok('C246 页面切换默认 focusDirCalm 微距显影与设置子页逐条微距显影契约',
+      /viewIn\s*:\s*\{[\s\S]*?default\s*:\s*'focusDirCalm'/.test(motionSrc)
+      && /k:\s*'focusDirCalm'[\s\S]*?s:\s*0\.984[\s\S]*?blur:\s*4\.5/.test(motionSrc)
+      && uiSrc.indexOf('blurPx') >= 0
+      && /function\s+playSettingsEnter[\s\S]*?\.set-cat,\s*\.set-section,\s*\.set-group-head/.test(panels5));
+
+    const pocketJs = fs.readFileSync(path.join(appDir, 'js/pocket.js'), 'utf8');
+    const pocketEntryJs = fs.readFileSync(path.join(appDir, 'js/pocket-entry.js'), 'utf8');
+    const pocketCss = stripComments(fs.readFileSync(path.join(appDir, 'css/pocket.css'), 'utf8'));
+    ok('C247 Pocket 开发者模式门禁、D1/R2 种子与分片、Demo 对齐及零禁用文案契约',
+      pocketEntryJs.indexOf('devMode === true') >= 0
+      && syncJs2.indexOf('isPocketSyncEnabled') >= 0
+      && /INSERT\s+OR\s+IGNORE\s+INTO\s+blob_state\b[\s\S]*?VALUES\s*\(\s*'pocket'\s*,\s*0\b/i.test(schemaSql2)
+      && /CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+pocket_chunks/i.test(schemaSql2)
+      && workerJs2.indexOf("'/pocket/info'") >= 0
+      && pocketJs.indexOf('function transitionWithFlip(') >= 0
+      && pocketJs.indexOf('pocket-root') >= 0
+      && pocketJs.indexOf('pkBtnInlineMvOk') >= 0
+      && pocketCss.indexOf('.pocket-root') >= 0
+      && pocketCss.indexOf('.pk-root') < 0
+      && pocketCss.indexOf('(max-width: 1039px) and (min-width: 640px)') >= 0
+      && pocketJs.indexOf('全部归档') < 0 && pocketJs.indexOf('随手拿') < 0);
   }
 
 }

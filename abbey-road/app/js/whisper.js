@@ -2152,7 +2152,7 @@
     var blurBook = isBlurBook(b);
     var subBits = [];
     if (b.sortDir === 'asc') { subBits.push('正序 · 旧→新'); }
-    if (blurBook) { subBits.push('特殊隐藏 · 点段落清晰 · 长按整条清晰'); }
+    if (blurBook) { subBits.push('隐藏模式 · 点击或长按显示'); }
     $('wSub').textContent = subBits.join(' · ');
     $('wSub').style.display = subBits.length ? '' : 'none';
     var fbar = $('wFilterBar');
@@ -4834,7 +4834,7 @@
   function renderSearch() {
     var q = search.q.trim().toLowerCase();
     var body = $('srBody');
-    if (!q) { body.innerHTML = '<p style="font-size:11.5px;color:var(--w-mid)">搜索</p>'; return; }
+    if (!q) { body.innerHTML = '<p style="font-size:11.5px;color:var(--w-mid)">输入关键词搜索</p>'; return; }
     var rows = allEntriesFor(search.scope).filter(function (x) {
       var rawS = String(x.e.x || '');
       var cleanS = previewText(rawS);
@@ -5826,12 +5826,12 @@
       return;
     }
     var acts = [
-      { k: 'toc', ico: 'toc', t: '目录', d: '按日期跳转' },
-      { k: 'search', ico: 'search', t: '搜索', d: '全文 · 当前本或全部' },
-      { k: 'recall', ico: 'clock', t: '回顾', d: '片刻 / 随机漫步' },
-      { k: 'multiImg', ico: 'image', t: '多选生成图片', d: '勾选多条拼成长图' },
+      { k: 'toc', ico: 'toc', t: '目录', d: '' },
+      { k: 'search', ico: 'search', t: '搜索', d: '' },
+      { k: 'recall', ico: 'clock', t: '回顾', d: '' },
+      { k: 'multiImg', ico: 'image', t: '多选生成图片', d: '' },
       { k: 'sortDir', ico: 'sort', t: '阅读顺序', d: b.sortDir === 'asc' ? '正序（旧→新）' : '倒序（新→旧）' },
-      { k: 'settings', ico: 'settings', t: '设置', d: '外观 / 列表 / 阅读 / 安全' },
+      { k: 'settings', ico: 'settings', t: '设置', d: '' },
       { k: 'switch', ico: 'book', t: '切换日记本', d: b.name },
       { k: 'filter', ico: 'persona', t: '只看 Persona', d: S.opts.filter === 'all' ? '全部' : personaById(S.opts.filter).n },
       { k: 'export', ico: 'export', t: '导出', d: 'Markdown / 备份' },

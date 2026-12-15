@@ -59,3 +59,18 @@ CREATE TABLE IF NOT EXISTS whisper_media (
 );
 
 CREATE INDEX IF NOT EXISTS idx_whisper_media_updated ON whisper_media (updated_at DESC);
+
+-- ── Pocket 文件归档（v0.5.9：命名空间索引 + D1 分片兜底表） ──────────
+INSERT OR IGNORE INTO blob_state (ns, rev, envelope, updated_at) VALUES ('pocket', 0, NULL, 0);
+
+CREATE TABLE IF NOT EXISTS pocket_chunks (
+  id          TEXT NOT NULL,
+  idx         INTEGER NOT NULL,
+  envelope    TEXT NOT NULL,
+  size        INTEGER NOT NULL DEFAULT 0,
+  updated_at  INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (id, idx)
+);
+
+CREATE INDEX IF NOT EXISTS idx_pocket_chunks_id ON pocket_chunks (id);
+CREATE INDEX IF NOT EXISTS idx_pocket_chunks_updated ON pocket_chunks (updated_at DESC);

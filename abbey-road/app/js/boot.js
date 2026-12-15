@@ -88,6 +88,7 @@
      * 用户看到的就是「侧滑返回 = 直接退出应用」。
      */
     if (AR.Whisper && AR.Whisper.handleBack && AR.Whisper.handleBack()) { lastBackExitAt = 0; return; }
+    if (AR.Pocket && AR.Pocket.handleBack && AR.Pocket.handleBack()) { lastBackExitAt = 0; return; }
     if (AR.UI.modalOpen()) { lastBackExitAt = 0; AR.UI.closeModal(); return; }
     var ob = document.getElementById('onboarding');
     if (ob && !ob.hidden) { lastBackExitAt = 0; return; }          // 引导中不退出
