@@ -2060,12 +2060,14 @@ var AR = window.AR || (window.AR = {});
   }
 
   /** 首页 ⇄ 二级页：微距显影 · 弱错峰逐条浮入（减幅提速） */
+  var settingsEnterSeq = 0;
   function playSettingsEnter(dir) {
     var grid = $('settingsGrid');
     if (!grid) { return; }
     if (AR.Motion && AR.Motion.reduceMotion && AR.Motion.reduceMotion()) { return; }
     var lvl = (AR.Motion && AR.Motion.perfLevel) ? AR.Motion.perfLevel() : 'full';
     if (lvl === 'min') { return; }
+    var mySeq = ++settingsEnterSeq;
     var speed = Number((S.settings.appearance && S.settings.appearance.animationSpeed) || 1) || 1;
     var isOut = (dir === 'out');
     var nodes = grid.querySelectorAll('.set-cat, .set-section, .set-group-head');
@@ -2073,25 +2075,39 @@ var AR = window.AR || (window.AR = {});
     var maxN = Math.min(nodes.length, 10);
     var ease = AR.Motion ? AR.Motion.ease('ios') : 'cubic-bezier(.32,.72,0,1)';
     var dur = Math.round((isOut ? 210 : 240) / speed);
-    var tx = isOut ? -7 : 7;
-    var blurPx = (lvl === 'full') ? 3 : 0;
+    var tx = isOut ? -10 : 10;
+    var batch = [];
     for (var i = 0; i < maxN; i++) {
-      var el = nodes[i];
-      if (!el || !el.animate) { continue; }
-      if (el.__setAnim) { try { el.__setAnim.cancel(); } catch (e) { } }
-      var delay = Math.round((Math.min(i, 4) * 14) / speed);
-      var kf0 = { opacity: 0, transform: 'translate3d(' + tx + 'px,2.5px,0) scale(0.99)', offset: 0 };
-      var kfMid = { opacity: 1, offset: 0.42 };
-      var kfEnd = { opacity: 1, transform: 'translate3d(0px,0px,0) scale(1)', offset: 1 };
-      if (blurPx > 0) {
-        kf0.filter = 'blur(' + blurPx + 'px)';
-        kfEnd.filter = 'none';
-      }
-      el.__setAnim = el.animate(
-        [kf0, kfMid, kfEnd],
-        { duration: dur, delay: delay, easing: ease, fill: 'backwards' }
-      );
+      (function (el, idx) {
+        if (!el || !el.animate) { return; }
+        if (el.__setAnim) { try { el.__setAnim.cancel(); } catch (e) { } }
+        var delay = Math.round((Math.min(idx, 4) * 14) / speed);
+        el.style.willChange = 'transform, opacity';
+        var kf0 = { opacity: 0, transform: 'translate3d(' + tx + 'px,0px,0) scale(0.99)', offset: 0 };
+        var kfMid = { opacity: 1, offset: 0.42 };
+        var kfEnd = { opacity: 1, transform: 'translate3d(0px,0px,0) scale(1)', offset: 1 };
+        var anim = el.animate(
+          [kf0, kfMid, kfEnd],
+          { duration: dur, delay: delay, easing: ease, fill: 'both' }
+        );
+        el.__setAnim = anim;
+        var clean = function () {
+          el.style.willChange = '';
+          if (el.__setAnim === anim) { el.__setAnim = null; }
+        };
+        anim.onfinish = clean;
+        anim.oncancel = clean;
+        if (anim.pause) { anim.pause(); }
+        batch.push(anim);
+      })(nodes[i], i);
     }
+    if (!batch.length) { return; }
+    var run = function () {
+      if (mySeq !== settingsEnterSeq) { return; }
+      for (var k = 0; k < batch.length; k++) { try { batch[k].play(); } catch (e) { } }
+    };
+    if (typeof requestAnimationFrame === 'function') { requestAnimationFrame(run); }
+    else { run(); }
   }
 
   function maybePromptWhisperUnlock() {

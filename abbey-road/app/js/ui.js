@@ -1270,10 +1270,12 @@ var AR = window.AR || (window.AR = {});
       t.leaving.style.top = '';
       t.leaving.style.width = '';
       t.leaving.style.height = '';
+      t.leaving.style.willChange = '';
       if (t.leaving.id !== 'view-' + currentView) { t.leaving.hidden = true; }
     }
     if (t.entering) {
-      t.entering.classList.remove('view-entering', 'dir-x-pos', 'dir-x-neg', 'dir-y-pos', 'dir-y-neg');
+      t.entering.classList.remove('view-entering', 'is-solid', 'dir-x-pos', 'dir-x-neg', 'dir-y-pos', 'dir-y-neg');
+      t.entering.style.willChange = '';
     }
   }
 
@@ -1321,17 +1323,19 @@ var AR = window.AR || (window.AR = {});
       prevEl.style.top = prevBox.t + 'px';
       prevEl.style.width = prevBox.w + 'px';
       prevEl.style.height = prevBox.h + 'px';
+      prevEl.style.willChange = 'transform, opacity';
     }
     nextEl.classList.add('view-entering');
+    if (m && m.solidBg) { nextEl.classList.add('is-solid'); }
     if (dirCls && !(m && m.noShadow)) { nextEl.classList.add(dirCls); }
+    nextEl.style.willChange = 'transform, opacity';
 
-    void nextEl.offsetWidth;
     var outAnim = (prevEl && prevEl.animate) ? prevEl.animate(
       [
         { opacity: 1, transform: 'translate3d(0,0,0)' },
         { opacity: outOp, transform: outTf }
       ],
-      { duration: dur, easing: ease, fill: 'forwards' }
+      { duration: dur, easing: ease, fill: 'both' }
     ) : null;
     var inAnim = nextEl.animate(
       [
@@ -1340,6 +1344,8 @@ var AR = window.AR || (window.AR = {});
       ],
       { duration: dur, easing: ease, fill: 'both' }
     );
+    if (outAnim && outAnim.pause) { outAnim.pause(); }
+    if (inAnim && inAnim.pause) { inAnim.pause(); }
 
     var tok = {
       mainEl: mainEl, leaving: prevEl, entering: nextEl,
@@ -1352,7 +1358,17 @@ var AR = window.AR || (window.AR = {});
     }
     inAnim.onfinish = done;
     inAnim.oncancel = done;
-    tok.timer = setTimeout(done, dur + 80);
+    tok.timer = setTimeout(done, dur + 120);
+    var startCover = function () {
+      if (activeViewTransition !== tok) { return; }
+      if (outAnim) { try { outAnim.play(); } catch (e) { } }
+      if (inAnim) { try { inAnim.play(); } catch (e) { } }
+    };
+    if (typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(startCover);
+    } else {
+      startCover();
+    }
   }
 
   function show(view) {
@@ -1394,7 +1410,14 @@ var AR = window.AR || (window.AR = {});
     syncTabPill(prevView !== view, false);
     if (view === 'today') { AR.Bridge.haptic('light', $('zoneNext')); applyLayout(false); renderToday(); }
     if (view !== 'today') { collapseDoneGroups(); }   // 离开今日页：作业展开状态一并重置
-    if (view === 'week') { weekDirty = false; renderWeek({ force: true }); }
+    if (view === 'week') {
+      if (weekDirty || !$('weekBody') || !$('weekBody').children.length) {
+        weekDirty = false;
+        renderWeek({ force: true });
+      } else {
+        slideDayPill($('weekBody'));
+      }
+    }
     // v0.4.0：从别处进设置 = 回到分类首页（上次停在二级页的话，重新进来会找不到北）
     if (view === 'settings' && prevView !== 'settings' && AR.Panels && AR.Panels.resetSettingsHome) {
       AR.Panels.resetSettingsHome();
@@ -1405,13 +1428,13 @@ var AR = window.AR || (window.AR = {});
     if (view === 'settings' && AR.Panels) { AR.Panels.renderSettings(); }
     if (view === 'import' && AR.Panels) { AR.Panels.renderImport(); }
     if (view === 'custom') { renderCustom(); }
+    // 先于入场缩放/位移动画落位本页分段滑块，避免测量到缩放出中的错位边界引发跳闪
+    enhanceSegmented(viewEl, false, true);
     if (useCover) {
       playViewCover(prevEl, viewEl, prevBox, dirSign, vm);
     } else {
       enterRise(viewEl, { dirSign: dirSign });
     }
-    // 切页：本页所有分段滑块落位 + 进场淡入（底栏胶囊上面已直接滑动，不再叠 enter）
-    enhanceSegmented(viewEl, true, true);
   }
 
   /* ══════════════════════════════════════════════════════════════
@@ -11649,8 +11672,40 @@ var AR = window.AR || (window.AR = {});
     return base + (slot > 0 ? slot * stagger : 0);
   }
 
+  var enterRiseSeq = 0;
+
+  function scheduleRiseBatch(batch, seq) {
+    if (!batch || !batch.length) { return; }
+    var run = function () {
+      if (seq !== enterRiseSeq) { return; }
+      for (var i = 0; i < batch.length; i++) {
+        try { batch[i].play(); } catch (e) { }
+      }
+    };
+    if (typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(run);
+    } else {
+      run();
+    }
+  }
+
+  function bindRiseLifecycle(node, anim) {
+    node.style.willChange = 'transform, opacity';
+    if (node.__rise && node.__rise !== anim) {
+      try { node.__rise.cancel(); } catch (e) { }
+    }
+    node.__rise = anim;
+    var clean = function () {
+      node.style.willChange = '';
+      if (node.__rise === anim) { node.__rise = null; }
+    };
+    anim.onfinish = clean;
+    anim.oncancel = clean;
+  }
+
   function enterRise(viewEl, opts) {
     if (!viewEl || !viewEl.querySelectorAll) { return; }
+    var mySeq = ++enterRiseSeq;
     var m = AR.Motion ? AR.Motion.get('viewIn') : null;
     if (m && !m.dur) { return; }                       // 「无动画」
     var speed = motionSpeed();
@@ -11667,57 +11722,59 @@ var AR = window.AR || (window.AR = {});
         ? 'translate3d(0,0,0)'
         : (covIsRail ? 'translate3d(0,' + (covSign * covPct) + '%,0)' : 'translate3d(' + (covSign * covPct) + '%,0,0)');
       if (viewEl.animate) {
-        if (viewEl.__rise) { viewEl.__rise.cancel(); }
-        viewEl.__rise = viewEl.animate(
+        var covAnim = viewEl.animate(
           [{ opacity: covOp0, transform: covTf }, { opacity: 1, transform: 'translate3d(0,0,0)' }],
-          { duration: covRm ? 140 : dur, easing: ease, fill: 'backwards' }
+          { duration: covRm ? 140 : dur, easing: ease, fill: 'both' }
         );
+        bindRiseLifecycle(viewEl, covAnim);
+        if (covAnim.pause) { covAnim.pause(); }
+        scheduleRiseBatch([covAnim], mySeq);
       }
       return;
     }
     var nodes = riseNodes(viewEl);
     var maxAnim = Math.min(nodes.length, 10);
+    var batch = [];
     if (m && (m.axis === 'auto' || m.dir)) {
       var railEl = document.querySelector('.rail');
       var isRail = railEl ? (railEl.offsetWidth > 0) : (document.documentElement.clientWidth >= 900);
       var rm = !!(AR.Motion && AR.Motion.reduceMotion && AR.Motion.reduceMotion());
-      var lvl = (AR.Motion && AR.Motion.perfLevel) ? AR.Motion.perfLevel() : 'full';
       var damp = rm ? 0.25 : 1;
       var dSign = (opts && opts.dirSign) ? opts.dirSign : 1;
-      var staggerMs = m.stagger != null ? m.stagger : 28;
+      var staggerMs = m.stagger != null ? m.stagger : 18;
       var maxSlots = m.maxSlots != null ? m.maxSlots : 4;
       for (var ai = 0; ai < maxAnim; ai++) {
         var an = nodes[ai];
         if (!an.animate) { continue; }
         var isHead = (ai === 0);
-        var headD = (m.headDist != null ? m.headDist : 12) * damp;
-        var cardDX = (m.distX != null ? m.distX : (m.dist != null ? m.dist : 32)) * damp;
-        var cardDY = (m.distY != null ? m.distY : (m.dist != null ? m.dist : 28)) * damp;
+        var headD = (m.headDist != null ? m.headDist : 10) * damp;
+        var cardDX = (m.distX != null ? m.distX : (m.dist != null ? m.dist : 24)) * damp;
+        var cardDY = (m.distY != null ? m.distY : (m.dist != null ? m.dist : 14)) * damp;
         var tx = isRail ? 0 : Math.round(dSign * (isHead ? headD : cardDX));
         var ty = isRail
           ? Math.round(dSign * (isHead ? headD : cardDY))
-          : (isHead ? 0 : Math.round((m.y != null ? m.y : 6) * damp));
-        var op0 = isHead ? (m.headOp != null ? m.headOp : 0.5) : (m.op0 != null ? m.op0 : 0.22);
+          : (isHead ? 0 : Math.round((m.y != null ? m.y : 0) * damp));
+        var op0 = isHead ? (m.headOp != null ? m.headOp : 0) : (m.op0 != null ? m.op0 : 0);
         var hold = isHead ? 0.42 : (m.hold != null ? m.hold : 0.42);
         var delay = isHead ? 0 : Math.min(ai, maxSlots) * staggerMs;
-        var dMs = isHead ? Math.round((m.headDur || 240) / speed) : dur;
+        var dMs = isHead ? Math.round((m.headDur || 200) / speed) : dur;
         var scale0 = (!rm && !isHead && m.s != null && m.s !== 1) ? m.s : 1;
-        var blurPx = (!rm && lvl === 'full' && m.blur) ? (isHead ? Math.max(0, m.blur * 0.6) : m.blur) : 0;
         var tfStart = 'translate3d(' + tx + 'px,' + ty + 'px,0)' + (scale0 !== 1 ? ' scale(' + scale0 + ')' : '');
         var tfEnd = 'translate3d(0px,0px,0)' + (scale0 !== 1 ? ' scale(1)' : '');
         var kf0 = { opacity: op0, transform: tfStart, offset: 0 };
         var kfMid = { opacity: 1, offset: hold };
         var kfEnd = { opacity: 1, transform: tfEnd, offset: 1 };
-        if (blurPx > 0) {
-          kf0.filter = 'blur(' + blurPx.toFixed(1) + 'px)';
-          kfEnd.filter = 'none';
-        }
-        if (an.__rise) { an.__rise.cancel(); }
-        an.__rise = an.animate(
+        an.style.willChange = 'transform, opacity';
+        if (an.__rise) { try { an.__rise.cancel(); } catch (e) { } }
+        var anim = an.animate(
           [kf0, kfMid, kfEnd],
-          { duration: dMs, delay: Math.round(delay / speed), easing: ease, fill: 'backwards' }
+          { duration: dMs, delay: Math.round(delay / speed), easing: ease, fill: 'both' }
         );
+        bindRiseLifecycle(an, anim);
+        if (anim.pause) { anim.pause(); }
+        batch.push(anim);
       }
+      scheduleRiseBatch(batch, mySeq);
       return;
     }
     for (var i = 0; i < maxAnim; i++) {
@@ -11730,15 +11787,20 @@ var AR = window.AR || (window.AR = {});
       if (x || y) { tf.push('translate3d(' + x + 'px,' + y + 'px,0)'); }
       if (s !== 1) { tf.push('scale(' + s + ')'); }
       if (!tf.length) { tf.push('translate3d(0px,0px,0) scale(1)'); }
-      if (n.__rise) { n.__rise.cancel(); }
-      n.__rise = n.animate(
+      n.style.willChange = 'transform, opacity';
+      if (n.__rise) { try { n.__rise.cancel(); } catch (e) { } }
+      var anim2 = n.animate(
         [
           { opacity: 0, transform: tf.join(' ') },
           { opacity: 1, transform: 'translate3d(0px,0px,0) scale(1)' }
         ],
-        { duration: dur, delay: Math.round(riseDelay(i, m) / speed), easing: ease, fill: 'backwards' }
+        { duration: dur, delay: Math.round(riseDelay(i, m) / speed), easing: ease, fill: 'both' }
       );
+      bindRiseLifecycle(n, anim2);
+      if (anim2.pause) { anim2.pause(); }
+      batch.push(anim2);
     }
+    scheduleRiseBatch(batch, mySeq);
   }
 
   /** 规格书 4.2：列表子项只做透明度淡入，30ms 错峰、180ms、FADE_OUT */

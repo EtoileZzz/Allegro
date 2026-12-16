@@ -1161,9 +1161,9 @@ if (fs.existsSync(macPlistPath)) {
       && bridge5.indexOf('window.ARBridge.vibrateKind') >= 0);
 
     const motionSrc = fs.readFileSync(path.join(appDir, 'js/motion.js'), 'utf8');
-    ok('C240 左侧切页滑块竖向滑动检测与 viewIn dirStagger 方向轻移配置对齐',
+    ok('C240 左侧切页滑块竖向滑动检测与 viewIn focusDirCalm 方向轻移配置对齐',
       uiSrc.indexOf('Math.abs(from.y - g.y)') >= 0
-      && /k:\s*'dirStagger'[^}\n]*axis:\s*'auto'[^}\n]*dir:\s*true/.test(motionSrc)
+      && /k:\s*'focusDirCalm'[^}\n]*axis:\s*'auto'[^}\n]*dir:\s*true/.test(motionSrc)
       && uiSrc.indexOf("(m.axis === 'auto' || m.dir)") >= 0);
 
     const appCssSrc2 = fs.readFileSync(path.join(appDir, 'css/app.css'), 'utf8');
@@ -1208,15 +1208,16 @@ if (fs.existsSync(macPlistPath)) {
       && winWidgetCs.indexOf('GraphicsUnit.Pixel') >= 0
       && winWidgetCs.indexOf('StringTrimming.EllipsisCharacter') >= 0);
 
-    ok('C246 页面切换默认 coverSlide 方向覆盖、开发者选项与设置子页逐条微距显影契约',
-      /viewIn\s*:\s*\{[\s\S]*?default\s*:\s*'coverSlide'/.test(motionSrc)
+    ok('C246 页面切换默认 focusDirCalm 水平渐现（零上浮/无blur）、原版上浮与覆盖选项、GPU合成及设置子页入场契约',
+      /viewIn\s*:\s*\{[\s\S]*?default\s*:\s*'focusDirCalm'/.test(motionSrc)
+      && /k:\s*'focusDirCalm'[^}\n]*distX:\s*24[^}\n]*y:\s*0[^}\n]*s:\s*0\.986/.test(motionSrc)
+      && /k:\s*'focusDirRise'[^}\n]*y:\s*8/.test(motionSrc)
       && /k:\s*'coverSlide'[\s\S]*?cover:\s*true/.test(motionSrc)
-      && /k:\s*'coverFull'[\s\S]*?cover:\s*true/.test(motionSrc)
       && /k:\s*'coverPush'[\s\S]*?cover:\s*true/.test(motionSrc)
-      && /k:\s*'focusDirCalm'[\s\S]*?s:\s*0\.984[\s\S]*?blur:\s*4\.5/.test(motionSrc)
       && uiSrc.indexOf('function playViewCover(') >= 0
-      && uiSrc.indexOf('blurPx') >= 0
-      && /function\s+playSettingsEnter[\s\S]*?\.set-cat,\s*\.set-section,\s*\.set-group-head/.test(panels5));
+      && uiSrc.indexOf('function scheduleRiseBatch(') >= 0
+      && /function\s+playSettingsEnter[\s\S]*?\.set-cat,\s*\.set-section,\s*\.set-group-head/.test(panels5)
+      && !/function\s+playSettingsEnter[\s\S]*?blurPx/.test(panels5));
 
     const coreSrc3 = fs.readFileSync(path.join(appDir, 'js/core.js'), 'utf8');
     const androidMainSrc = fs.readFileSync(path.join(root5, 'android/src/com/etoilezzz/allegro/MainActivity.java'), 'utf8');

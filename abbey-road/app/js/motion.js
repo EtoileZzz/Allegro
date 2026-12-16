@@ -48,138 +48,66 @@ var AR = window.AR || (window.AR = {});
    */
   var SCENARIOS = {
     zoneFocus: {
-      name: '今日页 · 聚焦放大 / 缩小',
+      name: '今日页 · 卡片展开',
       default: 'rippleSpring',
       styles: [
         {
-          k: 'rippleSpring', name: 'M3 强调物理联动（默认）',
+          k: 'rippleSpring', name: '自然缩放（默认）',
           in: { dur: 420, ease: 'emphasized', content: 'none' },
           out: { dur: 260, ease: 'quint', content: 'none' }
         },
         {
-          // 磁贴翻转：以"你点的位置"那条边为轴翻进来（点右半屏 → 从右往左翻）
-          k: 'tileFlip', name: '磁贴翻转（从点击处翻入）', tile: true,
-          in: { dur: 520, ease: 'tile', fx: 'hingeFlip', fxDur: 640, content: 'none' },
-          out: { dur: 380, ease: 'tile', fx: 'hingeFlipOut', fxDur: 420, content: 'none' }
-        },
-        {
-          k: 'tileMosaic', name: '磁贴拼合',
-          in: { dur: 420, ease: 'quartOut', fx: 'mosaic', fxDur: 460, fxStagger: 55, content: 'none' },
-          out: { dur: 260, ease: 'soft', fx: 'fade', fxDur: 220, content: 'none' }
-        },
-        {
-          k: 'origami', name: '折纸展开',
-          in: { dur: 460, ease: 'expo', fx: 'foldX', fxDur: 520, fxStagger: 45, content: 'none' },
-          out: { dur: 330, ease: 'expoIn', fx: 'foldXOut', fxDur: 320, content: 'none' }
-        },
-        {
-          k: 'depth', name: '景深推移',
-          in: { dur: 440, ease: 'ios', fx: 'depth', fxDur: 520, content: 'none' },
-          out: { dur: 320, ease: 'soft', fx: 'depthOut', fxDur: 320, content: 'none' }
-        },
-        {
-          k: 'spotlight', name: '聚光显影',
-          in: { dur: 420, ease: 'emphasized', fx: 'spotlight', fxDur: 560, content: 'none' },
-          out: { dur: 260, ease: 'soft', fx: 'fade', content: 'none' }
-        },
-        {
-          k: 'cascade', name: '瀑布逐条',
-          in: { dur: 380, ease: 'quint', fx: 'cascade', fxDur: 420, fxStagger: 70, content: 'none' },
-          out: { dur: 240, ease: 'soft', fx: 'fade', content: 'none' }
-        },
-        {
-          k: 'sharedAxis', name: '共享轴推进',
-          in: { dur: 420, ease: 'emphasized', fx: 'axialZ', fxDur: 460, content: 'none' },
-          out: { dur: 320, ease: 'emphasized', fx: 'axialZOut', fxDur: 340, content: 'none' }
-        },
-        {
-          k: 'spring', name: '回弹放大',
+          k: 'spring', name: '轻弹展开',
           in: { dur: 520, ease: 'back', fx: 'settle', content: 'settle' },
           out: { dur: 300, ease: 'soft', content: 'settle' }
         },
         {
-          k: 'ios', name: '顺滑展开',
-          in: { dur: 460, ease: 'ios', fx: 'settle', content: 'rise' },
-          out: { dur: 330, ease: 'ios', content: 'fade' }
-        },
-        {
-          k: 'fadeThrough', name: '淡出淡入',
+          k: 'fadeThrough', name: '淡入淡出',
           in: { dur: 340, ease: 'emphasized', content: 'fade' },
           out: { dur: 260, ease: 'emphasized', content: 'fade' }
         },
         {
-          k: 'stagger', name: '错峰推进',
-          in: { dur: 420, ease: 'expo', content: 'rise', stagger: 45 },
-          out: { dur: 300, ease: 'emphasized', content: 'fade', stagger: 35 }
-        },
-        {
-          k: 'snap', name: '快速吸附',
+          k: 'snap', name: '快速切换',
           in: { dur: 240, ease: 'snappy', content: 'none' },
           out: { dur: 200, ease: 'snappy', content: 'none' }
         },
         {
-          k: 'instant', name: '无动画（瞬切）',
+          k: 'tileFlip', name: '翻转展开', tile: true,
+          in: { dur: 520, ease: 'tile', fx: 'hingeFlip', fxDur: 640, content: 'none' },
+          out: { dur: 380, ease: 'tile', fx: 'hingeFlipOut', fxDur: 420, content: 'none' }
+        },
+        {
+          k: 'instant', name: '无动画',
           in: { dur: 0, ease: 'linear', content: 'none' },
           out: { dur: 0, ease: 'linear', content: 'none' }
         }
       ]
     },
     contentIn: {
-      name: '卡片内容 · 浮入',
+      name: '卡片内容出现',
       default: 'settle',
       styles: [
-        { k: 'settle', name: '上浮落定（默认）', dur: 300, ease: 'expo', y: 10, s: .986, hold: .45 },
-        { k: 'rise', name: '纯上浮', dur: 300, ease: 'quint', y: 16, s: 1, hold: .5 },
-        { k: 'fade', name: '只淡入', dur: 240, ease: 'soft', y: 0, s: 1, hold: .6 },
-        { k: 'zoom', name: '轻微放大', dur: 340, ease: 'back', y: 0, s: .92, hold: .45 },
+        { k: 'settle', name: '轻浮出现（默认）', dur: 300, ease: 'expo', y: 10, s: .986, hold: .45 },
+        { k: 'fade', name: '淡入', dur: 240, ease: 'soft', y: 0, s: 1, hold: .6 },
         { k: 'slide', name: '侧向滑入', dur: 320, ease: 'ios', x: 28, y: 0, s: 1, hold: .5 },
-        { k: 'blurIn', name: '模糊聚焦', dur: 340, ease: 'expo', y: 6, s: 1.02, blur: 10, hold: .55 },
-        { k: 'tileFlip', name: '磁贴翻转（从点击处翻入）', tile: true,
+        { k: 'tileFlip', name: '翻转出现', tile: true,
           dur: 420, ease: 'tile', fx: 'hingeFlip', fxDur: 560, content: 'none' },
-        { k: 'none', name: '不要内容动画', dur: 0 }
+        { k: 'none', name: '无动画', dur: 0 }
       ]
     },
     modal: {
-      name: '弹窗 · 进入 / 退出',
-      // 默认改成磁贴翻转：所有弹窗（位置 / 时间 / 老师 / 备注 / 课程详情 …）
-      // 都从点击处翻入、原路翻回，和卡片、页面切换是同一套语言。
+      name: '弹窗开关',
       default: 'cascade',
       styles: [
         {
-          k: 'cascade', name: '内容逐条拼合（默认）',
+          k: 'cascade', name: '轻浮展开（默认）',
           in: { dur: 210, ease: 'emphasized', from: { o: 0, y: 10, s: 1 }, childStagger: 22 },
           out: { dur: 140, ease: 'soft', to: { o: 0, y: 5, s: 1 } }
         },
         {
-          k: 'pop', name: '弹起',
+          k: 'pop', name: '缩放弹出',
           in: { dur: 240, ease: 'expo', from: { o: 0, y: 12, s: .97 } },
           out: { dur: 170, ease: 'soft', to: { o: 0, y: 6, s: .98 } }
-        },
-        {
-          k: 'tileFlip', name: '磁贴翻转',
-          in: { dur: 460, ease: 'tile', from: { o: 0, ry: 94, s: .94 }, origin: 'click', childStagger: 32 },
-          out: { dur: 320, ease: 'tile', to: { o: 0, ry: 88, s: .96 }, origin: 'click' },
-          tile: true
-        },
-        {
-          k: 'unfold', name: '自上而下展开',
-          in: { dur: 420, ease: 'expo', from: { o: 0, rx: -70, y: -8 }, origin: 'center top', childStagger: 38 },
-          out: { dur: 300, ease: 'expoIn', to: { o: 0, rx: -64, y: -10 }, origin: 'center bottom' }
-        },
-        {
-          k: 'dropIn', name: '落体回弹',
-          in: { dur: 520, ease: 'overshoot', from: { o: 0, y: -46, s: 1 } },
-          out: { dur: 320, ease: 'emphasized', to: { o: 0, y: 64, s: .96 } }
-        },
-        {
-          k: 'spin', name: '旋入放大',
-          in: { dur: 400, ease: 'back', from: { o: 0, s: .72, rot: -6 } },
-          out: { dur: 280, ease: 'emphasized', to: { o: 0, s: .72, rot: 5 } }
-        },
-        {
-          k: 'slideUp', name: '底部推入',
-          in: { dur: 340, ease: 'emphasized', from: { o: 0, y: 52, s: 1 } },
-          out: { dur: 240, ease: 'emphasized', to: { o: 0, y: 60, s: 1 } }
         },
         {
           k: 'sheet', name: '底部抽屉',
@@ -187,19 +115,15 @@ var AR = window.AR || (window.AR = {});
           out: { dur: 300, ease: 'emphasized', to: { o: 0, y: 130, s: 1 } }
         },
         {
-          k: 'slideSide', name: '侧向滑入 / 滑出',
+          k: 'slideSide', name: '侧向滑入',
           in: { dur: 320, ease: 'ios', from: { o: 0, x: 60, s: 1 } },
           out: { dur: 240, ease: 'emphasized', to: { o: 0, x: 70, s: 1 } }
         },
         {
-          k: 'blurIn', name: '模糊聚焦',
-          in: { dur: 360, ease: 'expo', from: { o: 0, s: 1.03, blur: 14 }, childStagger: 35 },
-          out: { dur: 260, ease: 'soft', to: { o: 0, s: 1.02, blur: 10 } }
-        },
-        {
-          k: 'zoomIn', name: '从零放大',
-          in: { dur: 300, ease: 'back', from: { o: 0, s: .78 } },
-          out: { dur: 200, ease: 'emphasized', to: { o: 0, s: .88 } }
+          k: 'tileFlip', name: '翻转弹出',
+          in: { dur: 460, ease: 'tile', from: { o: 0, ry: 94, s: .94 }, origin: 'click', childStagger: 32 },
+          out: { dur: 320, ease: 'tile', to: { o: 0, ry: 88, s: .96 }, origin: 'click' },
+          tile: true
         },
         {
           k: 'none', name: '无动画',
@@ -208,106 +132,66 @@ var AR = window.AR || (window.AR = {});
       ]
     },
     viewIn: {
-      name: '页面切换 · 入场',
-      default: 'coverSlide',
+      name: '主页切页',
+      default: 'focusDirCalm',
       styles: [
-        { k: 'coverSlide', name: '方向浮入覆盖 · 轻浮（默认）', cover: true, axis: 'auto', dir: true, dur: 260, ease: 'ios', inPct: 32, outPct: 18, op0: 0.15, outOp: 0.35 },
-        { k: 'coverFull', name: '方向全距覆盖 · 抽屉', cover: true, axis: 'auto', dir: true, dur: 300, ease: 'ios', inPct: 100, outPct: 22, op0: 1, outOp: 0.45 },
-        { k: 'coverPush', name: '方向双页平推', cover: true, axis: 'auto', dir: true, dur: 280, ease: 'ios', inPct: 100, outPct: 100, op0: 1, outOp: 1, noShadow: true },
-        { k: 'focusDirCalm', name: '微距显影 · 弱错峰', axis: 'auto', dir: true, dur: 320, headDur: 200, ease: 'ios', stagger: 20, maxSlots: 4, distX: 10, distY: 9, headDist: 4, y: 4, s: 0.984, blur: 4.5, op0: 0, headOp: 0, hold: 0.42 },
-        { k: 'dirStagger', name: '方向错峰轻移', axis: 'auto', dir: true, dur: 340, headDur: 240, ease: 'ios', stagger: 28, distX: 32, distY: 28, headDist: 12, y: 6, op0: 0.22, headOp: 0.5, hold: 0.42 },
-        { k: 'rise', name: '错峰上浮（旧版）', dur: 500, ease: 'gentle', y: 12, headY: -24, stagger: 60, s: .97 },
-        { k: 'tile', name: '磁贴翻入', dur: 460, ease: 'tile', y: 0, headY: 0, stagger: 55, s: 1,
+        { k: 'focusDirCalm', name: '轻移渐现（默认）', axis: 'auto', dir: true, dur: 300, headDur: 200, ease: 'ios', stagger: 18, maxSlots: 4, distX: 24, distY: 14, headDist: 10, y: 0, s: 0.986, op0: 0, headOp: 0, hold: 0.42 },
+        { k: 'focusDirRise', name: '上浮渐现（原版）', axis: 'auto', dir: true, dur: 300, headDur: 200, ease: 'ios', stagger: 20, maxSlots: 4, distX: 10, distY: 10, headDist: 4, y: 8, s: 0.986, op0: 0, headOp: 0, hold: 0.42 },
+        { k: 'coverSlide', name: '轻盈覆盖', cover: true, axis: 'auto', dir: true, dur: 260, ease: 'ios', inPct: 32, outPct: 18, op0: 0.15, outOp: 0.35, noShadow: true },
+        { k: 'coverPush', name: '左右平推', cover: true, axis: 'auto', dir: true, dur: 280, ease: 'ios', inPct: 100, outPct: 100, op0: 1, outOp: 1, noShadow: true },
+        { k: 'fade', name: '淡入', dur: 240, ease: 'soft', y: 0, headY: 0, stagger: 0, s: 1 },
+        { k: 'tile', name: '翻转切入', dur: 460, ease: 'tile', y: 0, headY: 0, stagger: 55, s: 1,
           rx: -82, origin: 'center top', tile: true },
-        { k: 'cascade', name: '逐块落下', dur: 380, ease: 'expo', y: -22, headY: -22, stagger: 70, s: 1 },
-        { k: 'depth', name: '景深推近', dur: 480, ease: 'ios', y: 0, headY: 0, stagger: 40, s: .90, blur: 12 },
-        { k: 'fade', name: '只淡入', dur: 260, ease: 'soft', y: 0, headY: 0, stagger: 0, s: 1 },
-        { k: 'slideLeft', name: '右侧滑入', dur: 380, ease: 'ios', x: 26, y: 0, headY: 0, stagger: 30, s: 1 },
-        { k: 'slideUp', name: '整屏上移', dur: 420, ease: 'emphasized', y: 26, headY: 0, stagger: 0, s: 1 },
-        { k: 'zoom', name: '轻微放大', dur: 380, ease: 'back', y: 6, headY: 0, stagger: 0, s: .96 },
         { k: 'none', name: '无动画', dur: 0 }
       ]
     },
     listIn: {
-      name: '列表 · 逐条入场',
+      name: '列表出现',
       default: 'fade',
       styles: [
         { k: 'fade', name: '逐条淡入（默认）', dur: 180, ease: 'quint', stagger: 30, y: 0, s: 1 },
+        { k: 'rise', name: '逐条上浮', dur: 260, ease: 'expo', stagger: 36, y: 12, s: .99 },
+        { k: 'slide', name: '逐条滑入', dur: 260, ease: 'ios', stagger: 30, x: 22, s: 1 },
         { k: 'tile', name: '逐条翻转', dur: 320, ease: 'tile', stagger: 45, y: 0, s: 1,
           rx: -78, origin: 'center top', tile: true },
-        { k: 'cascade', name: '逐条落下', dur: 300, ease: 'expo', stagger: 60, y: -26, s: 1 },
-        { k: 'depth', name: '逐条推近', dur: 340, ease: 'ios', stagger: 40, y: 0, s: .88, blur: 10 },
-        { k: 'rise', name: '逐条上浮', dur: 260, ease: 'expo', stagger: 36, y: 12, s: .99 },
-        { k: 'slide', name: '逐条侧入', dur: 260, ease: 'ios', stagger: 30, x: 22, s: 1 },
-        { k: 'zoom', name: '逐条放大', dur: 260, ease: 'back', stagger: 30, s: .94 },
         { k: 'none', name: '无动画', dur: 0 }
       ]
     },
-    /**
-     * 切换日期（今日页的「今天 / 前一天 / 后一天」，以及本周概览里点日期）。
-     * 只描述"内容层"的姿态，方向由代码按 dir（+1 往后一天 / -1 往前一天）代入：
-     *   dir: true  → 位移跟着方向走（往后一天从右边进、往前一天从左边进）
-     *   flip: true → 方向感更强的绕 Y 轴翻入
-     * 日期栏上的滑块不受这里影响，它永远是一条顺滑的滑动动画。
-     */
     dateSwitch: {
-      name: '切换日期 · 今日 / 前后天',
+      name: '切换日期',
       default: 'settle',
       styles: [
-        /**
-         * 默认：位移小、时间稍长、曲线更柔 —— "沉稳优雅"。
-         * 以前默认是 30px 的强滑入（340ms expo），整页三块内容一起甩，
-         * 看着躁；现在换成 12px 侧移 + 8px 上浮、440ms gentle。
-         */
-        { k: 'settle', name: '沉稳落定（默认）', dir: true, dur: 440, ease: 'gentle', x: 12, y: 8, s: .994, o: .42 },
+        { k: 'settle', name: '轻移淡入（默认）', dir: true, dur: 440, ease: 'gentle', x: 12, y: 8, s: .994, o: .42 },
         { k: 'slideDir', name: '随方向滑入', dir: true, dur: 380, ease: 'expo', x: 26, s: .992, o: .2 },
-        { k: 'slideSoft', name: '轻柔侧移', dir: true, dur: 300, ease: 'ios', x: 18, s: 1 },
-        { k: 'tile', name: '磁贴翻转（从滑动方向翻入）', dir: true, flip: true, dur: 380, ease: 'tile', x: 8, s: .99, tile: true },
-        { k: 'rise', name: '上浮落定', dir: false, dur: 320, ease: 'gentle', x: 0, y: 14, s: .994 },
-        { k: 'zoom', name: '轻微放大', dir: false, dur: 300, ease: 'back', x: 0, y: 0, s: .96 },
         { k: 'fade', name: '原地淡入', dir: false, dur: 240, ease: 'soft', x: 0, y: 0, s: 1 },
+        { k: 'tile', name: '翻转切换', dir: true, flip: true, dur: 380, ease: 'tile', x: 8, s: .99, tile: true },
         { k: 'none', name: '无动画', dir: false, dur: 0 }
       ]
     },
-    /**
-     * 明暗主题切换。切的是"整页颜色"，所以这里的 dur 同时决定
-     * 颜色令牌插值的总时长（见 ui.js playThemeSwitch）：
-     *   fx: ripple → 以点击处为圆心扩散一层柔光
-     *   fx: sweep  → 从最顶上一整条往下扫（系统自己切换时用）
-     *   fx: none   → 只做颜色渐变，不叠加光
-     *   cross      → 整页交叉淡入（View Transitions 可用时；否则等同只渐变）
-     */
     themeSwitch: {
-      name: '切换主题 · 亮 / 暗',
+      name: '切换深浅色',
       default: 'auto',
       styles: [
         {
-          k: 'auto', name: '自动（点按=扩散 / 系统=顶部下扫）',
+          k: 'auto', name: '自动（点击扩散 / 系统下扫）',
           dur: 420, ease: 'linear', fx: 'auto'
         },
         {
-          /**
-           * 点击处扩散（v0.3.7 第 3 版）：
-           *   · 底层是"旧主题快照"，上层是一块目标主题底色的"墨滴"；
-           *   · 墨滴用 transform: scale() 线性长大（合成器直接跑，不再逐帧改 mask）；
-           *   · 墨滴的不透明度随扩散从 0.35 涨到 1，铺满后淡出 140ms。
-           * 线性是用户要的：不用缓动，靠"透明度随扩散增加"来出层次。
-           */
           k: 'ripple', name: '点击处扩散', dur: 420, ease: 'linear',
           fx: 'ripple', feather: 96
         },
         {
-          k: 'sweepTop', name: '顶部整条下扫', dur: 460, ease: 'linear',
+          k: 'sweepTop', name: '从顶部下扫', dur: 460, ease: 'linear',
           fx: 'sweep', feather: 96
         },
         {
-          k: 'colorOnly', name: '只渐变色', dur: 420, ease: 'quint', fx: 'none'
+          k: 'colorOnly', name: '纯渐变色', dur: 420, ease: 'quint', fx: 'none'
         },
         {
-          k: 'cross', name: '整页交叉淡入', dur: 380, ease: 'soft', fx: 'cross'
+          k: 'cross', name: '整页淡入', dur: 380, ease: 'soft', fx: 'cross'
         },
         {
-          k: 'none', name: '无动画（瞬切）', dur: 0, ease: 'linear', fx: 'none'
+          k: 'none', name: '无动画', dur: 0, ease: 'linear', fx: 'none'
         }
       ]
     }
