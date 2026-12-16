@@ -3287,8 +3287,13 @@ var AR = window.AR || (window.AR = {});
       return;
     }
     if (key === 'viewIn') {
+      var vmPreview = AR.Motion ? AR.Motion.get('viewIn') : null;
       var panel = host.querySelector('.set-section');
-      if (panel) { AR.UI.enterRise(panel.parentNode || host); }
+      if (vmPreview && vmPreview.cover) {
+        AR.UI.enterRise($('view-settings') || (panel ? (panel.parentNode || host) : host));
+      } else if (panel) {
+        AR.UI.enterRise(panel.parentNode || host);
+      }
       return;
     }
     if (key === 'listIn') {

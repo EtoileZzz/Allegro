@@ -209,9 +209,12 @@ var AR = window.AR || (window.AR = {});
     },
     viewIn: {
       name: '页面切换 · 入场',
-      default: 'focusDirCalm',
+      default: 'coverSlide',
       styles: [
-        { k: 'focusDirCalm', name: '微距显影 · 弱错峰（默认）', axis: 'auto', dir: true, dur: 320, headDur: 200, ease: 'ios', stagger: 20, maxSlots: 4, distX: 10, distY: 9, headDist: 4, y: 4, s: 0.984, blur: 4.5, op0: 0, headOp: 0, hold: 0.42 },
+        { k: 'coverSlide', name: '方向浮入覆盖 · 轻浮（默认）', cover: true, axis: 'auto', dir: true, dur: 260, ease: 'ios', inPct: 32, outPct: 18, op0: 0.15, outOp: 0.35 },
+        { k: 'coverFull', name: '方向全距覆盖 · 抽屉', cover: true, axis: 'auto', dir: true, dur: 300, ease: 'ios', inPct: 100, outPct: 22, op0: 1, outOp: 0.45 },
+        { k: 'coverPush', name: '方向双页平推', cover: true, axis: 'auto', dir: true, dur: 280, ease: 'ios', inPct: 100, outPct: 100, op0: 1, outOp: 1, noShadow: true },
+        { k: 'focusDirCalm', name: '微距显影 · 弱错峰', axis: 'auto', dir: true, dur: 320, headDur: 200, ease: 'ios', stagger: 20, maxSlots: 4, distX: 10, distY: 9, headDist: 4, y: 4, s: 0.984, blur: 4.5, op0: 0, headOp: 0, hold: 0.42 },
         { k: 'dirStagger', name: '方向错峰轻移', axis: 'auto', dir: true, dur: 340, headDur: 240, ease: 'ios', stagger: 28, distX: 32, distY: 28, headDist: 12, y: 6, op0: 0.22, headOp: 0.5, hold: 0.42 },
         { k: 'rise', name: '错峰上浮（旧版）', dur: 500, ease: 'gentle', y: 12, headY: -24, stagger: 60, s: .97 },
         { k: 'tile', name: '磁贴翻入', dur: 460, ease: 'tile', y: 0, headY: 0, stagger: 55, s: 1,

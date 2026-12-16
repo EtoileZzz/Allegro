@@ -1254,16 +1254,126 @@ var AR = window.AR || (window.AR = {});
   }
 
   var TAB_INDEX = { today: 0, week: 1, 'import': 2, custom: 2, settings: 3 };
+  var activeViewTransition = null;
+
+  function finishViewTransition() {
+    var t = activeViewTransition;
+    if (!t) { return; }
+    activeViewTransition = null;
+    if (t.timer) { clearTimeout(t.timer); t.timer = null; }
+    if (t.inAnim) { try { t.inAnim.cancel(); } catch (e) { } }
+    if (t.outAnim) { try { t.outAnim.cancel(); } catch (e) { } }
+    if (t.mainEl) { t.mainEl.classList.remove('view-transitioning'); }
+    if (t.leaving) {
+      t.leaving.classList.remove('view-leaving', 'dir-x-pos', 'dir-x-neg', 'dir-y-pos', 'dir-y-neg');
+      t.leaving.style.left = '';
+      t.leaving.style.top = '';
+      t.leaving.style.width = '';
+      t.leaving.style.height = '';
+      if (t.leaving.id !== 'view-' + currentView) { t.leaving.hidden = true; }
+    }
+    if (t.entering) {
+      t.entering.classList.remove('view-entering', 'dir-x-pos', 'dir-x-neg', 'dir-y-pos', 'dir-y-neg');
+    }
+  }
+
+  function playViewCover(prevEl, nextEl, prevBox, dirSign, m) {
+    finishViewTransition();
+    var mainEl = document.querySelector('.main');
+    var railEl = document.querySelector('.rail');
+    var isRail = railEl ? (railEl.offsetWidth > 0) : (document.documentElement.clientWidth >= 900);
+    var rm = !!(AR.Motion && AR.Motion.reduceMotion && AR.Motion.reduceMotion());
+    var speed = motionSpeed();
+    var dur = rm ? 140 : Math.round(((m && m.dur != null) ? m.dur : 260) / speed);
+    var ease = AR.Motion ? AR.Motion.ease((m && m.ease) || 'ios') : 'cubic-bezier(.32,.72,0,1)';
+    if (dur <= 0 || !nextEl.animate) {
+      if (prevEl && prevEl.id !== 'view-' + currentView) { prevEl.hidden = true; }
+      return;
+    }
+
+    var inPct = (m && m.inPct != null) ? m.inPct : 32;
+    var outPct = (m && m.outPct != null) ? m.outPct : 18;
+    var op0 = (m && m.op0 != null) ? m.op0 : 0.15;
+    var outOp = (m && m.outOp != null) ? m.outOp : 0.35;
+    var dSign = dirSign < 0 ? -1 : 1;
+
+    var inTf, outTf, dirCls;
+    if (rm) {
+      inTf = 'translate3d(0,0,0)';
+      outTf = 'translate3d(0,0,0)';
+      dirCls = '';
+      op0 = 0;
+      outOp = 0;
+    } else if (isRail) {
+      inTf = 'translate3d(0,' + (dSign * inPct) + '%,0)';
+      outTf = 'translate3d(0,' + (-dSign * outPct) + '%,0)';
+      dirCls = dSign > 0 ? 'dir-y-pos' : 'dir-y-neg';
+    } else {
+      inTf = 'translate3d(' + (dSign * inPct) + '%,0,0)';
+      outTf = 'translate3d(' + (-dSign * outPct) + '%,0,0)';
+      dirCls = dSign > 0 ? 'dir-x-pos' : 'dir-x-neg';
+    }
+
+    if (mainEl) { mainEl.classList.add('view-transitioning'); }
+    if (prevEl && prevBox) {
+      prevEl.classList.add('view-leaving');
+      prevEl.style.left = prevBox.l + 'px';
+      prevEl.style.top = prevBox.t + 'px';
+      prevEl.style.width = prevBox.w + 'px';
+      prevEl.style.height = prevBox.h + 'px';
+    }
+    nextEl.classList.add('view-entering');
+    if (dirCls && !(m && m.noShadow)) { nextEl.classList.add(dirCls); }
+
+    void nextEl.offsetWidth;
+    var outAnim = (prevEl && prevEl.animate) ? prevEl.animate(
+      [
+        { opacity: 1, transform: 'translate3d(0,0,0)' },
+        { opacity: outOp, transform: outTf }
+      ],
+      { duration: dur, easing: ease, fill: 'forwards' }
+    ) : null;
+    var inAnim = nextEl.animate(
+      [
+        { opacity: op0, transform: inTf },
+        { opacity: 1, transform: 'translate3d(0,0,0)' }
+      ],
+      { duration: dur, easing: ease, fill: 'both' }
+    );
+
+    var tok = {
+      mainEl: mainEl, leaving: prevEl, entering: nextEl,
+      inAnim: inAnim, outAnim: outAnim, timer: null
+    };
+    activeViewTransition = tok;
+    function done() {
+      if (activeViewTransition !== tok) { return; }
+      finishViewTransition();
+    }
+    inAnim.onfinish = done;
+    inAnim.oncancel = done;
+    tok.timer = setTimeout(done, dur + 80);
+  }
 
   function show(view) {
     var prevView = currentView;
     var dirSign = (TAB_INDEX[view] != null && TAB_INDEX[prevView] != null && TAB_INDEX[view] < TAB_INDEX[prevView]) ? -1 : 1;
     currentView = view;
+    finishViewTransition();
     syncCustomTabNav();
+    var vm = AR.Motion ? AR.Motion.get('viewIn') : null;
+    var prevEl = (prevView && prevView !== view) ? $('view-' + prevView) : null;
+    var viewEl = $('view-' + view);
+    var useCover = !!(vm && vm.cover && prevEl && viewEl && !prevEl.hidden && viewEl.animate);
+    var prevBox = useCover ? {
+      l: prevEl.offsetLeft, t: prevEl.offsetTop,
+      w: prevEl.offsetWidth, h: prevEl.offsetHeight
+    } : null;
+
     var views = ['today', 'week', 'import', 'custom', 'settings'];
     for (var i = 0; i < views.length; i++) {
       var node = $('view-' + views[i]);
-      if (node) { node.hidden = (views[i] !== view); }
+      if (node) { node.hidden = useCover ? (views[i] !== view && views[i] !== prevView) : (views[i] !== view); }
     }
     var btns = document.querySelectorAll('.nav-btn');
     var rm = !!(AR.Motion && AR.Motion.reduceMotion && AR.Motion.reduceMotion());
@@ -1295,9 +1405,11 @@ var AR = window.AR || (window.AR = {});
     if (view === 'settings' && AR.Panels) { AR.Panels.renderSettings(); }
     if (view === 'import' && AR.Panels) { AR.Panels.renderImport(); }
     if (view === 'custom') { renderCustom(); }
-    // 规格书 4.1：整屏区块 60ms 错峰入场
-    var viewEl = $('view-' + view);
-    enterRise(viewEl, { dirSign: dirSign });
+    if (useCover) {
+      playViewCover(prevEl, viewEl, prevBox, dirSign, vm);
+    } else {
+      enterRise(viewEl, { dirSign: dirSign });
+    }
     // 切页：本页所有分段滑块落位 + 进场淡入（底栏胶囊上面已直接滑动，不再叠 enter）
     enhanceSegmented(viewEl, true, true);
   }
@@ -11542,9 +11654,28 @@ var AR = window.AR || (window.AR = {});
     var m = AR.Motion ? AR.Motion.get('viewIn') : null;
     if (m && !m.dur) { return; }                       // 「无动画」
     var speed = motionSpeed();
-    var nodes = riseNodes(viewEl);
     var dur = m ? Math.round(m.dur / speed) : 500;
     var ease = AR.Motion ? AR.Motion.ease(m && m.ease) : 'cubic-bezier(.2,.8,.3,1)';
+    if (m && m.cover) {
+      var covRailEl = document.querySelector('.rail');
+      var covIsRail = covRailEl ? (covRailEl.offsetWidth > 0) : (document.documentElement.clientWidth >= 900);
+      var covRm = !!(AR.Motion && AR.Motion.reduceMotion && AR.Motion.reduceMotion());
+      var covSign = (opts && opts.dirSign) ? opts.dirSign : 1;
+      var covPct = m.inPct != null ? m.inPct : 32;
+      var covOp0 = covRm ? 0 : (m.op0 != null ? m.op0 : 0.15);
+      var covTf = covRm
+        ? 'translate3d(0,0,0)'
+        : (covIsRail ? 'translate3d(0,' + (covSign * covPct) + '%,0)' : 'translate3d(' + (covSign * covPct) + '%,0,0)');
+      if (viewEl.animate) {
+        if (viewEl.__rise) { viewEl.__rise.cancel(); }
+        viewEl.__rise = viewEl.animate(
+          [{ opacity: covOp0, transform: covTf }, { opacity: 1, transform: 'translate3d(0,0,0)' }],
+          { duration: covRm ? 140 : dur, easing: ease, fill: 'backwards' }
+        );
+      }
+      return;
+    }
+    var nodes = riseNodes(viewEl);
     var maxAnim = Math.min(nodes.length, 10);
     if (m && (m.axis === 'auto' || m.dir)) {
       var railEl = document.querySelector('.rail');

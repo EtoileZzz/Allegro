@@ -156,6 +156,8 @@
   var discardAttTimer = null;
   var lastMidScrollKey = '';
   var lastMainScrollKey = '';
+  var lastResizeMob = false;
+  var lastResizeW = 0;
 
   /* ── IndexedDB 二进制分片存储（禁止整包 base64） ── */
   function openDB() {
@@ -4466,8 +4468,23 @@
       }
     });
     bindEdgeAndTrackpadGestures();
+    lastResizeMob = isMobileWidth();
+    lastResizeW = window.innerWidth || 0;
     window.addEventListener('resize', function () {
-      if (isOpenFlag) { render(); }
+      if (!isOpenFlag) { return; }
+      var curMob = isMobileWidth();
+      var curW = window.innerWidth || 0;
+      var ae = document.activeElement;
+      var inEditorFocus = !!(ae && rootEl && rootEl.contains(ae)
+        && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.isContentEditable));
+      if (curMob === lastResizeMob && Math.abs(curW - lastResizeW) < 4) { return; }
+      if (inEditorFocus && curMob === lastResizeMob) {
+        lastResizeW = curW;
+        return;
+      }
+      lastResizeMob = curMob;
+      lastResizeW = curW;
+      render();
     });
     if (window.visualViewport && window.visualViewport.addEventListener) {
       var updateKbInset = function () {
@@ -4486,6 +4503,8 @@
     if (!isDevEnabled()) { return false; }
     ensureRoot();
     isOpenFlag = true;
+    lastResizeMob = isMobileWidth();
+    lastResizeW = window.innerWidth || 0;
     ui.scope = 'smart:all';
     ui.previewFolderId = null;
     ui.previewTag = null;

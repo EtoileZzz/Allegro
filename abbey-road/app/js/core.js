@@ -200,7 +200,13 @@ var APP_VERSION = '0.5.9';
           builtIn: true, updatedAt: BUILTIN_TYPE_V2_EPOCH
         });
       } else {
+        existing.id = b.key;
+        existing.key = b.key;
         existing.builtIn = true;
+        if (existing.deletedAt) { delete existing.deletedAt; }
+        if (!existing.label) { existing.label = b.label; }
+        if (!existing.hex) { existing.hex = b.hex; }
+        if (!existing.mark) { existing.mark = existing.label ? existing.label.charAt(0) : b.mark; }
         if (!existing.updatedAt || existing.updatedAt === BUILTIN_TYPE_EPOCH) {
           if (!existing.hex || isBuiltInHexOld(b.key, existing.hex)) { existing.hex = b.hex; }
           existing.updatedAt = BUILTIN_TYPE_V2_EPOCH;
@@ -208,6 +214,16 @@ var APP_VERSION = '0.5.9';
       }
     }
     return list;
+  }
+  function stripBuiltInTypeTombstones(st) {
+    if (!st || !Array.isArray(st.tombstones) || !st.tombstones.length) { return; }
+    var kept = [];
+    for (var i = 0; i < st.tombstones.length; i++) {
+      var tb = st.tombstones[i];
+      if (tb && tb.entity === 'types' && isBuiltInTypeKey(tb.id)) { continue; }
+      kept.push(tb);
+    }
+    if (kept.length !== st.tombstones.length) { st.tombstones = kept; }
   }
   function isDeletedTypeKey(key) {
     var list = (state && Array.isArray(state.types)) ? state.types : [];
@@ -221,6 +237,7 @@ var APP_VERSION = '0.5.9';
     if (!state) { return []; }
     if (Object.prototype.toString.call(state.types) !== '[object Array]') { state.types = []; }
     normalizeBuiltInTypes(state.types);
+    stripBuiltInTypeTombstones(state);
     return state.types;
   }
 
@@ -4307,6 +4324,7 @@ function todoLongList() { return todoDailyList(); }
     var st = target || state;
     if (!st || !Array.isArray(st.types)) { return 0; }
     normalizeBuiltInTypes(st.types);
+    stripBuiltInTypeTombstones(st);
     var canonByKey = {};
     var i;
     for (i = 0; i < st.types.length; i++) {
@@ -4549,6 +4567,7 @@ function todoLongList() { return todoDailyList(); }
     var tombs = dedupeTombstones(raw);
     for (var i = 0; i < tombs.length; i++) {
       var tb = tombs[i];
+      if (tb && tb.entity === 'types' && isBuiltInTypeKey(tb.id)) { plan.tombstonesDropped++; continue; }
       var live = liveRecordById(tb.entity, tb.id);
       // 本机记录更晚 → 保留本机、丢弃墓碑（不再"无条件删除"）
       if (live && String(stampOf(live)) > String(tb.deletedAt || '')) { plan.tombstonesDropped++; continue; }
@@ -4618,6 +4637,7 @@ function todoLongList() { return todoDailyList(); }
         var local = byId[rec.id];                              // ① 优先按记录 id 配对
         var target = local || ((!local && key && byKey[key]) ? byKey[key] : null);  // ② 退回内容键
         if (!target) {
+          if (table === 'types' && rec.deletedAt && (rec.builtIn || isBuiltInTypeKey(rec.key || rec.id))) { continue; }
           var ltDel = hadExplicitId ? localTomb[table + ':' + rec.id] : '';
           if (ltDel) {
             if (!prefer && !rec.deletedAt && ltDel >= String(stampOf(rec))) { continue; }
@@ -4635,16 +4655,21 @@ function todoLongList() { return todoDailyList(); }
         var diff = JSON.stringify(rec) !== JSON.stringify(target);
         if (table === 'types' && (target.builtIn || isBuiltInTypeKey(target.id || target.key))) {
           var canonSlot = String(target.key || target.id || '');
+          if (rec && rec.deletedAt) {
+            if (rec.id !== canonSlot) { continue; }
+            rec = copyPlain(rec);
+            delete rec.deletedAt;
+          }
+          if (target.deletedAt) {
+            delete target.deletedAt;
+            plan.dropLocalTombstones.push({ entity: table, id: target.id });
+          }
           if (rec && !rec.builtIn) {
             rec = copyPlain(rec);
             rec.id = canonSlot; rec.key = canonSlot; rec.builtIn = true;
           }
           if (sameTypeContent(target, rec)) { continue; }
           if (prefer || rs > ls) {
-            if (!prefer && target.deletedAt && !rec.deletedAt && String(target.deletedAt) >= rs) { continue; }
-            if (target.deletedAt && !rec.deletedAt) {
-              plan.dropLocalTombstones.push({ entity: table, id: target.id });
-            }
             plan.updates.push({ table: table, id: target.id, rec: rec });
           } else if (rs === ls) {
             var localOldHex = isBuiltInHexOld(canonSlot, target.hex);
@@ -4931,6 +4956,10 @@ function todoLongList() { return todoDailyList(); }
       var keepTombs = [];
       for (var t = 0; t < tombs.length; t++) {
         var tb = tombs[t];
+        if (tb && tb.entity === 'types' && isBuiltInTypeKey(tb.id)) {
+          dropTombstone(tb.entity, tb.id);
+          continue;
+        }
         var live = liveRecordById(tb.entity, tb.id);
         if (live && String(stampOf(live)) > String(tb.deletedAt || '')) {
           dropTombstone(tb.entity, tb.id);   // 过期墓碑：丢掉，别在下一步又并回来
@@ -4965,6 +4994,7 @@ function todoLongList() { return todoDailyList(); }
 
   function applyTombstone(tomb) {
     if (!tomb || !tomb.entity || !tomb.id) { return; }
+    if (tomb.entity === 'types' && isBuiltInTypeKey(tomb.id)) { return; }
     var list = state[tomb.entity];
     if (!Array.isArray(list)) { return; }
     /* v0.4.1：对方删掉的东西也在本机「软删除」——进回收站、可恢复，

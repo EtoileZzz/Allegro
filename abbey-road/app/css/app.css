@@ -5235,3 +5235,26 @@ body[data-theme="dark"] .chart-dot { border-color: #181d28; }
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .cf-acts { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; }
+
+/* ── 主页切页：方向浮入覆盖 ─────────────────────────────── */
+.main.view-transitioning { overflow: hidden; }
+.view.view-leaving,
+.view.view-entering { will-change: transform, opacity; }
+.view.view-leaving {
+  position: absolute;
+  z-index: 1;
+  pointer-events: none;
+}
+.view.view-entering {
+  position: relative;
+  z-index: 2;
+  background: var(--bg-base);
+}
+.view.view-entering.dir-x-pos { box-shadow: -12px 0 28px rgba(0, 0, 0, 0.08); }
+.view.view-entering.dir-x-neg { box-shadow: 12px 0 28px rgba(0, 0, 0, 0.08); }
+.view.view-entering.dir-y-pos { box-shadow: 0 -12px 28px rgba(0, 0, 0, 0.08); }
+.view.view-entering.dir-y-neg { box-shadow: 0 12px 28px rgba(0, 0, 0, 0.08); }
+[data-theme="dark"] .view.view-entering.dir-x-pos { box-shadow: -12px 0 32px rgba(0, 0, 0, 0.34); }
+[data-theme="dark"] .view.view-entering.dir-x-neg { box-shadow: 12px 0 32px rgba(0, 0, 0, 0.34); }
+[data-theme="dark"] .view.view-entering.dir-y-pos { box-shadow: 0 -12px 32px rgba(0, 0, 0, 0.34); }
+[data-theme="dark"] .view.view-entering.dir-y-neg { box-shadow: 0 12px 32px rgba(0, 0, 0, 0.34); }

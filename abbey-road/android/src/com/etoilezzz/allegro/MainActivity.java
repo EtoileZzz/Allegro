@@ -20,6 +20,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
 import android.os.PowerManager;
+import android.os.VibrationAttributes;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
 import android.provider.AlarmClock;
@@ -579,6 +580,15 @@ public class MainActivity extends Activity {
             }
         }
 
+        private void triggerVibration(Vibrator v, VibrationEffect effect) {
+            if (v == null || effect == null) return;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                v.vibrate(effect, VibrationAttributes.createForUsage(VibrationAttributes.USAGE_TOUCH));
+            } else {
+                v.vibrate(effect);
+            }
+        }
+
         /** 重要操作震动：ms 时长，amp 振幅（1-255，0 表示用系统默认）。 */
         @JavascriptInterface
         public void vibrate(final int ms, final int amp) {
@@ -589,7 +599,7 @@ public class MainActivity extends Activity {
                         if (v == null || !v.hasVibrator()) return;
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                             int amplitude = amp <= 0 ? VibrationEffect.DEFAULT_AMPLITUDE : amp;
-                            v.vibrate(VibrationEffect.createOneShot(ms, amplitude));
+                            triggerVibration(v, VibrationEffect.createOneShot(ms, amplitude));
                         } else {
                             v.vibrate(ms);
                         }
@@ -600,7 +610,7 @@ public class MainActivity extends Activity {
             });
         }
 
-        /** 分级触感震动：6 档场景波形（API 30+ 用硬件 Primitive 合成，旧版自动回落）。 */
+        /** 分级触感震动：6 档场景波形（仅在硬件确认支持对应 Primitive 时用 Composition 合成，否则回落到通用波形/脉冲）。 */
         @JavascriptInterface
         public void vibrateKind(final String kind, final String intensity) {
             runOnUiThread(new Runnable() {
@@ -611,44 +621,58 @@ public class MainActivity extends Activity {
                         float scale = "weak".equals(intensity) ? 0.52f : ("strong".equals(intensity) ? 1.0f : 0.78f);
                         String k = kind == null ? "light" : kind;
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                            VibrationEffect.Composition comp = VibrationEffect.startComposition();
+                            boolean useComp = false;
                             if ("warn".equals(k)) {
-                                comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_THUD, scale, 0);
-                                comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_LOW_TICK, Math.min(1f, scale * 0.9f), 55);
-                            } else if ("heavy".equals(k)) {
-                                comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_CLICK, Math.min(1f, scale * 0.95f), 0);
+                                useComp = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+                                        && v.areAllPrimitivesSupported(
+                                                VibrationEffect.Composition.PRIMITIVE_THUD,
+                                                VibrationEffect.Composition.PRIMITIVE_LOW_TICK);
                             } else if ("check".equals(k)) {
-                                comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_TICK, Math.min(1f, scale * 0.6f), 0);
-                                comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_CLICK, Math.min(1f, scale * 0.85f), 42);
-                            } else if ("medium".equals(k)) {
-                                comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_CLICK, Math.min(1f, scale * 0.72f), 0);
+                                useComp = v.areAllPrimitivesSupported(
+                                        VibrationEffect.Composition.PRIMITIVE_TICK,
+                                        VibrationEffect.Composition.PRIMITIVE_CLICK);
+                            } else if ("heavy".equals(k) || "medium".equals(k)) {
+                                useComp = v.areAllPrimitivesSupported(VibrationEffect.Composition.PRIMITIVE_CLICK);
                             } else if ("tap".equals(k)) {
-                                comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_TICK, Math.min(1f, scale * 0.65f), 0);
+                                useComp = v.areAllPrimitivesSupported(VibrationEffect.Composition.PRIMITIVE_TICK);
                             } else {
-                                comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_LOW_TICK, Math.min(1f, scale * 0.48f), 0);
+                                useComp = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+                                        && v.areAllPrimitivesSupported(VibrationEffect.Composition.PRIMITIVE_LOW_TICK);
                             }
-                            v.vibrate(comp.compose());
-                            return;
-                        }
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                            int effId = "warn".equals(k) || "heavy".equals(k)
-                                    ? VibrationEffect.EFFECT_HEAVY_CLICK
-                                    : ("medium".equals(k) || "check".equals(k) ? VibrationEffect.EFFECT_CLICK : VibrationEffect.EFFECT_TICK);
-                            v.vibrate(VibrationEffect.createPredefined(effId));
-                            return;
+                            if (useComp) {
+                                VibrationEffect.Composition comp = VibrationEffect.startComposition();
+                                if ("warn".equals(k)) {
+                                    comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_THUD, scale, 0);
+                                    comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_LOW_TICK, Math.min(1f, scale * 0.9f), 55);
+                                } else if ("heavy".equals(k)) {
+                                    comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_CLICK, Math.min(1f, scale * 0.95f), 0);
+                                } else if ("check".equals(k)) {
+                                    comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_TICK, Math.min(1f, scale * 0.6f), 0);
+                                    comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_CLICK, Math.min(1f, scale * 0.85f), 42);
+                                } else if ("medium".equals(k)) {
+                                    comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_CLICK, Math.min(1f, scale * 0.72f), 0);
+                                } else if ("tap".equals(k)) {
+                                    comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_TICK, Math.min(1f, scale * 0.65f), 0);
+                                } else {
+                                    comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_LOW_TICK, Math.min(1f, scale * 0.48f), 0);
+                                }
+                                triggerVibration(v, comp.compose());
+                                return;
+                            }
                         }
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                             if ("warn".equals(k)) {
                                 int a1 = Math.max(40, Math.min(255, Math.round(180 * scale)));
-                                v.vibrate(VibrationEffect.createWaveform(new long[]{0, 20, 46, 26}, new int[]{0, a1, 0, Math.min(255, a1 + 25)}, -1));
+                                triggerVibration(v, VibrationEffect.createWaveform(new long[]{0, 20, 46, 26}, new int[]{0, a1, 0, Math.min(255, a1 + 25)}, -1));
                             } else if ("check".equals(k)) {
                                 int a0 = Math.max(30, Math.min(255, Math.round(115 * scale)));
                                 int a1 = Math.max(50, Math.min(255, Math.round(185 * scale)));
-                                v.vibrate(VibrationEffect.createWaveform(new long[]{0, 10, 38, 16}, new int[]{0, a0, 0, a1}, -1));
+                                triggerVibration(v, VibrationEffect.createWaveform(new long[]{0, 10, 38, 16}, new int[]{0, a0, 0, a1}, -1));
                             } else {
-                                int ms = "heavy".equals(k) ? 26 : ("medium".equals(k) ? 16 : ("tap".equals(k) ? 10 : 6));
-                                int amp = Math.max(24, Math.min(255, Math.round(("heavy".equals(k) ? 210 : ("medium".equals(k) ? 150 : 95)) * scale)));
-                                v.vibrate(VibrationEffect.createOneShot(ms, amp));
+                                int ms = "heavy".equals(k) ? 24 : ("medium".equals(k) ? 16 : ("tap".equals(k) ? 11 : 8));
+                                int baseAmp = "heavy".equals(k) ? 210 : ("medium".equals(k) ? 155 : ("tap".equals(k) ? 110 : 80));
+                                int amp = Math.max(28, Math.min(255, Math.round(baseAmp * scale)));
+                                triggerVibration(v, VibrationEffect.createOneShot(ms, amp));
                             }
                         } else {
                             v.vibrate("warn".equals(k) ? 34 : ("heavy".equals(k) ? 24 : 10));

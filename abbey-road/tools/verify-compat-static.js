@@ -1208,11 +1208,23 @@ if (fs.existsSync(macPlistPath)) {
       && winWidgetCs.indexOf('GraphicsUnit.Pixel') >= 0
       && winWidgetCs.indexOf('StringTrimming.EllipsisCharacter') >= 0);
 
-    ok('C246 页面切换默认 focusDirCalm 微距显影与设置子页逐条微距显影契约',
-      /viewIn\s*:\s*\{[\s\S]*?default\s*:\s*'focusDirCalm'/.test(motionSrc)
+    ok('C246 页面切换默认 coverSlide 方向覆盖、开发者选项与设置子页逐条微距显影契约',
+      /viewIn\s*:\s*\{[\s\S]*?default\s*:\s*'coverSlide'/.test(motionSrc)
+      && /k:\s*'coverSlide'[\s\S]*?cover:\s*true/.test(motionSrc)
+      && /k:\s*'coverFull'[\s\S]*?cover:\s*true/.test(motionSrc)
+      && /k:\s*'coverPush'[\s\S]*?cover:\s*true/.test(motionSrc)
       && /k:\s*'focusDirCalm'[\s\S]*?s:\s*0\.984[\s\S]*?blur:\s*4\.5/.test(motionSrc)
+      && uiSrc.indexOf('function playViewCover(') >= 0
       && uiSrc.indexOf('blurPx') >= 0
       && /function\s+playSettingsEnter[\s\S]*?\.set-cat,\s*\.set-section,\s*\.set-group-head/.test(panels5));
+
+    const coreSrc3 = fs.readFileSync(path.join(appDir, 'js/core.js'), 'utf8');
+    const androidMainSrc = fs.readFileSync(path.join(root5, 'android/src/com/etoilezzz/allegro/MainActivity.java'), 'utf8');
+    ok('C248 Android 震动原语支持检查、内置日程类型防误删复活与 Pocket 键盘 resize 防重建契约',
+      androidMainSrc.indexOf('areAllPrimitivesSupported') >= 0
+      && androidMainSrc.indexOf('USAGE_TOUCH') >= 0
+      && coreSrc3.indexOf('stripBuiltInTypeTombstones') >= 0
+      && /function\s+applyTombstone[\s\S]*?isBuiltInTypeKey\(tomb\.id\)/.test(coreSrc3));
 
     const pocketJs = fs.readFileSync(path.join(appDir, 'js/pocket.js'), 'utf8');
     const pocketEntryJs = fs.readFileSync(path.join(appDir, 'js/pocket-entry.js'), 'utf8');
