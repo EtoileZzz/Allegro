@@ -9,7 +9,7 @@ var AR = window.AR || (window.AR = {});
 (function () {
   'use strict';
 
-var APP_VERSION = '0.5.9';
+var APP_VERSION = '0.5.9a';
   var SCHEMA_VERSION = 1;
   var STORAGE_KEY = 'abbeyroad.state.v1';
   var LAYOUT_KEY = 'abbeyroad.layout.v1';
@@ -560,6 +560,9 @@ var APP_VERSION = '0.5.9';
     }
     if (!state) { state = defaultState(); }
     captureSettingsSnap(state);
+    if (AR.History && AR.History._scheduleBaseline) {
+      try { AR.History._scheduleBaseline(); } catch (e3) { }
+    }
     return state;
   }
 
@@ -2632,16 +2635,21 @@ function todoLongList() { return todoDailyList(); }
     return s;
   }
 
+  function writeToStorageAndNotify() {
+    stampChangedSettings(state);
+    state.exportedAt = state.exportedAt; // 保持用户上次导出时间
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    // v0.4.6：本地存盘成功后，通知云同步「有改动待推送」（没配置时是空操作）
+    if (AR.Sync && AR.Sync.onLocalSave) { try { AR.Sync.onLocalSave(); } catch (e) { } }
+    if (AR.History && AR.History._onSave) { try { AR.History._onSave(); } catch (e2) { } }
+    saveFailed = false;
+  }
+
   function save(immediate) {
     if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
     var write = function () {
       try {
-        stampChangedSettings(state);
-        state.exportedAt = state.exportedAt; // 保持用户上次导出时间
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-    // v0.4.6：本地存盘成功后，通知云同步「有改动待推送」（没配置时是空操作）
-    if (AR.Sync && AR.Sync.onLocalSave) { try { AR.Sync.onLocalSave(); } catch (e) { } }
-        saveFailed = false;
+        writeToStorageAndNotify();
       } catch (e) {
         /**
          * v0.4.4：写失败以前只打一条 console.error —— 配额满（导入大配置 / 隐私模式）
@@ -3081,7 +3089,106 @@ function todoLongList() { return todoDailyList(); }
     return { ok: true, block: b };
   }
 
-  /** 删掉一个时段（软删除，进回收站；挂着的单次调整一起） */
+  /** 统计一门课还活着的常规时段 + 单次调课（不含 cancel） */
+  function courseSlotStats(courseId) {
+    var bCnt = 0, oCnt = 0, i;
+    var blks = (state && state.blocks) || [];
+    for (i = 0; i < blks.length; i++) {
+      if (blks[i] && !blks[i].deletedAt && blks[i].courseId === courseId) { bCnt++; }
+    }
+    var ovs = (state && state.overrides) || [];
+    for (i = 0; i < ovs.length; i++) {
+      if (ovs[i] && !ovs[i].deletedAt && ovs[i].courseId === courseId && ovs[i].type !== 'cancel') { oCnt++; }
+    }
+    return { blocks: bCnt, overrides: oCnt, total: bCnt + oCnt };
+  }
+
+  function courseByIdAny(id) {
+    var list = (state && state.courses) || [];
+    for (var i = 0; i < list.length; i++) {
+      if (list[i] && list[i].id === id) { return list[i]; }
+    }
+    return null;
+  }
+
+  function orphanCourses(semesterId) {
+    var list = liveOnly((state && state.courses) || []);
+    var out = [];
+    for (var i = 0; i < list.length; i++) {
+      var c = list[i];
+      if (semesterId && c.semesterId && c.semesterId !== semesterId) { continue; }
+      if (courseSlotStats(c.id).total === 0) { out.push(c); }
+    }
+    return out;
+  }
+
+  function purgeOrphanCourses(semesterId) {
+    var list = orphanCourses(semesterId);
+    if (!list.length) { return 0; }
+    for (var i = 0; i < list.length; i++) {
+      softDelete('courses', list[i]);
+    }
+    save(true);
+    return list.length;
+  }
+
+  function upsertCourseMeta(opts) {
+    opts = opts || {};
+    var name = String(opts.name == null ? '' : opts.name).trim();
+    if (!name) { return null; }
+    var sem = currentSemester();
+    var semId = opts.semesterId || (sem && sem.id) || '';
+    var c = opts.id ? courseById(opts.id) : null;
+    if (!c) {
+      c = {
+        id: uid(),
+        semesterId: semId,
+        name: name,
+        colorKey: opts.colorKey || PALETTE[Math.floor(Math.random() * PALETTE.length)].key,
+        track: opts.track || '',
+        teacherIds: [],
+        note: String(opts.note || ''),
+        updatedAt: new Date().toISOString()
+      };
+      if (opts.teacher) {
+        var tr = ensureTeacherByName(opts.teacher);
+        if (tr) { c.teacherIds = [tr.id]; }
+      }
+      state.courses.push(c);
+      save(true);
+      return c;
+    }
+    var oldName = c.name;
+    c.name = name;
+    if (opts.colorKey) { c.colorKey = opts.colorKey; }
+    if (Object.prototype.hasOwnProperty.call(opts, 'track')) {
+      if (opts.track) { c.track = opts.track; } else { delete c.track; }
+    }
+    if (Object.prototype.hasOwnProperty.call(opts, 'note')) { c.note = String(opts.note || ''); }
+    if (Object.prototype.hasOwnProperty.call(opts, 'teacher')) {
+      var tn = String(opts.teacher || '').trim();
+      if (tn) {
+        var tRec = ensureTeacherByName(tn);
+        c.teacherIds = tRec ? [tRec.id] : [];
+      } else {
+        c.teacherIds = [];
+      }
+    }
+    c.updatedAt = stampAfter(c.updatedAt);
+    if (oldName !== name) {
+      for (var bi = 0; bi < state.blocks.length; bi++) {
+        var blk = state.blocks[bi];
+        if (blk && !blk.deletedAt && blk.courseId === c.id) {
+          blk.courseName = name;
+          blk.updatedAt = stampAfter(blk.updatedAt);
+        }
+      }
+    }
+    save(true);
+    return c;
+  }
+
+  /** 删掉一个时段（软删除，进回收站；挂着的单次调整一起；若该课已无任何排课则自动软删该课） */
   function removeBlock(blockId) {
     var b = blockById(blockId);
     if (!b) { return { ok: false }; }
@@ -3090,8 +3197,16 @@ function todoLongList() { return todoDailyList(); }
       var o = state.overrides[i];
       if (o.blockId === blockId && !o.deletedAt) { softDelete('overrides', o); }
     }
+    var courseAutoDeleted = false;
+    if (b.courseId) {
+      var parentC = courseById(b.courseId);
+      if (parentC && courseSlotStats(parentC.id).total === 0) {
+        softDelete('courses', parentC);
+        courseAutoDeleted = true;
+      }
+    }
     save(true);
-    return { ok: true };
+    return { ok: true, courseAutoDeleted: courseAutoDeleted };
   }
 
   /**
@@ -3182,13 +3297,21 @@ function todoLongList() { return todoDailyList(); }
     return ov;
   }
 
-  /** 删掉一条单次调整（软删除，进回收站） */
+  /** 删掉一条单次调整（软删除，进回收站；若该课已无任何排课则自动软删该课） */
   function removeOverride(id) {
     var ov = overrideById(id);
     if (!ov) { return { ok: false }; }
     softDelete('overrides', ov);
+    var courseAutoDeleted = false;
+    if (ov.courseId) {
+      var parentC = courseById(ov.courseId);
+      if (parentC && courseSlotStats(parentC.id).total === 0) {
+        softDelete('courses', parentC);
+        courseAutoDeleted = true;
+      }
+    }
     save(true);
-    return { ok: true };
+    return { ok: true, courseAutoDeleted: courseAutoDeleted };
   }
 
   /* ── 节次表自动扩展（v0.2.2：第 13 节及以后的课也要能显示）───── */
@@ -5104,6 +5227,25 @@ function todoLongList() { return todoDailyList(); }
           clearTomb('overrides', ovb.id);
         }
       }
+      if (rec.courseId) {
+        var pCourseB = courseByIdAny(rec.courseId);
+        if (pCourseB && isDeleted(pCourseB) && sameCascadeBatch(pCourseB.deletedAt)) {
+          var pcbNow = stampAfter(pCourseB.deletedAt);
+          delete pCourseB.deletedAt;
+          pCourseB.updatedAt = pcbNow;
+          clearTomb('courses', pCourseB.id);
+        }
+      }
+    } else if (entity === 'overrides') {
+      if (rec.courseId) {
+        var pCourseO = courseByIdAny(rec.courseId);
+        if (pCourseO && isDeleted(pCourseO) && sameCascadeBatch(pCourseO.deletedAt)) {
+          var pcoNow = stampAfter(pCourseO.deletedAt);
+          delete pCourseO.deletedAt;
+          pCourseO.updatedAt = pcoNow;
+          clearTomb('courses', pCourseO.id);
+        }
+      }
     } else if (entity === 'courses') {
       for (var b = 0; b < state.blocks.length; b++) {
         var blk = state.blocks[b];
@@ -5126,6 +5268,83 @@ function todoLongList() { return todoDailyList(); }
     }
     save(true);
     return true;
+  }
+
+  /** 从云端快照完全覆盖本机（保留本机设备名；可选保留本机设置） */
+  function replaceFromRemote(remoteState, opts) {
+    opts = opts || {};
+    var keepDev = state && state.device ? deepCopy(state.device) : null;
+    var keepSettings = (!opts.overwriteSettings && state && state.settings) ? deepCopy(state.settings) : null;
+    var keepSettingsMeta = (!opts.overwriteSettings && state && state.settingsMeta) ? deepCopy(state.settingsMeta) : null;
+    var next = migrate(deepCopy(remoteState || {}), { skipOrphanCleanup: false });
+    if (keepDev) { next.device = keepDev; }
+    if (keepSettings) { next.settings = keepSettings; }
+    if (keepSettingsMeta) { next.settingsMeta = keepSettingsMeta; }
+    if (Array.isArray(next.types)) { normalizeBuiltInTypes(next.types); }
+    stripBuiltInTypeTombstones(next);
+    replaceState(next);
+    captureSettingsSnap(state);
+    syncPeriodsToUsage();
+    save(true);
+    return state;
+  }
+
+  /** 单条彻底删除回收站记录（保留墓碑，防止被旧存档或云同步复活） */
+  function purgeTrashItem(entity, id, parentId) {
+    var removed = false;
+    var i, r;
+    if (entity === 'longTaskEntries') {
+      var lt = longTaskById(parentId);
+      if (lt && Array.isArray(lt.entries)) {
+        var beforeLt = lt.entries.length;
+        lt.entries = lt.entries.filter(function (x) {
+          return !(x && x.id === id && isDeleted(x));
+        });
+        removed = lt.entries.length !== beforeLt;
+      }
+    } else if (entity === 'taskEntries') {
+      var td = todoById(parentId);
+      if (td && Array.isArray(td.entries)) {
+        var beforeTd = td.entries.length;
+        td.entries = td.entries.filter(function (x) {
+          return !(x && x.id === id && isDeleted(x));
+        });
+        removed = td.entries.length !== beforeTd;
+      }
+    } else if (Array.isArray(state[entity])) {
+      if (entity === 'types' && isBuiltInTypeKey(id)) {
+        return false;
+      }
+      var list = state[entity];
+      var kept = [];
+      for (i = 0; i < list.length; i++) {
+        r = list[i];
+        var hit = r && isDeleted(r) && (r.id === id || (entity === 'types' && r.key === id));
+        if (hit) {
+          removed = true;
+          markDeleted(entity, r.id || r.key);
+        } else {
+          kept.push(r);
+        }
+      }
+      if (removed) {
+        state[entity] = kept;
+        if (entity === 'courses') {
+          state.blocks = (state.blocks || []).filter(function (b) {
+            return !(b && b.courseId === id && isDeleted(b));
+          });
+          state.overrides = (state.overrides || []).filter(function (o) {
+            return !(o && o.courseId === id && isDeleted(o));
+          });
+        } else if (entity === 'blocks') {
+          state.overrides = (state.overrides || []).filter(function (o) {
+            return !(o && o.blockId === id && isDeleted(o));
+          });
+        }
+      }
+    }
+    if (removed) { save(true); }
+    return removed;
   }
 
   /** 清空回收站：把已删记录真正从文件里拿掉（墓碑留着，避免被旧存档复活） */
@@ -5882,6 +6101,8 @@ function todoLongList() { return todoDailyList(); }
     ensureTeacherByName: ensureTeacherByName, ensureLocationByRaw: ensureLocationByRaw,
     parseWeeksText: parseWeeksText, weeksText: weeksText, compressWeeks: compressWeeks,
     updateBlock: updateBlock, removeBlock: removeBlock, removeCourse: removeCourse,
+    courseSlotStats: courseSlotStats, orphanCourses: orphanCourses, purgeOrphanCourses: purgeOrphanCourses,
+    upsertCourseMeta: upsertCourseMeta, replaceFromRemote: replaceFromRemote,
     upsertOverride: upsertOverride, removeOverride: removeOverride,
     ensurePeriodsFor: ensurePeriodsFor, syncPeriodsToUsage: syncPeriodsToUsage,
     ensureCurrentSemesterHasData: ensureCurrentSemesterHasData,
@@ -5946,7 +6167,7 @@ function todoLongList() { return todoDailyList(); }
     todoDaySum: todoDaySum,
     /* v0.4.1 软删除 + 回收站 */
     isDeleted: isDeleted, softDelete: softDelete, restore: restore, trashList: trashList,
-    emptyTrash: emptyTrash, liveOnly: liveOnly, courseList: courseList, stampOf: stampOf,
+    emptyTrash: emptyTrash, purgeTrashItem: purgeTrashItem, liveOnly: liveOnly, courseList: courseList, stampOf: stampOf,
     pruneTrash: pruneTrash,
     quickTodoList: quickTodoList, quickTodoRemove: quickTodoRemove, quickTodoRaw: quickTodoRaw,
   quickTodoById: quickTodoById, quickTodoUpsert: quickTodoUpsert, quickTodoToggle: quickTodoToggle,
@@ -5958,6 +6179,523 @@ function todoLongList() { return todoDailyList(); }
     periodRange: periodRange, dayItems: dayItems, nextItem: nextItem,
     ongoingItem: ongoingItem, weekItems: weekItems, conflicts: conflicts,
     mergeConsecutive: mergeConsecutive, sameWeekSet: sameWeekSet, decorate: decorate
+  };
+
+  /* ── 本地操作历史快照与按时间窗回滚（IndexedDB + 内存兜底） ── */
+  var HISTORY_DB = 'allegro_history_v1';
+  var HISTORY_STORE = 'snapshots';
+  var HISTORY_MAX_COUNT = 240;
+  var HISTORY_MAX_AGE_MS = 7 * 86400 * 1000;
+  var HISTORY_SYNC_ENTITIES = [
+    'courses', 'blocks', 'overrides', 'events', 'tasks',
+    'tasks2', 'longTasks', 'quickTodos', 'types', 'semesters'
+  ];
+  var historyDbPromise = null;
+  var historyMemList = [];
+  var historyMemSeq = 1;
+  var historySaveTimer = null;
+  var historyBaselineDone = false;
+  var historyApplying = false;
+  var historyLastHash = '';
+  var historyLastLabel = '';
+  var historyLastRecordTs = 0;
+
+  function fastStrHash(str) {
+    var h1 = 0xdeadbeef ^ str.length;
+    var h2 = 0x41c6ce57 ^ str.length;
+    for (var i = 0; i < str.length; i++) {
+      var ch = str.charCodeAt(i);
+      h1 = Math.imul(h1 ^ ch, 2654435761);
+      h2 = Math.imul(h2 ^ ch, 1597334677);
+    }
+    h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+    h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+    return (h2 >>> 0).toString(16) + ':' + (h1 >>> 0).toString(16);
+  }
+
+  function snapshotSummaryOf(s) {
+    if (!s) { return { courses: 0, blocks: 0, events: 0, tasks: 0, todos: 0, types: 0 }; }
+    return {
+      courses: liveOnly(s.courses || []).length,
+      blocks: liveOnly(s.blocks || []).length,
+      events: liveOnly(s.events || []).length,
+      tasks: liveOnly(s.tasks || []).length,
+      todos: liveOnly(s.tasks2 || []).length,
+      types: liveOnly(s.types || []).length
+    };
+  }
+
+  function stripTimestampsForDiff(rec) {
+    var c = deepCopy(rec || {});
+    delete c.updatedAt;
+    delete c.createdAt;
+    delete c.at;
+    return JSON.stringify(c);
+  }
+
+  function recKeyOf(entity, r) {
+    if (!r) { return ''; }
+    if (entity === 'types') { return String(r.key || r.id || ''); }
+    return String(r.id || '');
+  }
+
+  function diffSummary(targetState, currentState) {
+    var cur = currentState || state || {};
+    var tgt = targetState || {};
+    var details = [];
+    var totalChanges = 0;
+    var NAMES = {
+      courses: '课程', blocks: '时段', overrides: '调课', events: '日程',
+      tasks: '作业', tasks2: '任务', longTasks: '长期任务', quickTodos: '速记',
+      types: '类型', semesters: '学期'
+    };
+    var ei, i;
+    for (ei = 0; ei < HISTORY_SYNC_ENTITIES.length; ei++) {
+      var ent = HISTORY_SYNC_ENTITIES[ei];
+      var curArr = Array.isArray(cur[ent]) ? cur[ent] : [];
+      var tgtArr = Array.isArray(tgt[ent]) ? tgt[ent] : [];
+      var curMap = {}, tgtMap = {};
+      for (i = 0; i < curArr.length; i++) {
+        var ck = recKeyOf(ent, curArr[i]);
+        if (ck) { curMap[ck] = curArr[i]; }
+      }
+      for (i = 0; i < tgtArr.length; i++) {
+        var tk = recKeyOf(ent, tgtArr[i]);
+        if (tk) { tgtMap[tk] = tgtArr[i]; }
+      }
+      var addedBack = 0, removedCur = 0, modified = 0;
+      var k;
+      for (k in curMap) {
+        if (!Object.prototype.hasOwnProperty.call(curMap, k)) { continue; }
+        var cRec = curMap[k], tRec = tgtMap[k];
+        var cLive = !isDeleted(cRec);
+        var tLive = !!(tRec && !isDeleted(tRec));
+        if (cLive && !tLive) { removedCur++; }
+        else if (!cLive && tLive) { addedBack++; }
+        else if (cLive && tLive && stripTimestampsForDiff(cRec) !== stripTimestampsForDiff(tRec)) { modified++; }
+      }
+      for (k in tgtMap) {
+        if (!Object.prototype.hasOwnProperty.call(tgtMap, k)) { continue; }
+        if (!curMap[k] && !isDeleted(tgtMap[k])) { addedBack++; }
+      }
+      var entTotal = addedBack + removedCur + modified;
+      if (entTotal > 0) {
+        totalChanges += entTotal;
+        details.push({
+          entity: ent,
+          label: NAMES[ent] || ent,
+          addedBack: addedBack,
+          removedCur: removedCur,
+          modified: modified
+        });
+      }
+    }
+    var settingsChanged = false;
+    try {
+      settingsChanged = JSON.stringify(cur.settings || {}) !== JSON.stringify(tgt.settings || {});
+      if (settingsChanged) { totalChanges += 1; }
+    } catch (e) { }
+    return {
+      totalChanges: totalChanges,
+      details: details,
+      settingsChanged: settingsChanged
+    };
+  }
+
+  function openHistoryDb() {
+    if (historyDbPromise) { return historyDbPromise; }
+    if (typeof indexedDB === 'undefined') {
+      historyDbPromise = Promise.resolve(null);
+      return historyDbPromise;
+    }
+    historyDbPromise = new Promise(function (resolve) {
+      try {
+        var req = indexedDB.open(HISTORY_DB, 1);
+        req.onupgradeneeded = function (ev) {
+          var db = ev.target.result;
+          if (!db.objectStoreNames.contains(HISTORY_STORE)) {
+            var os = db.createObjectStore(HISTORY_STORE, { keyPath: 'id', autoIncrement: true });
+            os.createIndex('ts', 'ts', { unique: false });
+          }
+        };
+        req.onsuccess = function (ev) { resolve(ev.target.result); };
+        req.onerror = function () { resolve(null); };
+      } catch (e) {
+        resolve(null);
+      }
+    });
+    return historyDbPromise;
+  }
+
+  function pruneMemHistory() {
+    var cutoff = Date.now() - HISTORY_MAX_AGE_MS;
+    historyMemList = historyMemList.filter(function (x) { return x && x.ts >= cutoff; });
+    historyMemList.sort(function (a, b) { return b.ts - a.ts; });
+    if (historyMemList.length > HISTORY_MAX_COUNT) {
+      historyMemList = historyMemList.slice(0, HISTORY_MAX_COUNT);
+    }
+  }
+
+  function readAllHistoryRaw() {
+    return openHistoryDb().then(function (db) {
+      if (!db) {
+        pruneMemHistory();
+        return historyMemList.slice();
+      }
+      return new Promise(function (resolve) {
+        try {
+          var tx = db.transaction([HISTORY_STORE], 'readonly');
+          var os = tx.objectStore(HISTORY_STORE);
+          var out = [];
+          if (os.getAll) {
+            var g = os.getAll();
+            g.onsuccess = function () {
+              out = (g.result || []).slice();
+              out.sort(function (a, b) { return (b.ts - a.ts) || (b.id - a.id); });
+              resolve(out);
+            };
+            g.onerror = function () { resolve([]); };
+          } else {
+            var cur = os.openCursor();
+            cur.onsuccess = function (ev) {
+              var cursor = ev.target.result;
+              if (cursor) { out.push(cursor.value); cursor.continue(); }
+              else {
+                out.sort(function (a, b) { return (b.ts - a.ts) || (b.id - a.id); });
+                resolve(out);
+              }
+            };
+            cur.onerror = function () { resolve([]); };
+          }
+        } catch (e) {
+          resolve([]);
+        }
+      });
+    });
+  }
+
+  function pruneDbHistory(db) {
+    if (!db) { pruneMemHistory(); return Promise.resolve(); }
+    return readAllHistoryRaw().then(function (all) {
+      var cutoff = Date.now() - HISTORY_MAX_AGE_MS;
+      var delIds = [];
+      for (var i = 0; i < all.length; i++) {
+        if (i >= HISTORY_MAX_COUNT || (all[i].ts || 0) < cutoff) {
+          delIds.push(all[i].id);
+        }
+      }
+      if (!delIds.length) { return; }
+      return new Promise(function (resolve) {
+        try {
+          var tx = db.transaction([HISTORY_STORE], 'readwrite');
+          var os = tx.objectStore(HISTORY_STORE);
+          for (var j = 0; j < delIds.length; j++) { os.delete(delIds[j]); }
+          tx.oncomplete = function () { resolve(); };
+          tx.onerror = function () { resolve(); };
+        } catch (e) { resolve(); }
+      });
+    });
+  }
+
+  function writeSnapshotRecord(label, forceSameHash) {
+    if (!state) { return Promise.resolve(null); }
+    var snapCopy;
+    try {
+      snapCopy = deepCopy(state);
+    } catch (e) {
+      return Promise.resolve(null);
+    }
+    var json = '';
+    try { json = JSON.stringify(snapCopy); } catch (e2) { return Promise.resolve(null); }
+    var hash = fastStrHash(json);
+    var now = Date.now();
+    if (!forceSameHash && hash === historyLastHash) {
+      return Promise.resolve(null);
+    }
+    if (forceSameHash && hash === historyLastHash && label === historyLastLabel && (now - historyLastRecordTs) < 2000) {
+      return Promise.resolve(null);
+    }
+    historyLastHash = hash;
+    historyLastLabel = label || '自动记录';
+    historyLastRecordTs = now;
+    var rec = {
+      ts: now,
+      label: label || '自动记录',
+      hash: hash,
+      stateJson: json,
+      summary: snapshotSummaryOf(snapCopy)
+    };
+    return openHistoryDb().then(function (db) {
+      if (!db) {
+        rec.id = historyMemSeq++;
+        historyMemList.unshift(rec);
+        pruneMemHistory();
+        return rec;
+      }
+      return new Promise(function (resolve) {
+        try {
+          var tx = db.transaction([HISTORY_STORE], 'readwrite');
+          var os = tx.objectStore(HISTORY_STORE);
+          var req = os.add(rec);
+          req.onsuccess = function (ev) { rec.id = ev.target.result; };
+          tx.oncomplete = function () {
+            pruneDbHistory(db).then(function () { resolve(rec); }, function () { resolve(rec); });
+          };
+          tx.onerror = function () { resolve(null); };
+        } catch (e) {
+          rec.id = historyMemSeq++;
+          historyMemList.unshift(rec);
+          pruneMemHistory();
+          resolve(rec);
+        }
+      });
+    });
+  }
+
+  function recordCheckpoint(label) {
+    clearTimeout(historySaveTimer);
+    historySaveTimer = null;
+    return writeSnapshotRecord(label || '操作前备份', true);
+  }
+
+  function _onSaveHistory() {
+    if (historyApplying) { return; }
+    clearTimeout(historySaveTimer);
+    historySaveTimer = setTimeout(function () {
+      writeSnapshotRecord('自动记录', false);
+    }, 1500);
+  }
+
+  function _scheduleBaseline() {
+    if (historyBaselineDone) { return; }
+    historyBaselineDone = true;
+    readAllHistoryRaw().then(function (all) {
+      if (!all.length) {
+        writeSnapshotRecord('启动基线', true);
+      } else {
+        historyLastHash = all[0].hash || '';
+        var curJson = '';
+        try { curJson = JSON.stringify(state); } catch (e) { }
+        if (curJson && fastStrHash(curJson) !== historyLastHash) {
+          writeSnapshotRecord('启动基线', false);
+        }
+      }
+    });
+  }
+
+  function listHistory(limit) {
+    var lim = Math.max(1, Number(limit) || 40);
+    return readAllHistoryRaw().then(function (all) {
+      var out = [];
+      for (var i = 0; i < all.length && out.length < lim; i++) {
+        out.push({
+          id: all[i].id,
+          ts: all[i].ts,
+          label: all[i].label || '自动记录',
+          hash: all[i].hash || '',
+          summary: all[i].summary || {}
+        });
+      }
+      return out;
+    });
+  }
+
+  function findTargetByWindow(msAgo) {
+    var ms = Math.max(1000, Number(msAgo) || 30000);
+    var cutoff = Date.now() - ms;
+    return readAllHistoryRaw().then(function (all) {
+      if (!all.length) { return { target: null, latest: null, totalCount: 0, clampedToOldest: false, diff: null }; }
+      var chosen = null;
+      for (var i = 0; i < all.length; i++) {
+        if ((all[i].ts || 0) <= cutoff) {
+          chosen = all[i];
+          break;
+        }
+      }
+      var clamped = false;
+      if (!chosen) {
+        chosen = all[all.length - 1];
+        clamped = true;
+      }
+      var parsed = null;
+      try { parsed = JSON.parse(chosen.stateJson); } catch (e) { parsed = null; }
+      var diff = parsed ? diffSummary(parsed, state) : null;
+      return {
+        target: {
+          id: chosen.id,
+          ts: chosen.ts,
+          label: chosen.label || '自动记录',
+          summary: chosen.summary || {}
+        },
+        latest: { id: all[0].id, ts: all[0].ts, label: all[0].label || '自动记录' },
+        totalCount: all.length,
+        clampedToOldest: clamped,
+        diff: diff
+      };
+    });
+  }
+
+  function previewSnapshot(id) {
+    return readAllHistoryRaw().then(function (all) {
+      var snap = null;
+      for (var i = 0; i < all.length; i++) {
+        if (String(all[i].id) === String(id)) { snap = all[i]; break; }
+      }
+      if (!snap) { return null; }
+      var parsed = null;
+      try { parsed = JSON.parse(snap.stateJson); } catch (e) { parsed = null; }
+      return {
+        id: snap.id,
+        ts: snap.ts,
+        label: snap.label || '自动记录',
+        summary: snap.summary || {},
+        diff: parsed ? diffSummary(parsed, state) : null
+      };
+    });
+  }
+
+  function maxStampOf(list) {
+    var best = '';
+    for (var i = 0; i < list.length; i++) {
+      var s = list[i];
+      if (s && String(s) > best) { best = String(s); }
+    }
+    return best;
+  }
+
+  function rollbackToSnapshot(id) {
+    return readAllHistoryRaw().then(function (all) {
+      var snap = null;
+      for (var i = 0; i < all.length; i++) {
+        if (String(all[i].id) === String(id)) { snap = all[i]; break; }
+      }
+      if (!snap || !snap.stateJson) {
+        return { ok: false, message: '找不到对应快照' };
+      }
+      var curCopy = deepCopy(state);
+      var parsed;
+      try {
+        parsed = migrate(JSON.parse(snap.stateJson), { skipOrphanCleanup: false });
+      } catch (e) {
+        return { ok: false, message: '快照解析失败' };
+      }
+      var diff = diffSummary(parsed, curCopy);
+      // 回滚前自动保留一份当前状态备份，防误操作
+      return writeSnapshotRecord('回滚前自动备份', true).then(function () {
+        if (curCopy.device) { parsed.device = deepCopy(curCopy.device); }
+        var tombs = dedupeTombstones(parsed.tombstones || []);
+        var tombIdx = {};
+        var ti;
+        for (ti = 0; ti < tombs.length; ti++) {
+          tombIdx[tombs[ti].entity + ':' + tombs[ti].id] = ti;
+        }
+        function addOrBumpTomb(ent, recId, minIso) {
+          var k = ent + ':' + recId;
+          var dIso = stampAfter(minIso);
+          if (tombIdx[k] == null) {
+            tombIdx[k] = tombs.length;
+            tombs.push({ entity: ent, id: recId, deletedAt: dIso });
+          } else if (String(dIso) > String(tombs[tombIdx[k]].deletedAt || '')) {
+            tombs[tombIdx[k]].deletedAt = dIso;
+          }
+        }
+        function dropTombFrom(ent, recId) {
+          var k = ent + ':' + recId;
+          if (tombIdx[k] != null) {
+            tombs[tombIdx[k]] = null;
+            delete tombIdx[k];
+          }
+        }
+        for (var ei = 0; ei < HISTORY_SYNC_ENTITIES.length; ei++) {
+          var ent = HISTORY_SYNC_ENTITIES[ei];
+          var curArr = Array.isArray(curCopy[ent]) ? curCopy[ent] : [];
+          var tgtArr = Array.isArray(parsed[ent]) ? parsed[ent] : [];
+          var curMap = {}, tgtMap = {};
+          var j;
+          for (j = 0; j < curArr.length; j++) {
+            var ck = recKeyOf(ent, curArr[j]);
+            if (ck) { curMap[ck] = curArr[j]; }
+          }
+          for (j = 0; j < tgtArr.length; j++) {
+            var tk = recKeyOf(ent, tgtArr[j]);
+            if (tk) { tgtMap[tk] = tgtArr[j]; }
+          }
+          for (var ck2 in curMap) {
+            if (!Object.prototype.hasOwnProperty.call(curMap, ck2)) { continue; }
+            if (!tgtMap[ck2] && !(ent === 'types' && isBuiltInTypeKey(ck2))) {
+              addOrBumpTomb(ent, curMap[ck2].id || ck2, maxStampOf([curMap[ck2].updatedAt, curMap[ck2].deletedAt]));
+            }
+          }
+          for (j = 0; j < tgtArr.length; j++) {
+            var tr = tgtArr[j];
+            var rKey = recKeyOf(ent, tr);
+            var cr = rKey ? curMap[rKey] : null;
+            var changed = !cr || (isDeleted(tr) !== isDeleted(cr)) || (stripTimestampsForDiff(tr) !== stripTimestampsForDiff(cr));
+            if (changed) {
+              var baseIso = maxStampOf([tr.updatedAt, tr.deletedAt, cr && cr.updatedAt, cr && cr.deletedAt]);
+              var nextIso = stampAfter(baseIso);
+              tr.updatedAt = nextIso;
+              if (tr.deletedAt) { tr.deletedAt = nextIso; }
+              if (!isDeleted(tr) && rKey) { dropTombFrom(ent, tr.id || rKey); }
+            }
+          }
+        }
+        parsed.tombstones = tombs.filter(function (x) { return !!x; });
+        if (Array.isArray(parsed.types)) { normalizeBuiltInTypes(parsed.types); }
+        stripBuiltInTypeTombstones(parsed);
+
+        // 对回滚后有变化的 settings 键补上最新 settingsMeta 时间戳，使下次云同步保留回滚结果
+        parsed.settingsMeta = parsed.settingsMeta && typeof parsed.settingsMeta === 'object' ? parsed.settingsMeta : {};
+        var stCur = curCopy.settings || {};
+        var stTgt = parsed.settings || {};
+        for (var pk = 0; pk < PERSONALIZE_KEYS.length; pk++) {
+          var pKey = PERSONALIZE_KEYS[pk];
+          var cv = stCur[pKey], tv = stTgt[pKey];
+          if (tv == null || typeof tv !== 'object' || Array.isArray(tv)) {
+            if (serializeSettingVal(cv) !== serializeSettingVal(tv)) {
+              parsed.settingsMeta[pKey] = nextSettingsTs();
+            }
+            continue;
+          }
+          var seenF = {};
+          var fk;
+          for (fk in tv) { if (Object.prototype.hasOwnProperty.call(tv, fk)) { seenF[fk] = 1; } }
+          if (cv && typeof cv === 'object') {
+            for (fk in cv) { if (Object.prototype.hasOwnProperty.call(cv, fk)) { seenF[fk] = 1; } }
+          }
+          for (fk in seenF) {
+            if (!Object.prototype.hasOwnProperty.call(seenF, fk)) { continue; }
+            var fv1 = cv && typeof cv === 'object' ? cv[fk] : undefined;
+            var fv2 = tv[fk];
+            if (serializeSettingVal(fv1) !== serializeSettingVal(fv2)) {
+              parsed.settingsMeta[pKey + '.' + fk] = nextSettingsTs();
+            }
+          }
+        }
+
+        historyApplying = true;
+        try {
+          replaceState(parsed);
+          captureSettingsSnap(state);
+          writeToStorageAndNotify();
+        } finally {
+          historyApplying = false;
+        }
+        historyLastHash = fastStrHash(JSON.stringify(state));
+        return { ok: true, ts: snap.ts, label: snap.label || '自动记录', diff: diff };
+      });
+    });
+  }
+
+  AR.History = {
+    recordCheckpoint: recordCheckpoint,
+    list: listHistory,
+    findTargetByWindow: findTargetByWindow,
+    previewSnapshot: previewSnapshot,
+    diffSummary: diffSummary,
+    rollbackToSnapshot: rollbackToSnapshot,
+    _onSave: _onSaveHistory,
+    _scheduleBaseline: _scheduleBaseline
   };
 
   AR.Location = { navQuery: navQuery, navWebUrl: navWebUrl, normalizePlace: normalizePlace, trimToBuilding: trimToBuilding };

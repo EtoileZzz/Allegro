@@ -18,7 +18,8 @@ const SCRIPTS = [
   'verify-report.js',
   'verify-reminders.js',
   'verify-tasks-compat.js',
-  'verify-panels-dom.js'
+  'verify-panels-dom.js',
+  'verify-batch-features.js'
 ];
 if (withE2E) { SCRIPTS.push('verify-whisper-e2e.js'); }
 

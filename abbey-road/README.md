@@ -109,4 +109,4 @@ abbey-road/
 
 ## 许可
 
-MIT License，见 [LICENSE](LICENSE)。可以自由使用、修改、再发布，保留版权声明即可。
+MIT + NO CLAUDE License (MITNC-1.0)，见 [LICENSE](LICENSE)。

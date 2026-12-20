@@ -456,6 +456,42 @@
         return { rev: rev, unchanged: true };
       }
 
+      if (kind === 'pullOverwrite') {
+        if (!remote.envelope) {
+          var eEmpty = new Error('云端还没有已保存的配置');
+          eEmpty.code = 'EMPTY_REMOTE';
+          throw eEmpty;
+        }
+        reportProgress(45, '解密并准备覆盖…');
+        var ovEnv = parseEnv(remote.envelope);
+        var ovSettings = !!opts.overwriteSettings;
+        return ensureKey(ovEnv).then(function (okKey) {
+          return decryptEnvelope(okKey, ovEnv).then(function (remoteState) {
+            cacheCloudSettings(remoteState);
+            var recP = (AR.History && AR.History.recordCheckpoint)
+              ? AR.History.recordCheckpoint('云端覆盖前自动备份')
+              : Promise.resolve();
+            return recP.then(function () {
+              applying = true;
+              try {
+                AR.Store.replaceFromRemote(remoteState, { overwriteSettings: ovSettings });
+              } finally {
+                applying = false;
+              }
+              try {
+                if (AR.WidgetData && AR.WidgetData.sync) { AR.WidgetData.sync(true); }
+                if (AR.Panels && AR.Panels.syncWidgetAppearance) { AR.Panels.syncWidgetAppearance(); }
+              } catch (eW) { console.warn('widget sync after overwrite failed', eW); }
+              finish({
+                rev: rev, pulled: true, pushed: false, overwritten: true,
+                overwriteSettings: ovSettings, conflicts: 0, auto: false, genAtStart: saveGen
+              });
+              return { rev: rev, pulled: true, pushed: false, overwritten: true };
+            });
+          });
+        });
+      }
+
       if (kind === 'force') {
         /**
          * v0.5.2：仅数据范围下「用本机覆盖云端」也不该动设置 ——
@@ -487,7 +523,10 @@
         .then(function (key) { return decryptEnvelope(key, remoteEnv).then(function (remoteState) {
           cacheCloudSettings(remoteState);
           var localWasClean = !hasLocalChange();
-          return applyRemote(remoteState, rev).then(function (r) {
+          var recManual = (!opts.auto && kind === 'pull' && AR.History && AR.History.recordCheckpoint)
+            ? AR.History.recordCheckpoint('云端拉取前自动备份')
+            : Promise.resolve();
+          return recManual.then(function () { return applyRemote(remoteState, rev); }).then(function (r) {
             if (kind === 'pull') {
               finish({ rev: rev, pulled: true, pushed: false, conflicts: r.conflicts, added: r.added, updated: r.updated, auto: !!opts.auto, genAtStart: genAtStart });
               return { rev: rev, pulled: true, pushed: false };
@@ -610,9 +649,13 @@
   function finish(info) {
     run.lastRev = info.rev || 0;
     run.lastSyncAt = nowMs();
-    run.lastPullScope = cfg.scope === 'data' ? 'data' : 'all';
+    run.lastPullScope = info.overwritten
+      ? (info.overwriteSettings ? 'all' : cfg.scope)
+      : (cfg.scope === 'data' ? 'data' : 'all');
     if (info.pushed) {
       run.dirty = (info.genAtStart !== undefined && saveGen !== info.genAtStart);
+    } else if (info.overwritten) {
+      run.dirty = false;
     } else if (info.genAtStart !== undefined && saveGen !== info.genAtStart) {
       run.dirty = true;
     }
@@ -633,9 +676,11 @@
             AR.UI.toast('已是最新 · 云端 rev ' + (info.rev || 0));
           }
         } else {
-          var msg = (info.pushed === false)
-            ? ('已合并云端内容 · rev ' + (info.rev || 0))
-            : ('已同步 · 云端 rev ' + (info.rev || 0));
+          var msg = info.overwritten
+            ? ('已用云端配置覆盖本机 · rev ' + (info.rev || 0))
+            : ((info.pushed === false)
+              ? ('已合并云端内容 · rev ' + (info.rev || 0))
+              : ('已同步 · 云端 rev ' + (info.rev || 0)));
           if (info.conflicts) { msg += ' · 冲突 ' + info.conflicts + ' 条（已存本机副本）'; }
           AR.UI.toast(msg);
         }
@@ -647,6 +692,10 @@
 
   function syncNow(onProgress) { return begin('up', onProgress, { auto: false }); }
   function pullOnly(onProgress) { return begin('pull', onProgress, { auto: false }); }
+  function pullOverwrite(opts) {
+    opts = opts || {};
+    return begin('pullOverwrite', opts.onProgress || null, { auto: false, overwriteSettings: !!opts.overwriteSettings });
+  }
   function overwriteCloud(onProgress) { return begin('force', onProgress, { auto: false }); }
 
   function status() {
@@ -1119,7 +1168,7 @@
     isConfigSyncEnabled: isConfigSyncEnabled, isWhisperSyncEnabled: isWhisperSyncEnabled, isWhisperMediaSyncEnabled: isWhisperMediaSyncEnabled,
     isPocketSyncEnabled: isPocketSyncEnabled,
     /* 动作 */
-    syncNow: syncNow, pullOnly: pullOnly, overwriteCloud: overwriteCloud,
+    syncNow: syncNow, pullOnly: pullOnly, pullOverwrite: pullOverwrite, overwriteCloud: overwriteCloud,
     listHistory: listHistory, restoreRev: restoreRev, ping: ping,
     /* 自动 */
     maybeAuto: maybeAuto, onLocalSave: onLocalSave, flushPending: flushPending,

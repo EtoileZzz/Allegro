@@ -1,4 +1,4 @@
-/* Pocket 入口：严格门禁在开发者模式开启后，双击「我的」Tab 进入。
+/* Pocket 入口：与 Whisper 一致，双击底栏「我的 / 导入」进入（首次进入后在设置页显示 Pocket 分类）。
    不干扰单击切换「我的」，也不干扰 520ms 长按触发 Whisper。 */
 (function () {
   'use strict';
@@ -11,20 +11,15 @@
   }, true);
   window.__pocketErr = function () { return lastErr; };
 
-  function isDevEnabled() {
-    try {
-      var S = window.AR && AR.Store && AR.Store.get ? AR.Store.get() : null;
-      return !!(S && S.settings && S.settings.appearance && S.settings.appearance.devMode === true);
-    } catch (e) { return false; }
-  }
-
   function ensurePocket() {
     if (window.__pocket && !window.__pocket.__isStub) { return Promise.resolve(window.__pocket); }
     var L = window.AR && AR.Load;
     if (!L || !L.style || !L.script) {
       return Promise.reject(new Error('加载器未就绪'));
     }
-    return Promise.all([L.style('css/pocket.css'), L.script('js/pocket.js')]).then(function () {
+    var jobs = [L.style('css/pocket.css'), L.script('js/pocket.js')];
+    if (!(window.AR && AR.MdEditor)) { jobs.push(L.script('js/mdeditor.js')); }
+    return Promise.all(jobs).then(function () {
       return window.__pocket;
     });
   }
@@ -34,11 +29,17 @@
     AR.Load.ensurePocket = ensurePocket;
   }
 
+  function callLoaded(method, args, fallback) {
+    return ensurePocket().then(function (p) {
+      if (p && typeof p[method] === 'function') { return p[method].apply(p, args || []); }
+      return fallback;
+    });
+  }
+
   var pkStub = {
     __isStub: true,
     isOpen: function () { return false; },
     open: function () {
-      if (!isDevEnabled()) { return Promise.resolve(false); }
       return ensurePocket().then(function (p) {
         if (p && p.open) { return p.open(); }
         return false;
@@ -49,28 +50,22 @@
     },
     close: function () { },
     handleBack: function () { return false; },
-    syncNow: function (onProg) {
-      if (!isDevEnabled()) { return Promise.resolve({ skipped: true, reason: 'dev_off' }); }
-      return ensurePocket().then(function (p) {
-        return (p && p.syncNow) ? p.syncNow(onProg) : { skipped: true };
-      });
-    },
-    storageBreakdown: function () {
-      if (!isDevEnabled()) { return Promise.resolve(null); }
-      return ensurePocket().then(function (p) {
-        return (p && p.storageBreakdown) ? p.storageBreakdown() : null;
-      });
-    },
-    clearLocalFiles: function () {
-      if (!isDevEnabled()) { return Promise.resolve(0); }
-      return ensurePocket().then(function (p) {
-        return (p && p.clearLocalFiles) ? p.clearLocalFiles() : 0;
-      });
-    },
+    syncNow: function (onProg) { return callLoaded('syncNow', [onProg], { skipped: true }); },
+    storageBreakdown: function () { return callLoaded('storageBreakdown', [], null); },
+    clearLocalFiles: function () { return callLoaded('clearLocalFiles', [], 0); },
+    getPrefs: function () { return callLoaded('getPrefs', [], null); },
+    setPrefs: function (patch) { return callLoaded('setPrefs', [patch], null); },
+    lockInfo: function () { return callLoaded('lockInfo', [], { hasPin: false, useBio: true, privFolderCount: 0, autoRelock: true }); },
+    openPinSetup: function () { return callLoaded('openPinSetup', [], false); },
+    clearPin: function () { return callLoaded('clearPin', [], false); },
+    exportJson: function () { return callLoaded('exportJson', [], null); },
+    importJson: function (rawText) { return callLoaded('importJson', [rawText], { ok: false }); },
+    clearAll: function (alsoClearCloud) { return callLoaded('clearAll', [alsoClearCloud], false); },
     whenReady: function (cb) {
-      if (!isDevEnabled()) { if (typeof cb === 'function') { cb(false); } return; }
       ensurePocket().then(function (p) {
         if (typeof cb === 'function') { cb(!!p); }
+      }, function () {
+        if (typeof cb === 'function') { cb(false); }
       });
     }
   };
@@ -100,7 +95,6 @@
       if (Math.abs((ev.clientX || 0) - downX) > 10 || Math.abs((ev.clientY || 0) - downY) > 10) { moved = true; }
     });
     btn.addEventListener('click', function () {
-      if (!isDevEnabled()) { lastTapAt = 0; return; }
       var now = Date.now();
       var holdMs = downAt ? (now - downAt) : 0;
       downAt = 0;

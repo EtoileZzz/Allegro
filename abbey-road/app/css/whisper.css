@@ -531,6 +531,13 @@ body.wh-open{overflow:hidden}
 .wh-root .md-body del{text-decoration:line-through;opacity:.72}
 .wh-root .md-body mark.md-hl{background:var(--w-a1-26,rgba(141,198,205,.26));color:inherit;padding:0 3px;border-radius:4px}
 .wh-root .md-body code.md-code{font-family:"Cascadia Mono",Consolas,"SF Mono",monospace;font-size:.88em;background:var(--w-subtle);padding:1px 5px;border-radius:5px}
+.wh-root .md-body pre.md-pre{background:var(--w-subtle);border-radius:10px;padding:10px 12px;margin:.45em 0;overflow-x:auto;font-family:"Cascadia Mono",Consolas,"SF Mono",monospace;font-size:.84em;line-height:1.55}
+.wh-root .md-body pre.md-pre code{background:transparent;padding:0}
+.wh-root .md-body a.md-link{color:var(--w-a2);text-decoration:underline;text-underline-offset:2px}
+.wh-root .md-body li.md-todo{list-style:none;margin-left:-1.2em;display:flex;align-items:flex-start;gap:7px;cursor:pointer}
+.wh-root .md-body .md-todo-box{width:15px;height:15px;margin-top:.32em;border-radius:4px;border:1.5px solid var(--w-mid);flex:0 0 15px;display:inline-flex;align-items:center;justify-content:center;font-size:10px;line-height:1;color:#fff;transition:background .14s ease,border-color .14s ease}
+.wh-root .md-body .md-todo-box.done{background:var(--w-a1);border-color:var(--w-a1)}
+.wh-root .md-body li.md-todo.done .md-todo-txt{text-decoration:line-through;opacity:.58}
 .wh-root .md-body blockquote.md-q{margin:.4em 0;padding:2px 0 2px 11px;border-left:2.5px solid var(--w-a1);color:var(--w-mid)}
 .wh-root .md-body ul.md-ul,
 .wh-root .md-body ol.md-ol{margin:.35em 0;padding-left:1.35em}

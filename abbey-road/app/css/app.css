@@ -3790,6 +3790,15 @@ body[data-theme="dark"] .cm-star-pill.near { background: rgba(229, 133, 128, 0.1
   background: var(--bg-subtle); color: var(--text-tertiary);
 }
 .trash-back { flex: none; }
+.trash-acts { flex: none; align-items: center; }
+.trash-purge {
+  flex: none; color: var(--danger);
+  border-color: rgba(229, 72, 77, 0.32);
+}
+.trash-purge:hover {
+  background: rgba(229, 72, 77, 0.12);
+  border-color: rgba(229, 72, 77, 0.55);
+}
 .toast-undo { display: flex; align-items: center; gap: 10px; text-align: left; }
 /* 带按钮的那条 toast 必须能点：容器是 pointer-events:none（免得挡住页面），
    不显式打开的话「撤销」按钮物理上点不到 —— 这就是「点了没反应」的原因。 */
@@ -4312,7 +4321,7 @@ body[data-heat="lg"] .tk-gh-legend .tk-gh-cell { width: 11px; height: 11px; flex
 }
 .tk-rec .tk-rx.undo { color: var(--danger); border-color: var(--danger); }
 .tk-rech-more { font-size: 10.5px; color: var(--text-tertiary); margin-top: 5px; }
-.tk-badge { font-size: 10px; padding: 1px 7px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); }
+.tk-badge { font-size: 10px; padding: 1px 7px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); white-space: nowrap; flex: 0 0 auto; }
 .tk-empty-card {
     border: 1px solid var(--glass-stroke);  border-radius: 14px; background: var(--glass-surface); box-shadow: var(--shadow-card);
   padding: 16px; text-align: center; color: var(--text-secondary); font-size: 12.5px;
@@ -4411,9 +4420,14 @@ body[data-theme="dark"] .tk-mine-card { box-shadow: 0 6px 20px rgba(0, 0, 0, 0.2
 /* 条目头：图标 + 名称 + [编辑] + ▸ */
 .tk-t2head { display: flex; align-items: center; gap: 8px; cursor: pointer; }
 .tk-t2name {
-  font-weight: 650; font-size: calc(13.5px * var(--fs-scale)); line-height: 1.35; min-width: 0; color: var(--text-primary);
+  flex: 1 1 auto; font-weight: 650; font-size: calc(13.5px * var(--fs-scale)); line-height: 1.35; min-width: 0; color: var(--text-primary);
   display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
 }
+.tk-t2tags {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
+  margin: 6px 0 2px 30px;
+}
+.tk-t2tags .tk-ddl { margin-left: 0; }
 .tk-t2right { margin-left: auto; flex: 0 0 auto; display: flex; align-items: center; gap: 6px; }
   .tk-edit-btn {
     display: inline-flex; align-items: center; gap: 3px;
@@ -5067,7 +5081,7 @@ body[data-perf] .agv-pane.agv-in { animation: none !important; }
   padding: 1px 7px; border-radius: 999px;
   font-size: 10.5px; font-weight: 620;
   background: var(--bg-subtle); color: var(--text-secondary);
-  margin-left: 5px; white-space: nowrap;
+  margin-left: 5px; white-space: nowrap; flex: 0 0 auto;
   font-variant-numeric: tabular-nums;
 }
 .tk-ddl.is-soon { background: var(--warn-soft); color: var(--warn); }
@@ -5258,3 +5272,28 @@ body[data-theme="dark"] .chart-dot { border-color: #181d28; }
 [data-theme="dark"] .view.view-entering.dir-x-neg { box-shadow: 12px 0 32px rgba(0, 0, 0, 0.34); }
 [data-theme="dark"] .view.view-entering.dir-y-pos { box-shadow: 0 -12px 32px rgba(0, 0, 0, 0.34); }
 [data-theme="dark"] .view.view-entering.dir-y-neg { box-shadow: 0 12px 32px rgba(0, 0, 0, 0.34); }
+
+/* ── 云端覆盖选项 / 操作回滚摘要 / 课程管理空课标记 ────────── */
+.pull-mode-opt {
+  padding: 10px 12px; border-radius: 12px;
+  border: 1px solid var(--glass-stroke); background: var(--bg-subtle);
+}
+.pull-mode-opt b { font-size: 13px; color: var(--text-primary); }
+.pull-mode-opt.is-danger {
+  border-color: rgba(229, 72, 77, 0.30);
+  background: rgba(229, 72, 77, 0.06);
+}
+.his-diff-box {
+  margin-top: 8px; padding: 8px 10px; border-radius: 10px;
+  background: var(--bg-subtle); border: 1px solid var(--glass-stroke);
+  font-size: 12.5px; color: var(--text-primary); line-height: 1.5;
+}
+.his-diff-box.is-empty { color: var(--text-tertiary); }
+.cm-orphan-badge {
+  display: inline-flex; align-items: center; padding: 1px 6px; margin-left: 4px;
+  border-radius: 999px; font-size: 10.5px; font-weight: 600; vertical-align: middle;
+  background: rgba(217, 162, 43, 0.16); color: #B7791F;
+}
+[data-theme="dark"] .cm-orphan-badge {
+  background: rgba(217, 162, 43, 0.22); color: #E8B84B;
+}

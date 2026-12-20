@@ -547,10 +547,11 @@ final class WidgetRenderer {
             RemoteViews rv = build(app, style, d);
             if (ids != null && ids.length > 0) {
                 mgr.updateAppWidget(ids, rv);
-            }
-            Class<?> cls = classForStyle(style);
-            if (cls != null) {
-                mgr.updateAppWidget(new ComponentName(app, cls), rv);
+            } else {
+                Class<?> cls = classForStyle(style);
+                if (cls != null) {
+                    mgr.updateAppWidget(new ComponentName(app, cls), rv);
+                }
             }
             WidgetData.recordRefresh(app, null);
         } catch (Exception e) {
@@ -589,7 +590,49 @@ final class WidgetRenderer {
         return null;
     }
 
-    /** 数据变了：把 5 种卡片的实例全部重画一遍，返回当前已放置在桌面上的卡片总数 */
+    static int styleForKind(String kind) {
+        for (int i = 0; i < PROVIDER_KINDS.length; i++) {
+            if (PROVIDER_KINDS[i].equals(kind)) { return PROVIDER_STYLES[i]; }
+        }
+        return STYLE_HEAD;
+    }
+
+    /** 本地自检全部 6 款小组件的 initialLayout / previewLayout / 动态 RemoteViews 是否能正常 inflate */
+    static String selfTestInflate(Context ctx) {
+        if (ctx == null) { return "no context"; }
+        Context app = ctx.getApplicationContext();
+        int[] initLayouts = {
+                R.layout.widget_head, R.layout.widget_next, R.layout.widget_today,
+                R.layout.widget_week, R.layout.widget_shortcuts, R.layout.widget_focus
+        };
+        int[] prevLayouts = {
+                R.layout.widget_head_preview, R.layout.widget_next_preview, R.layout.widget_today_preview,
+                R.layout.widget_week_preview, R.layout.widget_shortcuts_preview, R.layout.widget_focus_preview
+        };
+        WidgetData d = WidgetData.load(app);
+        android.widget.LinearLayout dummy = new android.widget.LinearLayout(app);
+        for (int i = 0; i < PROVIDER_KINDS.length; i++) {
+            String kind = PROVIDER_KINDS[i];
+            try {
+                new RemoteViews(app.getPackageName(), initLayouts[i]).apply(app, dummy);
+            } catch (Throwable t) {
+                return kind + ".init: " + t.getClass().getSimpleName() + ": " + t.getMessage();
+            }
+            try {
+                new RemoteViews(app.getPackageName(), prevLayouts[i]).apply(app, dummy);
+            } catch (Throwable t) {
+                return kind + ".preview: " + t.getClass().getSimpleName() + ": " + t.getMessage();
+            }
+            try {
+                build(app, PROVIDER_STYLES[i], d).apply(app, dummy);
+            } catch (Throwable t) {
+                return kind + ".build: " + t.getClass().getSimpleName() + ": " + t.getMessage();
+            }
+        }
+        return "";
+    }
+
+    /** 数据变了：把 6 种卡片的实例全部重画一遍，返回当前已放置在桌面上的卡片总数 */
     static int refresh(Context ctx) {
         if (ctx == null) { return 0; }
         Context app = ctx.getApplicationContext();
@@ -605,13 +648,9 @@ final class WidgetRenderer {
                 if (ids != null && ids.length > 0) {
                     totalIds += ids.length;
                     m.updateAppWidget(ids, rv);
-                    // 给宿主发显式 APPWIDGET_UPDATE，兼容部分国产 ROM 桌面不监听单次 Binder 更新
-                    Intent upd = new Intent(app, PROVIDER_CLASSES[i]);
-                    upd.setAction(AppWidgetManager.ACTION_APPWIDGET_UPDATE);
-                    upd.putExtra(AppWidgetManager.EXTRA_APPWIDGET_IDS, ids);
-                    app.sendBroadcast(upd);
+                } else {
+                    m.updateAppWidget(cn, rv);
                 }
-                m.updateAppWidget(cn, rv);
             } catch (Exception e) {
                 Log.w(TAG, "refresh failed kind=" + PROVIDER_KINDS[i], e);
                 if (firstErr == null) { firstErr = PROVIDER_KINDS[i] + ": " + e.getMessage(); }

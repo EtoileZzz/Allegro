@@ -204,25 +204,45 @@ public class MainActivity extends Activity {
 
                 boolean multi = (fileChooserParams != null
                         && fileChooserParams.getMode() == WebChromeClient.FileChooserParams.MODE_OPEN_MULTIPLE);
-                String mime = "*/*";
+                boolean isImageOnly = false;
                 if (fileChooserParams != null && fileChooserParams.getAcceptTypes() != null) {
                     String[] accepts = fileChooserParams.getAcceptTypes();
                     for (int i = 0; i < accepts.length; i++) {
                         String a = accepts[i];
-                        if (a != null && a.indexOf("image/") >= 0) {
-                            mime = "image/*";
+                        if (a == null) { continue; }
+                        String lower = a.trim().toLowerCase();
+                        if ("*/*".equals(lower)) {
+                            isImageOnly = false;
                             break;
                         }
+                        if (lower.indexOf("image/") >= 0) {
+                            isImageOnly = true;
+                        }
+                    }
+                }
+
+                if (!isImageOnly) {
+                    try {
+                        Intent docIntent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                        docIntent.addCategory(Intent.CATEGORY_OPENABLE);
+                        docIntent.setType("*/*");
+                        if (multi) {
+                            docIntent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+                        }
+                        startActivityForResult(docIntent, REQ_FILE_CHOOSER);
+                        return true;
+                    } catch (Exception eDoc) {
+                        Log.w(TAG, "ACTION_OPEN_DOCUMENT 打开失败，尝试兜底", eDoc);
                     }
                 }
 
                 Intent intent = new Intent(Intent.ACTION_GET_CONTENT);
                 intent.addCategory(Intent.CATEGORY_OPENABLE);
-                intent.setType(mime);
+                intent.setType(isImageOnly ? "image/*" : "*/*");
                 if (multi) {
                     intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
                 }
-                Intent chooser = Intent.createChooser(intent, "选择图片");
+                Intent chooser = Intent.createChooser(intent, isImageOnly ? "选择图片" : "选择文件");
                 try {
                     startActivityForResult(chooser, REQ_FILE_CHOOSER);
                     return true;
@@ -240,7 +260,7 @@ public class MainActivity extends Activity {
                 ValueCallback<Uri[]> cb = pendingFileCallback;
                 pendingFileCallback = null;
                 try { cb.onReceiveValue(null); } catch (Exception ignored) { }
-                toast("无法打开图片选择器");
+                toast(isImageOnly ? "无法打开图片选择器" : "无法打开文件管理器");
                 return false;
             }
         });
@@ -1708,27 +1728,65 @@ public class MainActivity extends Activity {
                 out.put("dateText", d.dateText == null ? "" : d.dateText);
                 out.put("todayCount", d.today.size());
                 out.put("lastError", d.lastError == null ? "" : d.lastError);
+                out.put("inflateError", WidgetRenderer.selfTestInflate(app));
             } catch (Exception e) {
                 try { out.put("lastError", String.valueOf(e.getMessage())); } catch (Exception ignored) { }
             }
             return out.toString();
         }
 
-        /** Android 8.0+ 一键发起添加卡片到桌面弹窗 */
+        /** Android 8.0+ 一键发起添加卡片到桌面弹窗（主线程 Activity Context + 预览 RemoteViews + 回调） */
         @JavascriptInterface
         public boolean requestPinWidget(final String kind) {
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) { return false; }
-            try {
-                Context app = getApplicationContext();
-                android.appwidget.AppWidgetManager mgr = android.appwidget.AppWidgetManager.getInstance(app);
-                if (!mgr.isRequestPinAppWidgetSupported()) { return false; }
-                Class<?> cls = WidgetRenderer.classForKind(kind);
-                if (cls == null) { return false; }
-                return mgr.requestPinAppWidget(new android.content.ComponentName(app, cls), null, null);
-            } catch (Exception e) {
-                Log.w(TAG, "requestPinWidget failed kind=" + kind, e);
-                return false;
+            final boolean[] res = { false };
+            final Runnable task = new Runnable() {
+                public void run() {
+                    try {
+                        Activity act = MainActivity.this;
+                        if (act.isFinishing()) { return; }
+                        android.appwidget.AppWidgetManager mgr = android.appwidget.AppWidgetManager.getInstance(act);
+                        if (mgr == null || !mgr.isRequestPinAppWidgetSupported()) { return; }
+                        Class<?> cls = WidgetRenderer.classForKind(kind);
+                        if (cls == null) { return; }
+                        android.content.ComponentName cn = new android.content.ComponentName(act, cls);
+                        Bundle extras = new Bundle();
+                        try {
+                            int style = WidgetRenderer.styleForKind(kind);
+                            android.widget.RemoteViews preview = WidgetRenderer.build(act, style, WidgetData.load(act));
+                            extras.putParcelable(android.appwidget.AppWidgetManager.EXTRA_APPWIDGET_PREVIEW, preview);
+                        } catch (Exception previewErr) {
+                            Log.w(TAG, "requestPinWidget preview failed kind=" + kind, previewErr);
+                        }
+                        Intent cbIntent = new Intent(act, cls);
+                        cbIntent.setAction(android.appwidget.AppWidgetManager.ACTION_APPWIDGET_UPDATE);
+                        int piFlags = android.app.PendingIntent.FLAG_UPDATE_CURRENT;
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                            piFlags |= android.app.PendingIntent.FLAG_IMMUTABLE;
+                        }
+                        android.app.PendingIntent okCb = android.app.PendingIntent.getBroadcast(
+                                act, 400 + WidgetRenderer.styleForKind(kind), cbIntent, piFlags);
+                        res[0] = mgr.requestPinAppWidget(cn, extras, okCb);
+                    } catch (Exception e) {
+                        Log.w(TAG, "requestPinWidget failed kind=" + kind, e);
+                        res[0] = false;
+                    }
+                }
+            };
+            if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+                task.run();
+                return res[0];
             }
+            final CountDownLatch latch = new CountDownLatch(1);
+            runOnUiThread(new Runnable() {
+                public void run() {
+                    try { task.run(); } finally { latch.countDown(); }
+                }
+            });
+            try {
+                latch.await(2000L, java.util.concurrent.TimeUnit.MILLISECONDS);
+            } catch (InterruptedException ignored) { }
+            return res[0];
         }
 
         /**

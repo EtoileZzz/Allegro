@@ -55,7 +55,9 @@
   }
   function ensureWhisper() {
     if (window.__whisper && !window.__whisper.__isStub) { return Promise.resolve(window.__whisper); }
-    return Promise.all([loadStyleOnce('css/whisper.css'), loadScriptOnce('js/whisper.js')]).then(function () {
+    var jobs = [loadStyleOnce('css/whisper.css'), loadScriptOnce('js/whisper.js')];
+    if (!(window.AR && AR.MdEditor)) { jobs.push(loadScriptOnce('js/mdeditor.js')); }
+    return Promise.all(jobs).then(function () {
       return window.__whisper;
     });
   }

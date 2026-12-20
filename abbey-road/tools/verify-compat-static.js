@@ -1230,8 +1230,10 @@ if (fs.existsSync(macPlistPath)) {
     const pocketJs = fs.readFileSync(path.join(appDir, 'js/pocket.js'), 'utf8');
     const pocketEntryJs = fs.readFileSync(path.join(appDir, 'js/pocket-entry.js'), 'utf8');
     const pocketCss = stripComments(fs.readFileSync(path.join(appDir, 'css/pocket.css'), 'utf8'));
-    ok('C247 Pocket 开发者模式门禁、D1/R2 种子与分片、Demo 对齐及零禁用文案契约',
-      pocketEntryJs.indexOf('devMode === true') >= 0
+    ok('C247 Pocket 移出开发者模式（seen 发现解锁）、D1/R2 种子与分片、Demo 对齐及零禁用文案契约',
+      pocketEntryJs.indexOf('devMode === true') < 0
+      && pocketEntryJs.indexOf('ensurePocket') >= 0
+      && pocketJs.indexOf('abbeyroad.pocket.seen') >= 0
       && syncJs2.indexOf('isPocketSyncEnabled') >= 0
       && /INSERT\s+OR\s+IGNORE\s+INTO\s+blob_state\b[\s\S]*?VALUES\s*\(\s*'pocket'\s*,\s*0\b/i.test(schemaSql2)
       && /CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+pocket_chunks/i.test(schemaSql2)

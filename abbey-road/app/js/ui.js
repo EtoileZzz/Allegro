@@ -6226,19 +6226,25 @@ var AR = window.AR || (window.AR = {});
       + U.escapeHtml(rec ? rec.label : '') + '"></div>'
       + '<div class="field"><label class="field-label">颜色</label><div class="swatches" id="tyColors"></div></div></div>');
     var cb = body.querySelector('#tyColors');
-    var tyCustom = el('<button type="button" class="swatch custom" title="自定义"></button>');
+    var tyCustom = el('<button type="button" class="swatch custom" title="自定义">＋</button>');
     var tyCpBtn = el('<button class="btn color-open" type="button" style="margin-top:10px">'
       + '<span class="co-dot"></span>打开色盘</button>');
     function syncTyColors() {
+      var pickedLow = String(picked || '').toLowerCase();
       var isHex = /^#[0-9a-fA-F]{6}$/.test(String(picked));
+      var matchedPreset = false;
       var all = cb.querySelectorAll('.swatch');
       for (var k = 0; k < all.length; k++) {
         var sw2 = all[k];
         if (sw2 === tyCustom) { continue; }
-        sw2.classList.toggle('active', sw2.getAttribute('data-hex') === picked);
+        var hit = String(sw2.getAttribute('data-hex') || '').toLowerCase() === pickedLow;
+        sw2.classList.toggle('active', hit);
+        if (hit) { matchedPreset = true; }
       }
-      tyCustom.classList.toggle('active', isHex);
-      if (isHex) { tyCustom.style.background = picked; }
+      var showCustom = isHex && !matchedPreset;
+      tyCustom.classList.toggle('active', showCustom);
+      tyCustom.style.background = showCustom ? picked : '';
+      tyCustom.textContent = showCustom ? '' : '＋';
       var d = tyCpBtn.querySelector('.co-dot');
       if (d) { d.style.background = picked; }
     }
@@ -6723,8 +6729,27 @@ var AR = window.AR || (window.AR = {});
       })(U.PALETTE[ci], ci);
     }
     var more = el('<button type="button" class="swatch custom" title="更多颜色">＋</button>');
+    function syncQaColors() {
+      var pickedLow = String(picked || '').toLowerCase();
+      var all = colorBox.querySelectorAll('.swatch');
+      var matchedPreset = false;
+      for (var i = 0; i < all.length; i++) {
+        if (all[i] === more) { continue; }
+        var hit = String(all[i].getAttribute('data-color') || '').toLowerCase() === pickedLow;
+        all[i].classList.toggle('active', hit);
+        if (hit) { matchedPreset = true; }
+      }
+      var showCustom = /^#[0-9a-fA-F]{6}$/.test(String(picked)) && !matchedPreset;
+      more.classList.toggle('active', showCustom);
+      more.style.background = showCustom ? picked : '';
+      more.textContent = showCustom ? '' : '＋';
+    }
     more.addEventListener('click', function () {
-      openColorPicker(picked, function (hex) { picked = hex; AR.UI.toast('已选 ' + hex); });
+      openColorPicker(picked, function (hex) {
+        picked = hex;
+        syncQaColors();
+        AR.UI.toast('已选 ' + hex);
+      });
     });
     colorBox.appendChild(more);
 
@@ -8722,9 +8747,11 @@ var AR = window.AR || (window.AR = {});
         AR.Bridge.haptic('warn', $('zoneNext'));
         if (AR.Panels && AR.Panels.refreshAll) { AR.Panels.refreshAll(); }
         else { renderToday(); renderWeek(); refreshHomework(); }
+        if (opts && opts.onDone) { opts.onDone(true); }
         toastUndo('已删除课程' + (c ? '：' + c.name : ''), '撤销', function () {
           AR.Store.restore('courses', courseId);
           if (AR.Panels && AR.Panels.refreshAll) { AR.Panels.refreshAll(); }
+          if (opts && opts.onDone) { opts.onDone(false); }
         });
       }
     });
@@ -9319,8 +9346,8 @@ var AR = window.AR || (window.AR = {});
     });
   }
 
-  /** 当前学期的课程（编辑弹窗的课程 chips 用） */
-  function hwCourseChoices() {
+  /** 当前学期的在读有课课程（编辑弹窗的课程 chips 用；过滤 0 节次已清空/残留课程） */
+  function hwCourseChoices(keepCourseId) {
     var sem = AR.Store.currentSemester();
     var sid = sem && sem.id;
     var all = AR.Store.get().courses || [];
@@ -9329,6 +9356,8 @@ var AR = window.AR || (window.AR = {});
       var c = all[i];
       if (!c || c.deletedAt) { continue; }
       if (sid && c.semesterId && c.semesterId !== sid) { continue; }
+      if (keepCourseId && c.id === keepCourseId) { out.push(c); continue; }
+      if (AR.Store.courseSlotStats && AR.Store.courseSlotStats(c.id).total === 0) { continue; }
       out.push(c);
     }
     return out;
@@ -9379,7 +9408,7 @@ var AR = window.AR || (window.AR = {});
         chips.appendChild(b);
       };
       mk('', '未分类', '');
-      var list = hwCourseChoices();
+      var list = hwCourseChoices(v.courseId);
       for (var i = 0; i < list.length; i++) {
         mk(list[i].id, list[i].name, U.colorHex(list[i].colorKey));
       }
@@ -16019,16 +16048,18 @@ var AR = window.AR || (window.AR = {});
     var dueLineCls = (dueLineInfo && dueLineInfo.isOverdue) ? ' is-over' : ((dueLineInfo && dueLineInfo.isSoon) ? ' is-soon' : '');
     var dueLineBadge = (dueLineInfo && dueLineInfo.label)
       ? '<span class="tk-ddl' + dueLineCls + '">' + U.escapeHtml(dueLineInfo.label) + '</span>' : '';
+    var doneLineBadge = p.done ? '<span class="tk-badge">本期已达成</span>' : '';
+    var headTagsHtml = (dueLineBadge || doneLineBadge)
+      ? ('<div class="tk-t2tags">' + dueLineBadge + doneLineBadge + '</div>') : '';
     var html = '<div class="tk-line" style="position:relative">'
       + '<div class="tk-t2head">'
       + '<span class="tk-t2ico">' + tkIcoHtml() + '</span>'
       + '<span class="tk-t2name">' + U.escapeHtml(t.text) + '</span>'
       + '<span class="tk-t2right">'
-      + dueLineBadge
-      + (p.done ? '<span class="tk-badge">本期已达成</span>' : '')
       + '<button class="tk-edit-btn" type="button"><i>✎</i>编辑</button>'
       + '<button class="tk-exp-btn" type="button">'
-      + '<em>详情</em><i>›</i></button></span></div>';
+      + '<em>详情</em><i>›</i></button></span></div>'
+      + headTagsHtml;
 
     /* 今天：有计划 → 进度点；没计划 → 只报次数（沿用旧长期任务的样子） */
     /* 周期词：有计划按 今天/本周 显示，没计划只报今天的次数 */

@@ -55,3 +55,7 @@ node tools/verify-whisper-sync.js   # Whisper 日记云同步
 
 `abbey-road/tools/cloudflare/` 下是 Cloudflare Workers + D1 的同步后端（`worker.js` / `schema.sql` / 部署脚本），
 只做「加密信封 + 版本号 CAS」的存取，不解析业务数据。
+
+## 许可
+
+MIT + NO CLAUDE License (MITNC-1.0)，见 [LICENSE](LICENSE)。
