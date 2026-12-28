@@ -242,6 +242,9 @@
   function visionSyncSig() {
     try { return (AR.Vision && AR.Vision.syncSig) ? AR.Vision.syncSig() : ''; } catch (e) { return ''; }
   }
+  function visionNeedsPull() {
+    try { return !!(AR.Vision && AR.Vision.needsCloudPull && AR.Vision.needsCloudPull()); } catch (e) { return false; }
+  }
   function stripAndMergeVision(remoteState) {
     if (!remoteState || typeof remoteState !== 'object') { return remoteState; }
     var vCfg = remoteState._visionCfg;
@@ -445,10 +448,17 @@
     var genAtStart = saveGen;
     var curRev = Number(run.lastRev) || 0;
     var scopeChanged = !!run.lastPullScope && run.lastPullScope !== cfg.scope;
+    var vPull = visionNeedsPull();
+    var hasVisionMod = !!(AR.Vision && AR.Vision.exportForSync);
+    var visionSafeForOptPush = !hasVisionMod || (!vPull && (
+      !!AR.Vision.exportForSync()
+      || !!(AR.Vision.shouldClearCloud && AR.Vision.shouldClearCloud())
+      || run.cloudVisionCfg !== undefined
+    ));
     emit('start', { kind: kind, auto: !!opts.auto });
 
     /* 路径 1：本地有改动且已知云端 rev > 0 → 乐观直推（1 RTT，省掉前置 GET + 解密；撞 409 再合并重推） */
-    if (kind === 'up' && curRev > 0 && hasLocalChange() && (cfg.scope !== 'data' || run.cloudSettings !== undefined)) {
+    if (kind === 'up' && curRev > 0 && hasLocalChange() && visionSafeForOptPush && (cfg.scope !== 'data' || run.cloudSettings !== undefined)) {
       reportProgress(35, '快速上传…');
       return pushOnce(curRev, curRev, run.cloudSettings || null, {
         auto: !!opts.auto,
@@ -461,9 +471,9 @@
 
     reportProgress(15, '拉取云端…');
     var getOpts = null;
-    if (kind === 'up' && !hasLocalChange() && curRev > 0 && !scopeChanged) {
+    if (kind === 'up' && !hasLocalChange() && curRev > 0 && !scopeChanged && !vPull) {
       getOpts = { ifNoneMatch: curRev };
-    } else if (kind === 'pull' && opts.auto && curRev > 0 && !scopeChanged) {
+    } else if (kind === 'pull' && opts.auto && curRev > 0 && !scopeChanged && !vPull) {
       getOpts = { ifNoneMatch: curRev };
     }
 
@@ -477,7 +487,7 @@
       var remote = res.json || {};
       var rev = Number(remote.rev) || 0;
 
-      if (kind === 'up' && !hasLocalChange() && curRev > 0 && !scopeChanged && rev === curRev) {
+      if (kind === 'up' && !hasLocalChange() && curRev > 0 && !scopeChanged && !vPull && rev === curRev) {
         var rSame = { rev: rev, pulled: false, pushed: false, unchanged: true, conflicts: 0, auto: !!opts.auto };
         finish(rSame);
         return { rev: rev, unchanged: true };
@@ -634,7 +644,7 @@
           if (vEx) {
             payload._visionCfg = vEx;
             run.cloudVisionCfg = cloneJSON(vEx);
-          } else if (AR.Vision.isSyncOptOut && AR.Vision.isSyncOptOut()) {
+          } else if (AR.Vision.shouldClearCloud && AR.Vision.shouldClearCloud()) {
             clearCloudVision = true;
           } else if (run.cloudVisionCfg) {
             payload._visionCfg = cloneJSON(run.cloudVisionCfg);
@@ -651,7 +661,12 @@
           }
           return apiCall('PUT', '/state', { envelope: envelope }, matchRev, { keepalive: !!opts.keepalive }).then(function (res) {
             if (res.status === 200) {
-              if (clearCloudVision) { run.cloudVisionCfg = null; }
+              if (clearCloudVision) {
+                run.cloudVisionCfg = null;
+                if (AR.Vision && AR.Vision.clearCloudPendingFlag) {
+                  try { AR.Vision.clearCloudPendingFlag(); } catch (eCl) { }
+                }
+              }
               if (cfg.scope === 'data') {
                 run.cloudSettings = keepSettings ? cloneJSON(keepSettings) : {};
                 run.cloudSettingsMeta = keepSettingsMeta ? cloneJSON(keepSettingsMeta) : {};
@@ -795,10 +810,13 @@
   function onVisionChange() {
     saveGen++;
     if (!isConfigured() || cfg.syncConfigEnabled === false) { return; }
+    var vPull = visionNeedsPull();
     var mode = cfg.autoMode || 'open';
+    if (!vPull) {
+      run.dirty = true;
+      writeJSON(RUN_KEY, run);
+    }
     if (mode === 'off') { return; }
-    run.dirty = true;
-    writeJSON(RUN_KEY, run);
     scheduleDebouncedPush();
   }
 

@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.etoilezzz.allegro"
-    android:versionCode="98"
+    android:versionCode="99"
     android:versionName="0.6.0a">
 
     <!-- 震动反馈：重要操作触发 -->

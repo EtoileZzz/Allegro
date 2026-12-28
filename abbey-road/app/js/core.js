@@ -10,8 +10,8 @@ var AR = window.AR || (window.AR = {});
   'use strict';
 
 var APP_VERSION = '0.6.0a';
-  var APP_VERSION_CODE = 98;
-  var APP_BUILD_TIME = '2026-12-28 17:25';
+  var APP_VERSION_CODE = 99;
+  var APP_BUILD_TIME = '2026-12-28 17:46';
   var SCHEMA_VERSION = 1;
   var STORAGE_KEY = 'abbeyroad.state.v1';
   var LAYOUT_KEY = 'abbeyroad.layout.v1';

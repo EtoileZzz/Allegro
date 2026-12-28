@@ -39,6 +39,7 @@ var AR = window.AR || (window.AR = {});
     apiKey: '',
     syncEnabled: false,
     syncOptOut: false,
+    syncClearPending: false,
     updatedAt: ''
   };
 
@@ -76,6 +77,7 @@ var AR = window.AR || (window.AR = {});
           if (parsed.apiKey !== undefined) { out.apiKey = String(parsed.apiKey || '').trim(); }
           if (parsed.syncEnabled !== undefined) { out.syncEnabled = !!parsed.syncEnabled; }
           if (parsed.syncOptOut !== undefined) { out.syncOptOut = !!parsed.syncOptOut; }
+          if (parsed.syncClearPending !== undefined) { out.syncClearPending = !!parsed.syncClearPending; }
           if (parsed.updatedAt !== undefined) { out.updatedAt = String(parsed.updatedAt || ''); }
         }
       }
@@ -103,6 +105,11 @@ var AR = window.AR || (window.AR = {});
     var cur = readCfg();
     var prevSyncEnabled = !!cur.syncEnabled;
     var p = patch || {};
+    var touchedContent = (
+      p.enabled !== undefined || p.presetId !== undefined || p.protocol !== undefined
+      || p.baseUrl !== undefined || p.model !== undefined || p.notifyModel !== undefined
+      || p.apiKey !== undefined
+    );
     if (p.enabled !== undefined) { cur.enabled = !!p.enabled; }
     if (p.presetId !== undefined) { cur.presetId = String(p.presetId || 'custom'); }
     if (p.protocol !== undefined) { cur.protocol = normProtocol(p.protocol); }
@@ -113,15 +120,20 @@ var AR = window.AR || (window.AR = {});
     if (p.syncEnabled !== undefined) {
       cur.syncEnabled = !!p.syncEnabled;
       cur.syncOptOut = !cur.syncEnabled;
+      if (cur.syncEnabled) {
+        cur.syncClearPending = false;
+      } else if (prevSyncEnabled) {
+        cur.syncClearPending = true;
+      }
     }
     if (p.syncOptOut !== undefined && p.syncEnabled === undefined) {
       cur.syncOptOut = !!p.syncOptOut;
     }
-    if (!opts.keepTimestamp) {
+    if (!opts.keepTimestamp && (p.updatedAt || touchedContent || (p.syncEnabled === true && !!cur.apiKey))) {
       cur.updatedAt = p.updatedAt ? String(p.updatedAt) : new Date().toISOString();
     }
     writeCfg(cur);
-    if (!opts.fromSync && (cur.syncEnabled || prevSyncEnabled) && AR.Sync && AR.Sync.onVisionChange) {
+    if (!opts.fromSync && (cur.syncEnabled || cur.syncClearPending) && AR.Sync && AR.Sync.onVisionChange) {
       try { AR.Sync.onVisionChange(); } catch (eS) { }
     }
     return cur;
@@ -175,7 +187,7 @@ var AR = window.AR || (window.AR = {});
 
   function exportForSync() {
     var c = readCfg();
-    if (!c.syncEnabled) { return null; }
+    if (!c.syncEnabled || !String(c.apiKey || '').trim()) { return null; }
     return {
       enabled: !!c.enabled,
       presetId: c.presetId || 'deepseek',
@@ -188,6 +200,11 @@ var AR = window.AR || (window.AR = {});
     };
   }
 
+  function needsCloudPull() {
+    var c = readCfg();
+    return !!(c.syncEnabled && !String(c.apiKey || '').trim());
+  }
+
   function syncSig() {
     var ex = exportForSync();
     return ex ? JSON.stringify(ex) : '';
@@ -198,10 +215,23 @@ var AR = window.AR || (window.AR = {});
     return c.syncOptOut === true && !c.syncEnabled;
   }
 
+  function shouldClearCloud() {
+    var c = readCfg();
+    return !!(c.syncClearPending && !c.syncEnabled);
+  }
+
+  function clearCloudPendingFlag() {
+    var c = readCfg();
+    if (!c.syncClearPending) { return; }
+    c.syncClearPending = false;
+    writeCfg(c);
+  }
+
   function mergeFromSync(remoteCfg) {
     if (!remoteCfg || typeof remoteCfg !== 'object') { return false; }
     var local = readCfg();
     if (local.syncOptOut === true && !local.syncEnabled) { return false; }
+    if (!String(remoteCfg.apiKey || '').trim() && String(local.apiKey || '').trim()) { return false; }
     var rTime = String(remoteCfg.updatedAt || '');
     var lTime = String(local.updatedAt || '');
     var shouldTake = (!local.apiKey && !!remoteCfg.apiKey) || (rTime && (!lTime || rTime > lTime));
@@ -216,6 +246,7 @@ var AR = window.AR || (window.AR = {});
       apiKey: remoteCfg.apiKey !== undefined ? String(remoteCfg.apiKey || '').trim() : local.apiKey,
       syncEnabled: true,
       syncOptOut: false,
+      syncClearPending: false,
       updatedAt: rTime || new Date().toISOString()
     };
     writeCfg(next);
@@ -664,8 +695,11 @@ var AR = window.AR || (window.AR = {});
     isConfigured: isConfigured,
     isTextConfigured: isTextConfigured,
     exportForSync: exportForSync,
+    needsCloudPull: needsCloudPull,
     syncSig: syncSig,
     isSyncOptOut: isSyncOptOut,
+    shouldClearCloud: shouldClearCloud,
+    clearCloudPendingFlag: clearCloudPendingFlag,
     mergeFromSync: mergeFromSync,
     prepareImage: prepareImage,
     fetchModels: fetchModels,

@@ -800,6 +800,84 @@ function configure(dev, opts) {
       !(storeVB.meta.lastPayload && storeVB.meta.lastPayload._visionCfg)
       && devVB.AR.Vision.getConfig().syncEnabled === false,
       JSON.stringify({ lastVision: storeVB.meta.lastPayload && storeVB.meta.lastPayload._visionCfg }));
+
+    // S55: 真实场景回归（同 rev 开启同步绕过 304 拉回 Key、空 Key 不反向抹云端、旧版无 cloudVisionCfg 保护）
+    const srvV2 = makeServer();
+    const storeV2A = makeStore({ settings: { appearance: { theme: 'light' } } });
+    const storeV2B = makeStore({ settings: { appearance: { theme: 'dark' } } });
+    const storeV2C = makeStore({ settings: { appearance: { theme: 'light' } } });
+    const devV2A = makeVisionDevice('V2A', storeV2A, srvV2);
+    const devV2B = makeVisionDevice('V2B', storeV2B, srvV2);
+    const devV2C = makeVisionDevice('V2C', storeV2C, srvV2);
+    configure(devV2A); configure(devV2B); configure(devV2C);
+    devV2A.Sync.setConfig({ scope: 'data', silent: true });
+    devV2B.Sync.setConfig({ scope: 'data', silent: true });
+    devV2C.Sync.setConfig({ scope: 'data', silent: true });
+
+    // A 推上真实 Key（rev 1）
+    devV2A.AR.Vision.setConfig({
+      enabled: true, presetId: 'deepseek', protocol: 'openai',
+      baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-flash',
+      apiKey: 'sk-real-key-v2', syncEnabled: true
+    });
+    await devV2A.Sync.syncNow();
+
+    // B 处于曾显式关闭同步（syncOptOut: true）的状态先同步到 rev 1（无 Key），随后重新打开 syncEnabled 并点 syncNow()
+    devV2B.AR.Vision.setConfig({ syncEnabled: false });
+    await devV2B.Sync.syncNow();
+    devV2B.AR.Vision.setConfig({ syncEnabled: true });
+    const exBEmpty = devV2B.AR.Vision.exportForSync();
+    await devV2B.Sync.syncNow();
+    const bAfterPull = devV2B.AR.Vision.getConfig();
+    ok('S55a 设备 B 在最新 rev 下打开 AI 同步不走 304 且成功拉回真实 Key，空 Key 不导出覆盖云端',
+      exBEmpty === null && bAfterPull.apiKey === 'sk-real-key-v2' && bAfterPull.enabled === true,
+      JSON.stringify({ exBEmpty, bAfterPull }));
+
+    // S55b: 模拟设备 B 虽开启 syncEnabled 但本地无 Key 时被其他数据改动触发推送，云端 Key 不被抹掉
+    devV2B.AR.Vision.setConfig({ apiKey: '' });
+    storeV2B.data.tasks.push({ id: 't_b1', text: '新作业', done: false });
+    devV2B.Sync.onLocalSave();
+    await devV2B.Sync.syncNow();
+    await devV2A.Sync.pullOnly();
+    ok('S55b 本地空 Key 触发上传不会覆盖云端真实 Key（设备 A 仍保留）',
+      devV2A.AR.Vision.getConfig().apiKey === 'sk-real-key-v2',
+      JSON.stringify({ aKey: devV2A.AR.Vision.getConfig().apiKey, bKey: devV2B.AR.Vision.getConfig().apiKey }));
+
+    // S55c: 模拟老版本升级设备 C（cloudVisionCfg === undefined），改动数据后 syncNow 不走乐观直推误抹云端 _visionCfg
+    const runCKey = 'allegro.sync.state.v1';
+    const devV2CBase = makeDevice('V2C', storeV2C, srvV2);
+    const curRunC = JSON.parse(devV2CBase.ls[runCKey] || '{}');
+    curRunC.lastRev = srvV2.rev;
+    curRunC.cloudSettings = {};
+    delete curRunC.cloudVisionCfg;
+    const preLsC = Object.assign({}, devV2CBase.ls, { [runCKey]: JSON.stringify(curRunC) });
+    const devV2C2 = makeDevice('V2C2', storeV2C, srvV2);
+    Object.assign(devV2C2.ls, preLsC);
+    // 重新载入 sync.js + vision.js 使内存 run 读入无 cloudVisionCfg 的旧状态
+    const sbC2 = {
+      console, Date, JSON, Math, Number, String, Object, Array, Promise, Error, encodeURIComponent,
+      crypto: TEST_CRYPTO,
+      TextEncoder, TextDecoder,
+      fetch: (...args) => srvV2.fetch(...args),
+      setTimeout: sbSetTimeout, clearTimeout: sbClearTimeout, btoa, atob,
+      localStorage: {
+        getItem: k => (Object.prototype.hasOwnProperty.call(preLsC, k) ? preLsC[k] : null),
+        setItem: (k, v) => { preLsC[k] = String(v); },
+        removeItem: k => { delete preLsC[k]; }
+      },
+      window: { AR: devV2C2.AR }
+    };
+    sbC2.globalThis = sbC2;
+    vm.createContext(sbC2);
+    vm.runInContext(SRC, sbC2, { filename: 'sync.js' });
+    vm.runInContext(VISION_SRC, sbC2, { filename: 'vision.js' });
+    devV2C2.AR.Sync.setConfig({ baseUrl: 'https://sync.test', token: 'good-token', passphrase: 'my pass phrase', autoMode: 'open', rememberPass: true, scope: 'data', silent: true });
+    storeV2C.data.tasks.push({ id: 't_c1', text: 'C设备作业', done: false });
+    devV2C2.AR.Sync.onLocalSave();
+    await devV2C2.AR.Sync.syncNow();
+    ok('S55c 旧版升级设备（cloudVisionCfg 未初始化）上传不误抹云端 _visionCfg',
+      !!(storeV2C.meta.lastPayload && storeV2C.meta.lastPayload._visionCfg && storeV2C.meta.lastPayload._visionCfg.apiKey === 'sk-real-key-v2'),
+      JSON.stringify({ lastV: storeV2C.meta.lastPayload && storeV2C.meta.lastPayload._visionCfg }));
   }
 
   clearSandboxTimers();

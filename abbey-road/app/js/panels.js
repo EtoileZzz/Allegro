@@ -3995,6 +3995,7 @@ var AR = window.AR || (window.AR = {});
     }
     var cfg = AR.Vision.getConfig();
     var fetchedModels = [];
+    var curInputs = {};
 
     wrap.appendChild(rowSwitch(
       '开启 AI 接口',
@@ -4035,7 +4036,9 @@ var AR = window.AR || (window.AR = {});
 
       var urlField = el('<div class="field"><label class="field-label">接口地址</label>'
         + '<input class="input" spellcheck="false" autocomplete="off" placeholder="https://..." value="' + esc(cfg.baseUrl || '') + '"></div>');
-      urlField.querySelector('input').addEventListener('change', function (e) {
+      var urlInp = urlField.querySelector('input');
+      curInputs.urlInp = urlInp;
+      urlInp.addEventListener('change', function (e) {
         cfg = AR.Vision.setConfig({ baseUrl: e.currentTarget.value });
       });
       bodyFields.appendChild(urlField);
@@ -4046,6 +4049,7 @@ var AR = window.AR || (window.AR = {});
         + '<button class="chip-btn" type="button" data-act="fetch">拉取模型</button>'
         + '</div><div class="vis-models" hidden></div></div>');
       var modelInp = modelField.querySelector('input');
+      curInputs.modelInp = modelInp;
       var fetchBtn = modelField.querySelector('[data-act="fetch"]');
       var modelListEl = modelField.querySelector('.vis-models');
       modelInp.addEventListener('change', function (e) {
@@ -4097,7 +4101,9 @@ var AR = window.AR || (window.AR = {});
 
       var notifyModelField = el('<div class="field"><label class="field-label">通知专用轻模型（可选）</label>'
         + '<input class="input" spellcheck="false" autocomplete="off" placeholder="留空则复用上面的模型" value="' + esc(cfg.notifyModel || '') + '"></div>');
-      notifyModelField.querySelector('input').addEventListener('change', function (e) {
+      var notifyModelInp = notifyModelField.querySelector('input');
+      curInputs.notifyModelInp = notifyModelInp;
+      notifyModelInp.addEventListener('change', function (e) {
         cfg = AR.Vision.setConfig({ notifyModel: e.currentTarget.value });
       });
       bodyFields.appendChild(notifyModelField);
@@ -4108,6 +4114,7 @@ var AR = window.AR || (window.AR = {});
         + '<button class="chip-btn" type="button" data-act="visKey">显示</button>'
         + '</div></div>');
       var keyInp = keyField.querySelector('input');
+      curInputs.keyInp = keyInp;
       var keyBtn = keyField.querySelector('[data-act="visKey"]');
       keyInp.addEventListener('change', function (e) {
         cfg = AR.Vision.setConfig({ apiKey: e.currentTarget.value });
@@ -4183,7 +4190,12 @@ var AR = window.AR || (window.AR = {});
       '仅存本机独立存储，本地导出配置不含 Key；开启后随云同步端到端加密同步（不受「仅数据」限制）',
       !!cfg.syncEnabled,
       function (v) {
-        cfg = AR.Vision.setConfig({ syncEnabled: !!v });
+        var patch = { syncEnabled: !!v };
+        if (curInputs.urlInp) { patch.baseUrl = curInputs.urlInp.value; }
+        if (curInputs.modelInp) { patch.model = curInputs.modelInp.value; }
+        if (curInputs.notifyModelInp) { patch.notifyModel = curInputs.notifyModelInp.value; }
+        if (curInputs.keyInp) { patch.apiKey = curInputs.keyInp.value; }
+        cfg = AR.Vision.setConfig(patch);
         AR.Bridge.haptic('light', $('settingsGrid'));
       }
     ));
