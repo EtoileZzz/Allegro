@@ -1685,7 +1685,6 @@ var AR = window.AR || (window.AR = {});
           weeks: (r.weeks.weeks || []).slice(),
           locationIds: locIds.slice(),
           teacherIds: tIds.slice(),
-          note: r.note && !isEmpty(r.note) ? r.note : '',
           isConsecutive: false,
           segments: null,
           updatedAt: nowIso
@@ -1741,8 +1740,34 @@ var AR = window.AR || (window.AR = {});
         }
         ovLocIds.push(locationMap[praw].id);
       }
+      // 按 (courseId, date) 的星期与周次自动绑定匹配的 blockId，使导入的 cancel/move/time/room 真正生效
+      var matchedBlockId = null;
+      if (ov.type !== 'makeup' && ov.type !== 'add' && ov.date) {
+        var ovD = U.parseDateKey(ov.date);
+        if (ovD) {
+          var ovWd = U.weekdayOf(ovD);
+          var semStartD = (out.semester && out.semester.startDate) ? U.parseDateKey(out.semester.startDate) : null;
+          var ovWk = semStartD ? AR.Schedule.weekNumber(ovD, { startDate: out.semester.startDate, weekCount: weekCount }) : 0;
+          var candBlocks = out.blocks.slice();
+          if (targetMode === 'merge' && existingState && Array.isArray(existingState.blocks)) {
+            for (var ebi = 0; ebi < existingState.blocks.length; ebi++) {
+              if (existingState.blocks[ebi] && !existingState.blocks[ebi].deletedAt) { candBlocks.push(existingState.blocks[ebi]); }
+            }
+          }
+          for (var cbi = 0; cbi < candBlocks.length; cbi++) {
+            var cb = candBlocks[cbi];
+            if (!cb || cb.courseId !== target.id || cb.weekday !== ovWd) { continue; }
+            if (ovWk > 0) {
+              var cbWks = AR.Schedule.expandWeeks(cb, weekCount);
+              if (cbWks.indexOf(ovWk) < 0) { continue; }
+            }
+            matchedBlockId = cb.id;
+            break;
+          }
+        }
+      }
       out.overrides.push({
-        id: U.uid(), courseId: target.id, blockId: null,
+        id: U.uid(), courseId: target.id, blockId: matchedBlockId,
         date: ov.date, type: ov.type,
         newWeekday: ov.weekday || null,
         newPeriodStart: ov.periodSegments ? ov.periodSegments.start : null,
@@ -1965,7 +1990,7 @@ var AR = window.AR || (window.AR = {});
         weekMode: blk.weekMode, weeks: (blk.weeks || []).slice(),
         locationIds: (blk.locationIds || []).map(function (x) { return idMap.location[x] || x; }),
         teacherIds: (blk.teacherIds || []).map(function (x) { return idMap.teacher[x] || x; }),
-        note: blk.note || '', isConsecutive: !!blk.isConsecutive, segments: blk.segments || null,
+        isConsecutive: !!blk.isConsecutive, segments: blk.segments || null,
         updatedAt: blk.updatedAt
       };
       var fp = blockFingerprint(mapped);
@@ -1973,7 +1998,6 @@ var AR = window.AR || (window.AR = {});
       if (exists) {
         if (mapped.locationIds.length) { exists.locationIds = mapped.locationIds; exists.locationCleared = false; }
         if (mapped.teacherIds.length) { exists.teacherIds = mapped.teacherIds; }
-        if (mapped.note) { exists.note = mapped.note; }
         exists.updatedAt = mapped.updatedAt;
         continue;
       }

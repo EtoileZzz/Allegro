@@ -73,10 +73,22 @@
     AR.UI.toast('已打开' + (VIEW_LABELS[v] || '今天'));
   };
 
+  /** 点通知直达对应课程 / 日程 / 作业 / 任务详情 */
+  AR.onOpenReminderTarget = function (target) {
+    if (!target) { return; }
+    if (AR.UI && AR.UI.openReminderTarget) {
+      AR.UI.openReminderTarget(String(target));
+    }
+  };
+
   var lastBackExitAt = 0;
 
   /* Android 返回键 / Windows Esc / 侧滑返回 */
   AR.onBack = function () {
+    /**
+     * 自绘日期/时间选择器浮层：最优先拦截返回键。
+     */
+    if (AR.Pickers && AR.Pickers.closeTop && AR.Pickers.closeTop()) { lastBackExitAt = 0; return; }
     /**
      * 选色器（.cp-root）是独立全屏浮层（可从课程编辑器或 Whisper 内打开），
      * 必须最先拦截返回键，否则会误关底层的 Whisper 或主弹窗。
@@ -145,6 +157,7 @@
          * 所以「每次打开 App 同步」看起来完全没生效。
          */
         try { if (AR.Sync && AR.Sync.maybeAuto) { AR.Sync.maybeAuto(); } } catch (e) { }
+        try { if (AR.Reminders && AR.Reminders.sync) { AR.Reminders.sync(); } } catch (eR) { }
         try { if (AR.Panels.autoCheckUpdate) { AR.Panels.autoCheckUpdate(); } } catch (e) { }
       }, 2600);
     }

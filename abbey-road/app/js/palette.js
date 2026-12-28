@@ -162,6 +162,9 @@ var AR = window.AR || (window.AR = {});
     var nowIso = new Date().toISOString();
     var stats = {}, changed = 0;
     if (!sc.map) { return { ok: false, message: '这个方案没有配色表' }; }
+    if (AR.History && AR.History.recordCheckpoint) {
+      try { AR.History.recordCheckpoint('应用配色方案前备份'); } catch (eCp) { }
+    }
     var counters = {};
     for (var c = 0; c < st.courses.length; c++) {
       var course = st.courses[c];
@@ -171,7 +174,11 @@ var AR = window.AR || (window.AR = {});
       var hex = colorFor(schemeKey, course, counters[track]);
       counters[track]++;
       stats[track] = (stats[track] || 0) + 1;
-      if (course.colorKey !== hex) { course.colorKey = hex; course.updatedAt = nowIso; changed++; }
+      if (course.colorKey !== hex) {
+        course.colorKey = hex;
+        course.updatedAt = store.stampAfter ? store.stampAfter(course.updatedAt) : nowIso;
+        changed++;
+      }
     }
     store.save(true);
     return { ok: true, changed: changed, stats: stats };

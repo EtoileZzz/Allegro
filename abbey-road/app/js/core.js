@@ -9,7 +9,7 @@ var AR = window.AR || (window.AR = {});
 (function () {
   'use strict';
 
-var APP_VERSION = '0.5.9a';
+var APP_VERSION = '0.6.0';
   var SCHEMA_VERSION = 1;
   var STORAGE_KEY = 'abbeyroad.state.v1';
   var LAYOUT_KEY = 'abbeyroad.layout.v1';
@@ -454,10 +454,38 @@ var APP_VERSION = '0.5.9a';
           form: 'summary',        /* summary | byType | each */
           includeUnplanned: false,
           maxPerNotify: 3,
-          maxEachItems: 8
+          maxEachItems: 8,
+          eventReminders: true,
+          quietEnabled: true,
+          quietStart: '23:00',
+          quietEnd: '07:30',
+          quietPierce: true
         },
         /* v0.5.1：个性化覆盖（只存与全局不同的部分） */
-        overrides: { v: 1, courses: {}, tasks: {}, taskDates: {}, eventTypes: {} }
+        overrides: { v: 1, courses: {}, tasks: {}, taskDates: {}, eventTypes: {}, events: {} },
+        smart: {
+          aiEnabled: true,
+          mode: 'full',
+          tone: 'natural',
+          lastPreset: 'natural',
+          prefText: '',
+          soulMd: '',
+          contextMd: '',
+          refreshPolicy: 'onChange',
+          thinkingLevel: 'auto',
+          nearHours: 48,
+          radarDays: 30,
+          radarExam: true,
+          radarLongTask: true,
+          relayDays: 7,
+          mergeConsec: true,
+          mergeWinMin: 15,
+          antiRepeatKeep: 5,
+          scopeClass: true,
+          scopeEvent: true,
+          scopeHw: true,
+          scopeTask: true
+        }
       },
       /**
        * 实验性功能（开关和设置都在 开发者模式 里，普通设置页看不到）。
@@ -560,6 +588,9 @@ var APP_VERSION = '0.5.9a';
     }
     if (!state) { state = defaultState(); }
     captureSettingsSnap(state);
+    if (AR.History && AR.History._resetCommittedBaseline) {
+      try { AR.History._resetCommittedBaseline(); } catch (e3a) { }
+    }
     if (AR.History && AR.History._scheduleBaseline) {
       try { AR.History._scheduleBaseline(); } catch (e3) { }
     }
@@ -745,7 +776,15 @@ var APP_VERSION = '0.5.9a';
   /** 某一天那节课的单次记录（备注存在它的 newNote 上，脱钩名单存在 hwSkip 上） */
   function overrideOf(blockId, dateK) {
     var ovs = state.overrides || [];
-    for (var i = 0; i < ovs.length; i++) {
+    var i;
+    if (typeof blockId === 'string' && blockId.indexOf('ov_') === 0) {
+      var targetOvId = blockId.slice(3);
+      for (i = 0; i < ovs.length; i++) {
+        if (ovs[i] && !ovs[i].deletedAt && ovs[i].id === targetOvId) { return ovs[i]; }
+      }
+      return null;
+    }
+    for (i = 0; i < ovs.length; i++) {
       if (ovs[i].deletedAt) { continue; }
       if (ovs[i].blockId === blockId && ovs[i].date === dateK) { return ovs[i]; }
     }
@@ -865,10 +904,12 @@ var APP_VERSION = '0.5.9a';
     var scanned = 0, before = taskList().length;
     for (var i = 0; i < ovs.length; i++) {
       var ov = ovs[i];
-      if (ov.deletedAt) { continue; }
+      if (!ov || ov.deletedAt) { continue; }
+      if (ov.type === 'cancel') { continue; }
       if (!ov.newNote && !ov.newNoteCleared) { continue; }
+      var bid = ov.blockId || ((ov.type === 'makeup' || ov.type === 'add') ? ('ov_' + ov.id) : null);
       scanned++;
-      syncTasksFor(ov.blockId, ov.courseId, ov.date, ov.newNote || '', true);   // quiet：循环后再统一存
+      syncTasksFor(bid, ov.courseId, ov.date, ov.newNote || '', true);   // quiet：循环后再统一存
     }
     save(true);
     var after = taskList().length;
@@ -1051,7 +1092,7 @@ var APP_VERSION = '0.5.9a';
       rec = {
         id: uid(), courseId: '', blockId: '', date: dateKey(new Date()),
         semesterId: (sem && sem.id) || '', source: 'manual', detached: true,
-        text: '', due: '', done: false, doneAt: '',
+        text: '', due: '', star: false, done: false, doneAt: '',
         updatedAt: new Date().toISOString()
       };
       taskRaw().push(rec);
@@ -1060,6 +1101,7 @@ var APP_VERSION = '0.5.9a';
     if (patch.courseId != null) { rec.courseId = String(patch.courseId || ''); }
     if (patch.date != null && parseDateKey(patch.date)) { rec.date = String(patch.date); }
     if (patch.due != null) { rec.due = parseDateKey(patch.due) ? String(patch.due) : ''; }
+    if (patch.star != null) { rec.star = !!patch.star; }
     if (patch.semesterId != null) { rec.semesterId = String(patch.semesterId || ''); }
     if (patch.source != null) { rec.source = String(patch.source); }
     if (patch.detached != null) { rec.detached = !!patch.detached; }
@@ -1181,6 +1223,10 @@ var APP_VERSION = '0.5.9a';
     }
     if (patch.due != null) {
       t.due = parseDateKey(patch.due) ? String(patch.due) : '';
+      t.updatedAt = stampAfter(t.updatedAt || t.createdAt);
+    }
+    if (patch.star != null && !!patch.star !== !!t.star) {
+      t.star = !!patch.star;
       t.updatedAt = stampAfter(t.updatedAt || t.createdAt);
     }
     if (patch.text != null && normTaskText(patch.text) && normTaskText(patch.text) !== oldText) {
@@ -1416,6 +1462,10 @@ var APP_VERSION = '0.5.9a';
     return now;
   }
 
+  function isDeepSettingObj(kk, f) {
+    return kk === 'notifications' && (f === 'smart' || f === 'daily');
+  }
+
   function captureSettingsSnap(s) {
     var next = {};
     var st = (s && s.settings) || {};
@@ -1430,6 +1480,13 @@ var APP_VERSION = '0.5.9a';
       for (var f in val) {
         if (!Object.prototype.hasOwnProperty.call(val, f)) { continue; }
         if (val[f] === undefined) { continue; }
+        if (isDeepSettingObj(kk, f) && val[f] && typeof val[f] === 'object' && !Array.isArray(val[f])) {
+          for (var sf in val[f]) {
+            if (!Object.prototype.hasOwnProperty.call(val[f], sf) || val[f][sf] === undefined) { continue; }
+            next[kk + '.' + f + '.' + sf] = serializeSettingVal(val[f][sf]);
+          }
+          continue;
+        }
         next[kk + '.' + f] = serializeSettingVal(val[f]);
       }
     }
@@ -1460,6 +1517,18 @@ var APP_VERSION = '0.5.9a';
       for (var f in val) {
         if (!Object.prototype.hasOwnProperty.call(val, f)) { continue; }
         if (val[f] === undefined) { continue; }
+        if (isDeepSettingObj(kk, f) && val[f] && typeof val[f] === 'object' && !Array.isArray(val[f])) {
+          for (var sf in val[f]) {
+            if (!Object.prototype.hasOwnProperty.call(val[f], sf) || val[f][sf] === undefined) { continue; }
+            var mk3 = kk + '.' + f + '.' + sf;
+            var sser = serializeSettingVal(val[f][sf]);
+            if (settingsSnap[mk3] !== sser) {
+              meta[mk3] = getTs();
+              settingsSnap[mk3] = sser;
+            }
+          }
+          continue;
+        }
         var mk = kk + '.' + f;
         var fser = serializeSettingVal(val[f]);
         if (settingsSnap[mk] !== fser) {
@@ -1595,24 +1664,77 @@ function todoLongList() { return todoDailyList(); }
       eventReminders: d.eventReminders !== false,
       quietEnabled: d.quietEnabled !== false,
       quietStart: d.quietStart || '23:00',
-      quietEnd: d.quietEnd || '07:30'
+      quietEnd: d.quietEnd || '07:30',
+      quietPierce: d.quietPierce !== false
+    };
+  }
+
+  /** 智能提醒与 AI 写法设置（补全默认值，永不返回 null；不含 API Key） */
+  function notifSmart() {
+    var st = (state && state.settings && state.settings.notifications) || {};
+    var m = (st.smart && typeof st.smart === 'object') ? st.smart : {};
+    var tone = (m.tone === 'concise' || m.tone === 'natural' || m.tone === 'warm' || m.tone === 'custom') ? m.tone : 'natural';
+    var lastPreset = (m.lastPreset === 'concise' || m.lastPreset === 'natural' || m.lastPreset === 'warm') ? m.lastPreset : 'natural';
+    var ref = (m.refreshPolicy === 'daily' || m.refreshPolicy === '6h' || m.refreshPolicy === 'manual') ? m.refreshPolicy : 'onChange';
+    var tl = (m.thinkingLevel === 'off' || m.thinkingLevel === 'low' || m.thinkingLevel === 'high') ? m.thinkingLevel : 'auto';
+    var nh = Number(m.nearHours);
+    if (nh !== 24 && nh !== 48 && nh !== 72) { nh = 48; }
+    var rd = (m.radarDays === 0 || m.radarDays === '0') ? 0 : Number(m.radarDays);
+    if (rd !== 0 && rd !== 14 && rd !== 30 && rd !== 60) { rd = 30; }
+    var rl = Number(m.relayDays);
+    if (rl !== 3 && rl !== 7 && rl !== 14) { rl = 7; }
+    var mw = (m.mergeWinMin === 0 || m.mergeWinMin === '0') ? 0 : Number(m.mergeWinMin);
+    if (mw !== 0 && mw !== 15 && mw !== 30) { mw = 15; }
+    var ar = (m.antiRepeatKeep === 0 || m.antiRepeatKeep === '0') ? 0 : Number(m.antiRepeatKeep);
+    if (ar !== 0 && ar !== 5 && ar !== 10) { ar = 5; }
+    return {
+      aiEnabled: m.aiEnabled !== false,
+      mode: m.mode === 'anchor' ? 'anchor' : 'full',
+      tone: tone,
+      lastPreset: lastPreset,
+      prefText: String(m.prefText || ''),
+      soulMd: String(m.soulMd || ''),
+      contextMd: String(m.contextMd || ''),
+      refreshPolicy: ref,
+      thinkingLevel: tl,
+      nearHours: nh,
+      radarDays: rd,
+      radarExam: m.radarExam !== false,
+      radarLongTask: m.radarLongTask !== false,
+      relayDays: rl,
+      mergeConsec: m.mergeConsec !== false,
+      mergeWinMin: mw,
+      antiRepeatKeep: ar,
+      scopeClass: m.scopeClass !== false,
+      scopeEvent: m.scopeEvent !== false,
+      scopeHw: m.scopeHw !== false,
+      scopeTask: m.scopeTask !== false
     };
   }
 
   /** 个性化覆盖表（补齐 shape） */
   function notifOverrides() {
     var st = (state && state.settings && state.settings.notifications) || null;
-    if (!st) { return { v: 1, courses: {}, tasks: {}, taskDates: {}, eventTypes: {} }; }
+    if (!st) { return { v: 1, courses: {}, tasks: {}, taskDates: {}, eventTypes: {}, events: {} }; }
     if (!st.overrides || typeof st.overrides !== 'object') {
-      st.overrides = { v: 1, courses: {}, tasks: {}, taskDates: {}, eventTypes: {} };
+      st.overrides = { v: 1, courses: {}, tasks: {}, taskDates: {}, eventTypes: {}, events: {} };
     }
     var o = st.overrides;
     if (!o.courses || typeof o.courses !== 'object') { o.courses = {}; }
     if (!o.tasks || typeof o.tasks !== 'object') { o.tasks = {}; }
     if (!o.taskDates || typeof o.taskDates !== 'object') { o.taskDates = {}; }
     if (!o.eventTypes || typeof o.eventTypes !== 'object') { o.eventTypes = {}; }
+    if (!o.events || typeof o.events !== 'object') { o.events = {}; }
     if (!o.v) { o.v = 1; }
     return o;
+  }
+
+  /** 单条日程的提醒提前量；null = 跟随默认，-1 = 静音 */
+  function eventNotifLeadMin(eventId) {
+    var o = notifOverrides();
+    var rec = o.events && o.events[eventId];
+    if (rec && typeof rec.leadMin === 'number' && isFinite(rec.leadMin)) { return rec.leadMin; }
+    return null;
   }
 
   /** 某门课实际生效的提前量；-1 = 该课不提醒 */
@@ -1673,16 +1795,30 @@ function todoLongList() { return todoDailyList(); }
       if (typeof nn.daily.includeEvents !== 'boolean') { nn.daily.includeEvents = true; }
       if (typeof nn.daily.weekdaysOnly !== 'boolean') { nn.daily.weekdaysOnly = false; }
       if (nn.daily.mode !== 'always') { nn.daily.mode = 'pending'; }
+      if (typeof nn.daily.eventReminders !== 'boolean') { nn.daily.eventReminders = true; }
+      if (typeof nn.daily.quietEnabled !== 'boolean') { nn.daily.quietEnabled = true; }
+      if (!nn.daily.quietStart) { nn.daily.quietStart = '23:00'; }
+      if (!nn.daily.quietEnd) { nn.daily.quietEnd = '07:30'; }
+      if (typeof nn.daily.quietPierce !== 'boolean') { nn.daily.quietPierce = true; }
       nn.daily.enabled = nn.daily.enabled === true;
     }
     if (!nn.overrides || typeof nn.overrides !== 'object') {
-      nn.overrides = { v: 1, courses: {}, tasks: {}, taskDates: {}, eventTypes: {} };
+      nn.overrides = { v: 1, courses: {}, tasks: {}, taskDates: {}, eventTypes: {}, events: {} };
     } else {
       var o = nn.overrides;
       if (!o.v) { o.v = 1; }
-      ['courses', 'tasks', 'taskDates', 'eventTypes'].forEach(function (k) {
+      ['courses', 'tasks', 'taskDates', 'eventTypes', 'events'].forEach(function (k) {
         if (!o[k] || typeof o[k] !== 'object') { o[k] = {}; }
       });
+    }
+    if (!nn.smart || typeof nn.smart !== 'object') {
+      nn.smart = {
+        aiEnabled: true, mode: 'full', tone: 'natural', lastPreset: 'natural',
+        prefText: '', soulMd: '', contextMd: '', refreshPolicy: 'onChange',
+        nearHours: 48, radarDays: 30, radarExam: true, radarLongTask: true, relayDays: 7,
+        mergeConsec: true, mergeWinMin: 15, antiRepeatKeep: 5,
+        scopeClass: true, scopeEvent: true, scopeHw: true, scopeTask: true
+      };
     }
     return s;
   }
@@ -1707,6 +1843,9 @@ function todoLongList() { return todoDailyList(); }
     }
     for (k in o.taskDates) {
       if (Object.prototype.hasOwnProperty.call(o.taskDates, k) && !alive('tasks', k)) { delete o.taskDates[k]; removed++; }
+    }
+    for (k in o.events) {
+      if (Object.prototype.hasOwnProperty.call(o.events, k) && !alive('events', k)) { delete o.events[k]; removed++; }
     }
     return removed;
   }
@@ -1891,13 +2030,23 @@ function todoLongList() { return todoDailyList(); }
     }
     if (!t.entries) { t.entries = []; }
     var now = new Date();
+    var atDate = now;
+    if (opts && opts.at) {
+      var cand = (opts.at instanceof Date) ? opts.at : new Date(opts.at);
+      if (!isNaN(cand.getTime())) {
+        if (cand.getTime() > now.getTime() + 60000) { return null; }
+        atDate = (cand.getTime() > now.getTime()) ? now : cand;
+      }
+    }
+    var kVal = (opts && opts.k && parseDateKey(opts.k)) ? String(opts.k) : dateKey(atDate);
+    if (kVal > dateKey(now)) { return null; }
     var e = {
-      id: uid(), k: dateKey(now), at: now.toISOString(), updatedAt: now.toISOString(),
+      id: uid(), k: kVal, at: atDate.toISOString(), updatedAt: now.toISOString(),
       amount: amt, note: String(note || '').slice(0, 120)
     };
     if (opts && opts.src) { e.src = opts.src; }
     t.entries.push(e);
-    t.updatedAt = e.at;
+    t.updatedAt = e.updatedAt;
     if (!t.createdAt) { t.createdAt = e.at; }
     save(true);
     return e;
@@ -2635,21 +2784,45 @@ function todoLongList() { return todoDailyList(); }
     return s;
   }
 
-  function writeToStorageAndNotify() {
+  var batchDepth = 0;
+  var batchDirty = false;
+  var batchMeta = null;
+
+  function stripLegacyCourseUndo(s) {
+    if (!s || !Array.isArray(s.courses)) { return; }
+    for (var i = 0; i < s.courses.length; i++) {
+      if (s.courses[i] && Object.prototype.hasOwnProperty.call(s.courses[i], 'undo')) {
+        delete s.courses[i].undo;
+      }
+    }
+  }
+
+  function notifySideEffectsAfterSave() {
+    if (AR.WidgetData && AR.WidgetData.sync) { try { AR.WidgetData.sync(); } catch (ew) { } }
+    if (AR.Reminders && AR.Reminders.sync) { try { AR.Reminders.sync(); } catch (er) { } }
+  }
+
+  function writeToStorageAndNotify(opMeta) {
     stampChangedSettings(state);
+    stripLegacyCourseUndo(state);
     state.exportedAt = state.exportedAt; // 保持用户上次导出时间
     localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
     // v0.4.6：本地存盘成功后，通知云同步「有改动待推送」（没配置时是空操作）
     if (AR.Sync && AR.Sync.onLocalSave) { try { AR.Sync.onLocalSave(); } catch (e) { } }
-    if (AR.History && AR.History._onSave) { try { AR.History._onSave(); } catch (e2) { } }
+    if (AR.History && AR.History._onSave) { try { AR.History._onSave(opMeta); } catch (e2) { } }
     saveFailed = false;
   }
 
-  function save(immediate) {
+  function save(immediate, opMeta) {
+    if (batchDepth > 0) {
+      batchDirty = true;
+      if (opMeta && !batchMeta) { batchMeta = opMeta; }
+      return;
+    }
     if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
     var write = function () {
       try {
-        writeToStorageAndNotify();
+        writeToStorageAndNotify(opMeta);
       } catch (e) {
         /**
          * v0.4.4：写失败以前只打一条 console.error —— 配额满（导入大配置 / 隐私模式）
@@ -2662,6 +2835,50 @@ function todoLongList() { return todoDailyList(); }
       }
     };
     if (immediate) { write(); } else { saveTimer = setTimeout(write, 220); }
+  }
+
+  /**
+   * 原子批处理事务：在 fn 执行期间合并所有中间 save()，
+   * 退出时只执行一次落盘、同步通知、操作日志写入与小组件/提醒刷新。
+   */
+  function batch(meta, fn) {
+    if (typeof meta === 'function') { fn = meta; meta = null; }
+    var isOuter = (batchDepth === 0);
+    if (isOuter) {
+      batchDirty = false;
+      batchMeta = meta || null;
+    } else if (meta && !batchMeta) {
+      batchMeta = meta;
+    }
+    batchDepth++;
+    var ret;
+    try {
+      ret = fn ? fn() : undefined;
+    } finally {
+      batchDepth--;
+      if (isOuter) {
+        var dirty = batchDirty;
+        var flushMeta = batchMeta;
+        batchDirty = false;
+        batchMeta = null;
+        if (dirty) {
+          save(true, flushMeta);
+          notifySideEffectsAfterSave();
+        }
+      }
+    }
+    return ret;
+  }
+
+  /** "张三、李四，王五" → ["张三","李四","王五"]（去空、去重） */
+  function splitTeacherNames(s) {
+    var parts = String(s == null ? '' : s).replace(/[，,、;；/|]+/g, '|').split('|');
+    var out = [], seen = {};
+    for (var i = 0; i < parts.length; i++) {
+      var n = parts[i].trim();
+      if (n && !seen[n]) { seen[n] = true; out.push(n); }
+    }
+    return out;
   }
 
   /** 存储健康状态：saveFailed 为 true 表示最近一次写入 localStorage 失败 */
@@ -2764,13 +2981,15 @@ function todoLongList() { return todoDailyList(); }
     return out;
   }
 
-  /** 日期区间（含两端）内的事件；归档的不出现 */
+  /** 日期区间（含两端）内的事件（支持跨天 endDate 重叠判断）；归档的不出现 */
   function eventsBetween(fromKey, toKey) {
     var out = [];
     var list = state.events || [];
     for (var i = 0; i < list.length; i++) {
-      var d = list[i].date || '';
-      if (d >= fromKey && d <= toKey && !list[i].archived && !list[i].deletedAt) { out.push(list[i]); }
+      var s0 = list[i].date || '';
+      if (!s0) { continue; }
+      var e0 = (list[i].endDate && list[i].endDate > s0) ? list[i].endDate : s0;
+      if (s0 <= toKey && e0 >= fromKey && !list[i].archived && !list[i].deletedAt) { out.push(list[i]); }
     }
     out.sort(function (a, b) {
       var c = String(a.date).localeCompare(String(b.date));
@@ -2810,11 +3029,15 @@ function todoLongList() { return todoDailyList(); }
       if (state.events[i] && state.events[i].id === recId) { prev = state.events[i]; prevIdx = i; break; }
     }
     var nowIso = prev ? stampAfter(prev.deletedAt || prev.updatedAt || prev.createdAt) : new Date().toISOString();
+    var startDate = ev.date || '';
+    var rawEndDate = String(ev.endDate || '').trim();
+    var endDate = (rawEndDate && /^\d{4}-\d{2}-\d{2}$/.test(rawEndDate) && startDate && rawEndDate > startDate) ? rawEndDate : '';
     var rec = {
       id: recId,
       title: String(ev.title || '').trim(),
       type: resolvedType,
-      date: ev.date || '',
+      date: startDate,
+      endDate: endDate,
       start: ev.start || '',
       end: ev.end || '',
       place: ev.place || '',
@@ -2900,6 +3123,17 @@ function todoLongList() { return todoDailyList(); }
       var cmap = {};
       cmap[courseId] = target.id;
       remapCourseOverrides(cmap);
+      // 合并空缺元数据（绝不覆盖目标课程已有非空值）
+      if (!target.note && self.note) { target.note = self.note; }
+      if (!target.track && self.track) { target.track = self.track; }
+      if ((!target.teacherIds || !target.teacherIds.length) && Array.isArray(self.teacherIds) && self.teacherIds.length) {
+        target.teacherIds = self.teacherIds.slice();
+      }
+      if (!target.defaultLocationId && self.defaultLocationId) {
+        target.defaultLocationId = self.defaultLocationId;
+      }
+      if (Object.prototype.hasOwnProperty.call(target, 'undo')) { delete target.undo; }
+      target.updatedAt = stampAfter(target.updatedAt);
       softDelete('courses', self);
       merged = true;
     } else {
@@ -3084,6 +3318,9 @@ function todoLongList() { return todoDailyList(); }
     if (Object.prototype.hasOwnProperty.call(patch, 'locationIds')) {
       b.locationCleared = !(Array.isArray(patch.locationIds) && patch.locationIds.length > 0);
     }
+    if (Object.prototype.hasOwnProperty.call(patch, 'teacherIds') && !Object.prototype.hasOwnProperty.call(patch, 'teacherCleared')) {
+      b.teacherCleared = !(Array.isArray(patch.teacherIds) && patch.teacherIds.length > 0);
+    }
     b.updatedAt = stampAfter(b.updatedAt);
     save(true);
     return { ok: true, block: b };
@@ -3139,6 +3376,25 @@ function todoLongList() { return todoDailyList(); }
     var sem = currentSemester();
     var semId = opts.semesterId || (sem && sem.id) || '';
     var c = opts.id ? courseById(opts.id) : null;
+    if (!c && !opts.allowDuplicate) {
+      for (var di = 0; di < state.courses.length; di++) {
+        var cand = state.courses[di];
+        if (cand && !cand.deletedAt && cand.name === name && String(cand.semesterId || '') === String(semId)) {
+          c = cand;
+          break;
+        }
+      }
+    }
+    var resolveTeacherIds = function (o) {
+      if (Array.isArray(o.teacherIds)) { return o.teacherIds.slice(); }
+      var names = splitTeacherNames(o.teacher);
+      var ids = [];
+      for (var ni = 0; ni < names.length; ni++) {
+        var tr = ensureTeacherByName(names[ni]);
+        if (tr) { ids.push(tr.id); }
+      }
+      return ids;
+    };
     if (!c) {
       c = {
         id: uid(),
@@ -3146,15 +3402,12 @@ function todoLongList() { return todoDailyList(); }
         name: name,
         colorKey: opts.colorKey || PALETTE[Math.floor(Math.random() * PALETTE.length)].key,
         track: opts.track || '',
-        teacherIds: [],
+        teacherIds: (opts.teacher || Array.isArray(opts.teacherIds)) ? resolveTeacherIds(opts) : [],
         note: String(opts.note || ''),
-        updatedAt: new Date().toISOString()
+        updatedAt: stampAfter('')
       };
-      if (opts.teacher) {
-        var tr = ensureTeacherByName(opts.teacher);
-        if (tr) { c.teacherIds = [tr.id]; }
-      }
       state.courses.push(c);
+      unifyColorsByName();
       save(true);
       return c;
     }
@@ -3165,14 +3418,8 @@ function todoLongList() { return todoDailyList(); }
       if (opts.track) { c.track = opts.track; } else { delete c.track; }
     }
     if (Object.prototype.hasOwnProperty.call(opts, 'note')) { c.note = String(opts.note || ''); }
-    if (Object.prototype.hasOwnProperty.call(opts, 'teacher')) {
-      var tn = String(opts.teacher || '').trim();
-      if (tn) {
-        var tRec = ensureTeacherByName(tn);
-        c.teacherIds = tRec ? [tRec.id] : [];
-      } else {
-        c.teacherIds = [];
-      }
+    if (Object.prototype.hasOwnProperty.call(opts, 'teacherIds') || Object.prototype.hasOwnProperty.call(opts, 'teacher')) {
+      c.teacherIds = resolveTeacherIds(opts);
     }
     c.updatedAt = stampAfter(c.updatedAt);
     if (oldName !== name) {
@@ -3244,17 +3491,28 @@ function todoLongList() { return todoDailyList(); }
 
   /**
    * 给「某一天的这一次课」写一条变动记录（仅这一次模式）。
-   * 已存在同一天同 block 的记录就直接合并，不会越改越多条。
+   * 优先命中未删除且类型相容的同日记录，避免软删记录排在前面导致双条存活覆盖。
    */
   function upsertOverride(blockId, courseId, dateKey, patch) {
+    patch = patch || {};
+    var wantOneOff = (patch.type === 'makeup' || patch.type === 'add');
     var ov = null;
+    var deletedCand = null;
     for (var i = 0; i < state.overrides.length; i++) {
       var o = state.overrides[i];
-      if (o.blockId === blockId && o.date === dateKey) {
-        ov = o;   // 已删的也复用：下面的写入会重置旧字段后再从回收站复活
-        break;
+      if (!o || o.blockId !== blockId || o.date !== dateKey) { continue; }
+      var isOneOff = (o.type === 'makeup' || o.type === 'add');
+      if (o.deletedAt) {
+        if (!deletedCand) { deletedCand = o; }
+        continue;
+      }
+      if (wantOneOff) {
+        if (isOneOff) { ov = o; break; }
+      } else if (!isOneOff) {
+        ov = o; break;
       }
     }
+    if (!ov && deletedCand && !wantOneOff) { ov = deletedCand; }
     var nowIso = new Date().toISOString();
     if (ov && ov.deletedAt) {
       // 复活前清空全部旧业务字段，防止残留旧 type:'cancel' / 旧教室 / 旧备注误生效
@@ -3272,8 +3530,11 @@ function todoLongList() { return todoDailyList(); }
       ov.newLocationIds = null;
       ov.newLocationCleared = false;
       ov.newTeacherIds = null;
+      ov.newTeacherCleared = false;
       ov.newNote = null;
       ov.newNoteCleared = false;
+      ov.newName = null;
+      ov.newColorKey = null;
       ov.hwSkip = null;
       ov.reason = '';
       ov.updatedAt = nowIso;
@@ -3282,8 +3543,11 @@ function todoLongList() { return todoDailyList(); }
       ov = {
         id: uid(), courseId: courseId, blockId: blockId, date: dateKey, type: 'edit',
         newWeekday: null, newDate: null, newPeriodStart: null, newPeriodEnd: null,
-        newStartTime: '', newEndTime: '', newLocationIds: null, newTeacherIds: null,
-        newNote: null, reason: '', updatedAt: nowIso
+        newStartTime: '', newEndTime: '', newLocationIds: null, newLocationCleared: false,
+        newTeacherIds: null, newTeacherCleared: false,
+        newNote: null, newNoteCleared: false,
+        newName: null, newColorKey: null,
+        reason: '', updatedAt: nowIso
       };
       state.overrides.push(ov);
     } else if (courseId) {
@@ -3486,11 +3750,64 @@ function todoLongList() { return todoDailyList(); }
     return list;
   }
 
+  /** 统计落在该学期日期区间内的未删日程事件条数（删除弹窗展示用） */
+  function eventCountOfSemesterRange(semId) {
+    var sem = semesterById(semId);
+    if (!sem) { return 0; }
+    var from = parseDateKey(sem.startDate);
+    var to = from ? addDays(from, Math.max(1, Number(sem.weekCount) || 20) * 7 - 1) : null;
+    if (!from || !to) { return 0; }
+    var fromK = dateKey(from), toK = dateKey(to);
+    var n = 0;
+    var events = state.events || [];
+    for (var i = 0; i < events.length; i++) {
+      var ev = events[i];
+      if (!ev || ev.deletedAt || !ev.date) { continue; }
+      if (ev.date >= fromK && ev.date <= toK) { n++; }
+    }
+    return n;
+  }
+
+  /** 更新学期信息（名称 / 开学日期 / 总周数），校重名 */
+  function updateSemester(id, patch) {
+    var sem = semesterById(id);
+    if (!sem) { return { ok: false, message: '找不到这个学期' }; }
+    patch = patch || {};
+    if (Object.prototype.hasOwnProperty.call(patch, 'name')) {
+      var nm = String(patch.name || '').trim();
+      if (!nm) { return { ok: false, message: '学期名称不能为空' }; }
+      var list = semesterList();
+      for (var i = 0; i < list.length; i++) {
+        if (list[i].id !== sem.id && list[i].name === nm) {
+          return { ok: false, message: '已经有同名学期了' };
+        }
+      }
+      sem.name = nm;
+    }
+    if (Object.prototype.hasOwnProperty.call(patch, 'startDate') && patch.startDate) {
+      sem.startDate = String(patch.startDate);
+    }
+    if (Object.prototype.hasOwnProperty.call(patch, 'weekCount') && patch.weekCount != null) {
+      var wk = Number(patch.weekCount);
+      if (isFinite(wk) && wk > 0) {
+        sem.weekCount = Math.max(1, Math.min(30, Math.round(wk)));
+      }
+    }
+    sem.updatedAt = new Date().toISOString();
+    save(true);
+    return { ok: true, semester: sem };
+  }
+
   /**
-   * 删掉一个学期及其关联课程 / 课块 / 调课 / 区间事件（统一走软删除 + 墓碑，避免硬删导致同步复活）。
+   * 删掉一个学期及其关联课程 / 课块 / 调课 / 作业 /（可选）区间事件（统一走软删除 + 墓碑，避免硬删导致同步复活）。
+   * opts.deleteEvents 默认为 true（兼容旧调用）；新 UI 默认传 false 避免误删跨学期个人日程。
    * 返回 { ok: true } 或 { ok: false, message: ... }。
    */
-  function removeSemester(id) {
+  function removeSemester(id, opts) {
+    if (AR.History && AR.History.recordCheckpoint) {
+      try { AR.History.recordCheckpoint('删除学期前备份'); } catch (ec) { }
+    }
+    var delEvents = (opts && Object.prototype.hasOwnProperty.call(opts, 'deleteEvents')) ? !!opts.deleteEvents : true;
     var live = semesterList();
     var sem = null, i;
     for (i = 0; i < live.length; i++) {
@@ -3531,15 +3848,17 @@ function todoLongList() { return todoDailyList(); }
         softDelete('tasks', tk);
       }
     }
-    var from = parseDateKey(sem.startDate);
-    var to = from ? addDays(from, Math.max(1, Number(sem.weekCount) || 20) * 7 - 1) : null;
-    if (from && to) {
-      var fromK = dateKey(from), toK = dateKey(to);
-      var events = state.events || [];
-      for (i = 0; i < events.length; i++) {
-        var ev = events[i];
-        if (!ev || ev.deletedAt || !ev.date) { continue; }
-        if (ev.date >= fromK && ev.date <= toK) { softDelete('events', ev); }
+    if (delEvents) {
+      var from = parseDateKey(sem.startDate);
+      var to = from ? addDays(from, Math.max(1, Number(sem.weekCount) || 20) * 7 - 1) : null;
+      if (from && to) {
+        var fromK = dateKey(from), toK = dateKey(to);
+        var events = state.events || [];
+        for (i = 0; i < events.length; i++) {
+          var ev = events[i];
+          if (!ev || ev.deletedAt || !ev.date) { continue; }
+          if (ev.date >= fromK && ev.date <= toK) { softDelete('events', ev); }
+        }
       }
     }
     state.periods = (state.periods || []).filter(function (p) { return p && p.semesterId !== sem.id; });
@@ -3576,22 +3895,99 @@ function todoLongList() { return todoDailyList(); }
     return n;
   }
 
-  /** 新建一个学期并切过去（周表右上角「切换学期 → 新建学期」） */
+  /**
+   * 新建 / 复制一个学期。
+   * 可选参数：
+   *   copyPeriodsFrom: 源学期 id（沿用其节次作息）
+   *   cloneCoursesFrom + cloneCourses: 深拷贝源学期未删课程与课块（不含调课与历史作业）
+   *   switchTo: 是否创建后立即切换为当前学期（默认 true）
+   */
   function addSemester(info) {
-    var name = String((info && info.name) || '').trim();
+    info = info || {};
+    var name = String(info.name || '').trim();
     if (!name) { return { ok: false, message: '学期名称不能为空' }; }
-    var start = (info && info.startDate) || dateKey(mondayOf(new Date()));
-    var weeks = Math.max(1, Math.min(30, Number(info && info.weekCount) || 20));
+    var existing = semesterList();
+    for (var ei = 0; ei < existing.length; ei++) {
+      if (existing[ei].name === name) { return { ok: false, message: '已经有同名学期了' }; }
+    }
+    var start = info.startDate || dateKey(mondayOf(new Date()));
+    var weeks = Math.max(1, Math.min(30, Number(info.weekCount) || 20));
+    var nowIso = new Date().toISOString();
     var id = uid();
     var sem = {
       id: id, name: name, startDate: start, weekCount: weeks,
-      isCurrent: true, holidays: [], updatedAt: new Date().toISOString()
+      isCurrent: true, holidays: [], updatedAt: nowIso
     };
     state.semesters.push(sem);
-    state.periods = state.periods.concat(makePeriods(id));   // 新学期的作息用默认表
-    state.settings.schedule.currentSemesterId = id;
+
+    var srcPeriods = null;
+    if (info.copyPeriodsFrom) {
+      var sp = periodsOf(info.copyPeriodsFrom);
+      if (sp && sp.length) { srcPeriods = sp; }
+    }
+    if (srcPeriods) {
+      for (var pi = 0; pi < srcPeriods.length; pi++) {
+        var p0 = srcPeriods[pi];
+        state.periods.push({
+          id: uid(), semesterId: id, index: p0.index,
+          label: p0.label || ('第' + p0.index + '节'),
+          start: p0.start, end: p0.end, updatedAt: nowIso
+        });
+      }
+    } else {
+      state.periods = state.periods.concat(makePeriods(id));
+    }
+
+    var clonedCourses = 0;
+    if (info.cloneCourses === true && info.cloneCoursesFrom) {
+      var srcSemId = info.cloneCoursesFrom;
+      var courseMap = {};
+      var courses = state.courses || [];
+      var cAdd = [];
+      for (var ci = 0; ci < courses.length; ci++) {
+        var c0 = courses[ci];
+        if (!c0 || c0.deletedAt || c0.semesterId !== srcSemId) { continue; }
+        var newCid = uid();
+        courseMap[c0.id] = newCid;
+        var cCopy = {};
+        for (var ck in c0) {
+          if (Object.prototype.hasOwnProperty.call(c0, ck)) { cCopy[ck] = c0[ck]; }
+        }
+        if (Array.isArray(c0.teacherIds)) { cCopy.teacherIds = c0.teacherIds.slice(); }
+        cCopy.id = newCid;
+        cCopy.semesterId = id;
+        cCopy.updatedAt = nowIso;
+        delete cCopy.deletedAt;
+        cAdd.push(cCopy);
+        clonedCourses++;
+      }
+      if (cAdd.length) {
+        state.courses = state.courses.concat(cAdd);
+        var blocks = state.blocks || [];
+        var bAdd = [];
+        for (var bi = 0; bi < blocks.length; bi++) {
+          var b0 = blocks[bi];
+          if (!b0 || b0.deletedAt || !courseMap[b0.courseId]) { continue; }
+          var bCopy = {};
+          for (var bk in b0) {
+            if (Object.prototype.hasOwnProperty.call(b0, bk)) { bCopy[bk] = b0[bk]; }
+          }
+          if (Array.isArray(b0.weeks)) { bCopy.weeks = b0.weeks.slice(); }
+          bCopy.id = uid();
+          bCopy.courseId = courseMap[b0.courseId];
+          bCopy.updatedAt = nowIso;
+          delete bCopy.deletedAt;
+          bAdd.push(bCopy);
+        }
+        if (bAdd.length) { state.blocks = state.blocks.concat(bAdd); }
+      }
+    }
+
+    if (info.switchTo !== false) {
+      state.settings.schedule.currentSemesterId = id;
+    }
     save(true);
-    return { ok: true, semester: sem };
+    return { ok: true, semester: sem, clonedCourses: clonedCourses };
   }
 
   /* ── 课表计算 ─────────────────────────────────────────────── */
@@ -3675,70 +4071,89 @@ function todoLongList() { return todoDailyList(); }
    * O(block × overrides)；传索引后降为一次 O(overrides)。不传时退回原查找，
    * 行为与之前完全一致。
    */
-  function blockOccurrence(block, date, semester, periods, ovIndex) {
+  /**
+   * 同一 block 在某一天可能同时产生「常规模板课」和「从别的日期调入的课」，
+   * 这里返回数组以避免互相吞课；原 blockOccurrence 保留返回首项以兼容旧调用。
+   */
+  function blockOccurrences(block, date, semester, periods, ovIndex) {
     var sem = semester || currentSemester();
     var week = weekNumber(date, sem);
     var wd = weekdayOf(date);
-    var item = {
-      blockId: block.id, courseId: block.courseId, date: date, weekday: wd,
-      override: null, kind: 'normal'
-    };
-
-    // 1) 单次覆盖：停课 / 调课（改到别的日期）
+    var results = [];
     var ovs;
     if (ovIndex) { ovs = ovIndex[block.id] || []; }
     else { ovs = overridesOfBlock(block.id); }
-    /**
-     * "模板上这一天本来就该上课吗"（星期 + 周次）。
-     *
-     * 下面这几类单次记录（仅这次改的备注 / 地点 / 时间 / 换教室）只对
-     * **真正排了课的这一天**生效 —— 否则把课程星期从周一改到周三之后，
-     * 周一那条"本次备注"记录还会把课重新拉回周一，
-     * 用户看到的就是"我明明把课改到周三了，周一怎么还挂着这门课"。
-     *
-     * 停课（cancel）不受影响，照旧立即生效；搬课（move）的目标日
-     * 由下面读 newDate 的那一段认领，所以调休 / 借课一行都没动。
-     * 只有存在单次记录的课才算（大多数时段 ovs 是空的，不额外开销量量周次）。
-     */
-    var weeks = null;
-    if (ovs.length) { weeks = expandWeeks(block, sem ? sem.weekCount : 20); }
-    var onTemplate = ovs.length ? ((block.weekday === wd) && (weeks.indexOf(week) >= 0)) : false;
-    for (var i = 0; i < ovs.length; i++) {
-      var ov = ovs[i];
-      var ovDate = parseDateKey(ov.date);
+
+    var weeks = expandWeeks(block, sem ? sem.weekCount : 20);
+    var onTemplate = (block.weekday === wd) && (weeks.indexOf(week) >= 0);
+
+    var canceled = false;
+    var templateItem = null;
+    var emittedOvIds = {};
+    var i, ov, ovDate;
+    for (i = 0; i < ovs.length; i++) {
+      ov = ovs[i];
+      if (!ov || ov.deletedAt) { continue; }
+      ovDate = parseDateKey(ov.date);
       if (!ovDate || !sameDay(ovDate, date)) { continue; }
-      if (ov.type === 'cancel') { return null; }
-      /**
-       * 本次修复（v0.3.0 补丁）：把 'edit'（编辑窗口里选「仅这次」保存）也算成「这一次课的覆盖」。
-       * 以前这里只认 move / time / room，于是「仅这次」改完备注、地点、时间之后
-       * blockOccurrence 根本不认这条记录 —— 界面上一点变化都没有，
-       * 用户看到的就是「备注改了但没用」。
-       */
-      if (ov.type === 'move' || ov.type === 'time' || ov.type === 'room' || ov.type === 'edit') {
-        if (!onTemplate) { continue; }
-        item.override = ov;
-        item.kind = ov.type;
-        return item;
+      if (ov.type === 'cancel') {
+        canceled = true;
+        continue;
       }
-    }
-    if (ovs.length) {
-      for (var j = 0; j < ovs.length; j++) {
-        if (ovs[j].type === 'move' && ovs[j].newDate) {
-          var nd = parseDateKey(ovs[j].newDate);
-          if (nd && sameDay(nd, date)) {
-            item.override = ovs[j];
-            item.kind = 'moved-in';
-            return item;
+      if (ov.type === 'time' || ov.type === 'room' || ov.type === 'edit') {
+        if (!onTemplate || templateItem) { continue; }
+        templateItem = {
+          blockId: block.id, courseId: block.courseId, date: date, weekday: wd,
+          override: ov, kind: ov.type
+        };
+        emittedOvIds[ov.id] = true;
+      } else if (ov.type === 'move') {
+        if (!ov.newDate || sameDay(parseDateKey(ov.newDate), date)) {
+          if (onTemplate && !templateItem) {
+            templateItem = {
+              blockId: block.id, courseId: block.courseId, date: date, weekday: wd,
+              override: ov, kind: 'move'
+            };
+            emittedOvIds[ov.id] = true;
           }
         }
       }
     }
 
-    // 2) 常规模板
-    if (block.weekday !== wd) { return null; }
-    if (!weeks) { weeks = expandWeeks(block, sem ? sem.weekCount : 20); }
-    if (weeks.indexOf(week) < 0) { return null; }
-    return item;
+    if (!canceled) {
+      if (templateItem) {
+        results.push(templateItem);
+      } else if (onTemplate) {
+        results.push({
+          blockId: block.id, courseId: block.courseId, date: date, weekday: wd,
+          override: null, kind: 'normal'
+        });
+      }
+    }
+
+    // 所有从别的日期调入（newDate === date）的 move 记录，不阻塞模板课，也不被模板日 cancel 吞掉
+    for (var j = 0; j < ovs.length; j++) {
+      var mov = ovs[j];
+      if (!mov || mov.deletedAt || mov.type !== 'move' || !mov.newDate) { continue; }
+      if (emittedOvIds[mov.id]) { continue; }
+      var nd = parseDateKey(mov.newDate);
+      if (nd && sameDay(nd, date)) {
+        var sameAsTpl = mov.date && parseDateKey(mov.date) && sameDay(parseDateKey(mov.date), date);
+        if (sameAsTpl && onTemplate && canceled) { continue; }
+        results.push({
+          blockId: block.id, courseId: block.courseId, date: date, weekday: wd,
+          override: mov, kind: 'moved-in'
+        });
+        emittedOvIds[mov.id] = true;
+      }
+    }
+
+    return results;
+  }
+
+  function blockOccurrence(block, date, semester, periods, ovIndex) {
+    var arr = blockOccurrences(block, date, semester, periods, ovIndex);
+    return arr.length ? arr[0] : null;
   }
 
   /**
@@ -3748,10 +4163,8 @@ function todoLongList() { return todoDailyList(); }
     var sem = semester || currentSemester();
     var periods = periodsOf(sem && sem.id);
     var out = [];
-    var i, item, block, course, pr;
+    var i, k, items, block, course;
 
-    /* v0.4.4：一次建好 blockId → overrides 索引（过滤/顺序与 overridesOfBlock 相同），
-       避免下面每个 block 都线性扫一遍全表。 */
     var ovIndex = {};
     if (Array.isArray(state.overrides)) {
       for (i = 0; i < state.overrides.length; i++) {
@@ -3768,30 +4181,36 @@ function todoLongList() { return todoDailyList(); }
       course = courseById(block.courseId);
       if (!course) { continue; }
       if (sem && course.semesterId && course.semesterId !== sem.id) { continue; }
-      item = blockOccurrence(block, date, sem, periods, ovIndex);
-      if (!item) { continue; }
-      out.push(decorate(item, block, course, periods));
+      items = blockOccurrences(block, date, sem, periods, ovIndex);
+      for (k = 0; k < items.length; k++) {
+        out.push(decorate(items[k], block, course, periods));
+      }
     }
 
     // 补课 / 加课：直接在 overrides 上挂着的单次课
     for (i = 0; i < state.overrides.length; i++) {
       var ov = state.overrides[i];
-      if (ov.deletedAt) { continue; }
+      if (!ov || ov.deletedAt) { continue; }
       if (ov.type !== 'makeup' && ov.type !== 'add') { continue; }
       var od = parseDateKey(ov.date);
       if (!od || !sameDay(od, date)) { continue; }
       course = courseById(ov.courseId);
       if (!course) { continue; }
+      if (sem && course.semesterId && course.semesterId !== sem.id) { continue; }
+      var refBlock = ov.blockId ? blockById(ov.blockId) : null;
+      var synTeacherIds = (refBlock && Array.isArray(refBlock.teacherIds) && refBlock.teacherIds.length)
+        ? refBlock.teacherIds : null;
       block = {
         id: ov.blockId || ('ov_' + ov.id), courseId: ov.courseId,
         weekday: weekdayOf(od), periodStart: ov.newPeriodStart || 1,
         periodEnd: ov.newPeriodEnd || ov.newPeriodStart || 1,
         startTime: ov.newStartTime || '', endTime: ov.newEndTime || '',
         weekMode: 'custom', weeks: [], locationIds: ov.newLocationIds || [],
-        note: ov.newNote || ''
+        teacherIds: synTeacherIds,
+        note: ''
       };
-      item = { blockId: block.id, courseId: course.id, date: date, weekday: weekdayOf(od), override: ov, kind: ov.type };
-      out.push(decorate(item, block, course, periods));
+      var oneItem = { blockId: block.id, courseId: course.id, date: date, weekday: weekdayOf(od), override: ov, kind: ov.type };
+      out.push(decorate(oneItem, block, course, periods));
     }
 
     out.sort(function (a, b) {
@@ -3806,46 +4225,58 @@ function todoLongList() { return todoDailyList(); }
     var pr = periodRange(block, periodList);
     var ov = item.override;
     var locationIds = block.locationIds || [];
-    var teacherIds = block.teacherIds || (course.teacherIds || []);
-    /**
-     * 备注取值：以前是 block.note || course.note。
-     * 导入时同一行的备注会同时写进 course 和 block 两处，于是在备注窗口里
-     * 清空只清掉了 block 那一份，界面又用 course 里的兜底显示回来 ——
-     * 表现就是「备注删不掉 / 改完没反应」。
-     * 现在只要 block 上带着这个字段就以它为准，course 只在老数据缺字段时兜底。
-     *
-     * src 记录每个字段到底来自哪一层，编辑窗口据此把改动写回正确的位置
-     * （override = 只影响这一天；block = 这门课所有时段）。
-     */
-    /**
-     * v0.3.4 备注分层（这是"备注会重复出现在每一周"的根治）：
-     *   note       = 本次备注，只属于这一天 —— 存在单次记录 override.newNote 上；
-     *   courseNote = 本课备注，这门课所有时段共用 —— 存在 course.note 上。
-     * block.note 只作为老数据的兜底（迁移时已经把它搬到单次记录里）。
-     * src.note 固定为 override：点备注永远写"这一次"，长按才写课程级。
-     */
+    // 只有 block.teacherCleared 显式清空或 block.teacherIds 非空时才遮蔽 course.teacherIds
+    var teacherIds = [];
+    var teacherSrc = 'block';
+    if (block.teacherCleared) {
+      teacherIds = [];
+      teacherSrc = 'block';
+    } else if (Array.isArray(block.teacherIds) && block.teacherIds.length > 0) {
+      teacherIds = block.teacherIds;
+      teacherSrc = 'block';
+    } else if (Array.isArray(course.teacherIds) && course.teacherIds.length > 0) {
+      teacherIds = course.teacherIds;
+      teacherSrc = 'course';
+    }
+
     var courseNote = course.note || '';
     var note = (typeof block.note === 'string' && block.note !== courseNote) ? block.note : '';
     var src = {
+      name: 'course',
+      color: 'course',
+      time: 'block',
       note: 'override',
-      teacher: (block.teacherIds && block.teacherIds.length) ? 'block'
-        : ((course.teacherIds && course.teacherIds.length) ? 'course' : 'block'),
+      teacher: teacherSrc,
       location: (block.locationIds && block.locationIds.length) ? 'block'
         : (course.defaultLocationId ? 'course' : 'block')
     };
 
+    var displayName = course.name || '';
+    var effColorKey = course.colorKey;
     var locExplicitlyCleared = !!(block && block.locationCleared);
     if (ov) {
-      if (ov.newPeriodStart) {
+      if (typeof ov.newName === 'string' && ov.newName.trim()) {
+        displayName = ov.newName.trim();
+        src.name = 'override';
+      }
+      if (ov.newColorKey) {
+        effColorKey = ov.newColorKey;
+        src.color = 'override';
+      }
+      if (ov.newPeriodStart || ov.newStartTime || ov.newEndTime) {
         pr = periodRange({
-          periodStart: ov.newPeriodStart, periodEnd: ov.newPeriodEnd || ov.newPeriodStart,
+          periodStart: ov.newPeriodStart || block.periodStart,
+          periodEnd: ov.newPeriodEnd || ov.newPeriodStart || block.periodEnd,
           startTime: ov.newStartTime, endTime: ov.newEndTime
         }, periodList) || pr;
+        src.time = 'override';
+      } else if (ov.type === 'move' || ov.type === 'time') {
+        src.time = 'override';
       }
       if (ov.newLocationIds && ov.newLocationIds.length) { locationIds = ov.newLocationIds; src.location = 'override'; locExplicitlyCleared = false; }
       else if (ov.newLocationCleared) { locationIds = []; src.location = 'override'; locExplicitlyCleared = true; }
-      // v0.2.0：单次课也能单独换老师 / 清空备注（编辑窗口写入这些字段）
-      if (ov.newTeacherIds) { teacherIds = ov.newTeacherIds; src.teacher = 'override'; }
+      if (ov.newTeacherCleared) { teacherIds = []; src.teacher = 'override'; }
+      else if (Array.isArray(ov.newTeacherIds)) { teacherIds = ov.newTeacherIds; src.teacher = 'override'; }
       if (typeof ov.newNote === 'string' && ov.newNote !== '') { note = ov.newNote; src.note = 'override'; }
       else if (ov.newNoteCleared) { note = ''; src.note = 'override'; }
     }
@@ -3865,13 +4296,14 @@ function todoLongList() { return todoDailyList(); }
 
     return {
       blockId: item.blockId, courseId: course.id, course: course, block: block,
+      displayName: displayName, colorKey: effColorKey,
       override: ov, kind: item.kind, date: item.date,
       periodLabel: pr ? pr.label : '',
       start: pr ? pr.start : '', end: pr ? pr.end : '',
       startMin: startMin, endMin: endMin,
       location: loc, teachers: teachers, note: note, src: src,
-      courseNote: courseNote,      // 本课备注（所有时段共用），空字符串表示没写
-      color: colorHex(course.colorKey),
+      courseNote: courseNote,
+      color: colorHex(effColorKey),
       isConsecutive: !!block.isConsecutive,
       segments: block.segments || null
     };
@@ -4193,6 +4625,7 @@ function todoLongList() { return todoDailyList(); }
   function exportPayload() {
     stampChangedSettings(state);
     var copy = deepCopy(state);
+    stripLegacyCourseUndo(copy);
     copy.exportedAt = new Date().toISOString();
     copy.appVersion = APP_VERSION;
     copy.device = copy.device || {};
@@ -4282,7 +4715,8 @@ function todoLongList() { return todoDailyList(); }
     }
     if (table === 'overrides') {
       bid = rec.blockId && maps.block ? (maps.block[rec.blockId] || rec.blockId) : rec.blockId;
-      return ['o', bid || rec.courseId, rec.date, rec.type].join('|');
+      cid = rec.courseId && maps.course ? (maps.course[rec.courseId] || rec.courseId) : rec.courseId;
+      return ['o', bid || cid, rec.date, rec.type].join('|');
     }
     if (table === 'events') {
       var evTypeKey = (rec.type && maps && maps.type && maps.type[rec.type]) ? maps.type[rec.type] : (rec.type || '');
@@ -4291,7 +4725,8 @@ function todoLongList() { return todoDailyList(); }
     // 作业条目：跨设备按「哪天的哪节课 + 文字」配对，划掉状态才能对上
     if (table === 'tasks') {
       bid = rec.blockId && maps.block ? (maps.block[rec.blockId] || rec.blockId) : rec.blockId;
-      return ['t', bid || rec.courseId || '', rec.date || '', normTaskText(rec.text)].join('|');
+      cid = rec.courseId && maps.course ? (maps.course[rec.courseId] || rec.courseId) : rec.courseId;
+      return ['t', bid || cid || '', rec.date || '', normTaskText(rec.text)].join('|');
     }
       /* 速记：按文字配对（跨设备不会重复导入同一条） */
       if (table === 'quickTodos') {
@@ -4336,6 +4771,9 @@ function todoLongList() { return todoDailyList(); }
     }
     if (Array.isArray(out.newTeacherIds)) {
       out.newTeacherIds = out.newTeacherIds.map(function (id) { return maps.teacher[id] || id; });
+    }
+    if (table === 'courses' && out.defaultLocationId && maps.location && maps.location[out.defaultLocationId]) {
+      out.defaultLocationId = maps.location[out.defaultLocationId];
     }
     return out;
   }
@@ -5030,11 +5468,24 @@ function todoLongList() { return todoDailyList(); }
           var mk = kk + '.' + f;
           var lts = Number(lMeta[mk]) || 0;
           var rts = Number(incMeta[mk]) || 0;
+          if (isDeepSettingObj(kk, f) && inc[f] && typeof inc[f] === 'object' && !Array.isArray(inc[f])) {
+            if (!target[f] || typeof target[f] !== 'object' || Array.isArray(target[f])) { target[f] = {}; }
+            for (var sf in inc[f]) {
+              if (!Object.prototype.hasOwnProperty.call(inc[f], sf) || inc[f][sf] === undefined) { continue; }
+              var mk3 = mk + '.' + sf;
+              var lts3 = Number(lMeta[mk3]) || lts;
+              var rts3 = Number(incMeta[mk3]) || rts;
+              if (!shouldTakeSetting(sPrefer, lts3, rts3, sLastSyncAt)) { continue; }
+              target[f][sf] = deepCopy(inc[f][sf]);
+              if (rts3 > 0) { lMeta[mk3] = rts3; } else if (sPrefer) { delete lMeta[mk3]; }
+            }
+            continue;
+          }
           if (kk === 'notifications' && f === 'overrides'
             && target[f] && typeof target[f] === 'object'
             && inc[f] && typeof inc[f] === 'object') {
             var takeOver = shouldTakeSetting(sPrefer, lts, rts, sLastSyncAt);
-            var subKeys = ['courses', 'tasks', 'taskDates', 'eventTypes'];
+            var subKeys = ['courses', 'tasks', 'taskDates', 'eventTypes', 'events'];
             for (var sk = 0; sk < subKeys.length; sk++) {
               var subK = subKeys[sk];
               var incMap = inc[f][subK];
@@ -5188,6 +5639,21 @@ function todoLongList() { return todoDailyList(); }
 
   /** 恢复一条：课程/时段仅连带恢复同批次级联删除的子项（避免复活历史主动删掉的旧记录） */
   function restore(entity, id, parentId) {
+    if (entity === 'canceledSession') {
+      var cancelOv = overrideById(id);
+      if (!cancelOv || cancelOv.type !== 'cancel') { return false; }
+      softDelete('overrides', cancelOv);
+      save(true, {
+        category: 'schedule',
+        scopeTag: '课表·恢复',
+        title: (courseById(cancelOv.courseId) ? courseById(cancelOv.courseId).name : '课程') + ' · 恢复 ' + (cancelOv.date || '') + ' 上课',
+        summary: '移除单次取消记录',
+        courseId: cancelOv.courseId || '',
+        target: { kind: 'session', courseId: cancelOv.courseId || '', blockId: cancelOv.blockId || '', date: cancelOv.date || '' }
+      });
+      notifySideEffectsAfterSave();
+      return true;
+    }
     var rec = null, list, parentTask2 = null;
     if (entity === 'longTaskEntries') {
       var t = longTaskById(parentId);
@@ -5277,12 +5743,18 @@ function todoLongList() { return todoDailyList(); }
     var keepSettings = (!opts.overwriteSettings && state && state.settings) ? deepCopy(state.settings) : null;
     var keepSettingsMeta = (!opts.overwriteSettings && state && state.settingsMeta) ? deepCopy(state.settingsMeta) : null;
     var next = migrate(deepCopy(remoteState || {}), { skipOrphanCleanup: false });
+    if (AR.History && AR.History.recordCheckpoint) {
+      try { AR.History.recordCheckpoint('云端覆盖前备份'); } catch (ec) { }
+    }
     if (keepDev) { next.device = keepDev; }
     if (keepSettings) { next.settings = keepSettings; }
     if (keepSettingsMeta) { next.settingsMeta = keepSettingsMeta; }
     if (Array.isArray(next.types)) { normalizeBuiltInTypes(next.types); }
     stripBuiltInTypeTombstones(next);
     replaceState(next);
+    if (AR.History && AR.History._resetCommittedBaseline) {
+      try { AR.History._resetCommittedBaseline(); } catch (eb) { }
+    }
     captureSettingsSnap(state);
     syncPeriodsToUsage();
     save(true);
@@ -5293,6 +5765,7 @@ function todoLongList() { return todoDailyList(); }
   function purgeTrashItem(entity, id, parentId) {
     var removed = false;
     var i, r;
+    if (entity === 'canceledSession') { return false; }
     if (entity === 'longTaskEntries') {
       var lt = longTaskById(parentId);
       if (lt && Array.isArray(lt.entries)) {
@@ -5388,10 +5861,29 @@ function todoLongList() { return todoDailyList(); }
     };
     collect('events', '日程', function (r) { return r.title || '未命名日程'; }, function (r) { return r.date || ''; });
     collect('courses', '课程', function (r) { return r.name || '未命名课程'; }, function () { return '整门课 · 含所有时段'; });
-    collect('blocks', '每周时段', function (r) { return r.courseName || '时段'; },
-      function (r) { return '周' + (WEEKDAY_NAMES[r.weekday] || '?') + ' 第 ' + (r.periodStart || '?') + '-' + (r.periodEnd || '?') + ' 节'; });
+    collect('blocks', '每周时段', function (r) {
+      if (r.courseName) { return r.courseName; }
+      var pc = r.courseId ? courseByIdAny(r.courseId) : null;
+      return (pc && pc.name) || '时段';
+    },
+      function (r) { return (WEEKDAY_NAMES[r.weekday] || '周?') + ' 第 ' + (r.periodStart || '?') + '-' + (r.periodEnd || '?') + ' 节'; });
     collect('overrides', '单次调整', function (r) { return r.type === 'cancel' ? '取消了一次课' : '单次调整'; },
       function (r) { return r.date || ''; });
+    // 活跃的 cancel override 也纳入回收站「已取消的单次课」分组，兑现恢复承诺
+    var allOvs = state.overrides || [];
+    for (var co = 0; co < allOvs.length; co++) {
+      var cov = allOvs[co];
+      if (!cov || isDeleted(cov) || cov.type !== 'cancel') { continue; }
+      var cCourse = cov.courseId ? courseById(cov.courseId) : null;
+      if (!cCourse) { continue; }
+      var cBlk = cov.blockId ? blockById(cov.blockId) : null;
+      var cSub = (cov.date || '') + (cBlk ? (' · 第 ' + (cBlk.periodStart || '?') + '-' + (cBlk.periodEnd || '?') + ' 节') : '');
+      out.push({
+        entity: 'canceledSession', id: cov.id, label: '已取消的单次课',
+        title: cCourse.name || '未命名课程', sub: cSub,
+        deletedAt: cov.updatedAt || '', rec: cov
+      });
+    }
     collect('tasks', '作业条目', function (r) { return r.text || ''; }, function (r) { return r.date || ''; });
     collect('longTasks', '长期任务', function (r) { return r.name || ''; }, function () { return '连同全部进度记录'; });
     collect('quickTodos', '待办速记', function (r) { return r.text || ''; }, null);
@@ -5714,6 +6206,19 @@ function todoLongList() { return todoDailyList(); }
       var arrT = state.tasks || [];
       for (i = 0; i < arrT.length; i++) {
         if (arrT[i] && arrT[i].courseId === fromId) { arrT[i].courseId = toId; arrT[i].updatedAt = stampAfter(arrT[i].updatedAt); }
+      }
+      var cmap = {};
+      cmap[fromId] = toId;
+      remapCourseOverrides(cmap);
+    }
+    if (table === 'blocks') {
+      var arrOb = state.overrides || [];
+      for (i = 0; i < arrOb.length; i++) {
+        if (arrOb[i] && arrOb[i].blockId === fromId) { arrOb[i].blockId = toId; arrOb[i].updatedAt = stampAfter(arrOb[i].updatedAt); }
+      }
+      var arrTb = state.tasks || [];
+      for (i = 0; i < arrTb.length; i++) {
+        if (arrTb[i] && arrTb[i].blockId === fromId) { arrTb[i].blockId = toId; arrTb[i].updatedAt = stampAfter(arrTb[i].updatedAt); }
       }
     }
   }
@@ -6093,10 +6598,28 @@ function todoLongList() { return todoDailyList(); }
 
   AR.Store = {
     reportStats: reportStats, reportFirstDay: reportFirstDay,
-    load: load, save: save, storeStatus: storeStatus, get: get, reset: reset, reload: reload, migrate: migrate,
+    load: load, save: save, batch: batch, stampAfter: stampAfter, splitTeacherNames: splitTeacherNames,
+    storeStatus: storeStatus, get: get, reset: reset, reload: reload, migrate: migrate,
     currentSemester: currentSemester, periodsOf: periodsOf,
-    courseById: courseById, teacherById: teacherById, locationById: locationById,
+    courseById: courseById, courseByIdAny: courseByIdAny, teacherById: teacherById, locationById: locationById,
     blocksOfCourse: blocksOfCourse, overridesOfBlock: overridesOfBlock,
+    overridesOfCourse: function (courseId) {
+      var out = [], ovs = (state && state.overrides) || [];
+      for (var i = 0; i < ovs.length; i++) {
+        if (ovs[i] && !ovs[i].deletedAt && ovs[i].courseId === courseId) { out.push(ovs[i]); }
+      }
+      return out;
+    },
+    findCanceledOverrides: function (courseId) {
+      var out = [], ovs = (state && state.overrides) || [];
+      for (var i = 0; i < ovs.length; i++) {
+        var o = ovs[i];
+        if (!o || o.deletedAt || o.type !== 'cancel') { continue; }
+        if (courseId && o.courseId !== courseId) { continue; }
+        out.push(o);
+      }
+      return out;
+    },
     blockById: blockById, overrideById: overrideById,
     ensureTeacherByName: ensureTeacherByName, ensureLocationByRaw: ensureLocationByRaw,
     parseWeeksText: parseWeeksText, weeksText: weeksText, compressWeeks: compressWeeks,
@@ -6110,6 +6633,8 @@ function todoLongList() { return todoDailyList(); }
     claimPeriodsFor: claimPeriodsFor,
     semesterList: semesterList, setCurrentSemester: setCurrentSemester,
     courseCountOfSemester: courseCountOfSemester,
+    eventCountOfSemesterRange: eventCountOfSemesterRange,
+    updateSemester: updateSemester,
     addSemester: addSemester, removeSemester: removeSemester,
     eventsOf: eventsOf, eventsBetween: eventsBetween, eventsInWeek: eventsInWeek,
     archivedEvents: archivedEvents,
@@ -6156,9 +6681,10 @@ function todoLongList() { return todoDailyList(); }
     /* v0.4.6：云同步要拿到精确的 additions/updates/conflicts 计数 */
     planMerge: planMerge,
     /* v0.5.1 通知个性化 */
-    notifDaily: notifDaily, notifOverrides: notifOverrides,
+    notifDaily: notifDaily, notifSmart: notifSmart, notifOverrides: notifOverrides,
     courseLeadMin: courseLeadMin, taskNotif: taskNotif,
     legacyTaskLeadHours: legacyTaskLeadHours, eventTypeLeadMin: eventTypeLeadMin,
+    eventNotifLeadMin: eventNotifLeadMin,
     cleanOrphanOverrides: cleanOrphanOverrides, ensureNotifExtras: ensureNotifExtras,
     pruneEmptySemesters: pruneEmptySemesters,
     pruneDuplicateBuiltInTypes: pruneDuplicateBuiltInTypes,
@@ -6177,22 +6703,45 @@ function todoLongList() { return todoDailyList(); }
   AR.Schedule = {
     weekNumber: weekNumber, expandWeeks: expandWeeks, weeksLabel: weeksLabel,
     periodRange: periodRange, dayItems: dayItems, nextItem: nextItem,
+    blockOccurrence: blockOccurrence, blockOccurrences: blockOccurrences,
     ongoingItem: ongoingItem, weekItems: weekItems, conflicts: conflicts,
     mergeConsecutive: mergeConsecutive, sameWeekSet: sameWeekSet, decorate: decorate
   };
 
-  /* ── 本地操作历史快照与按时间窗回滚（IndexedDB + 内存兜底） ── */
+  /* ── 本地操作历史快照与单步操作日志（IndexedDB v2 + 内存兜底） ── */
   var HISTORY_DB = 'allegro_history_v1';
+  var HISTORY_DB_VERSION = 2;
   var HISTORY_STORE = 'snapshots';
+  var HISTORY_OPS_STORE = 'ops';
   var HISTORY_MAX_COUNT = 240;
   var HISTORY_MAX_AGE_MS = 7 * 86400 * 1000;
+  var HISTORY_OPS_MAX_COUNT = 300;
+  var HISTORY_OPS_MAX_AGE_MS = 14 * 86400 * 1000;
   var HISTORY_SYNC_ENTITIES = [
     'courses', 'blocks', 'overrides', 'events', 'tasks',
     'tasks2', 'longTasks', 'quickTodos', 'types', 'semesters'
   ];
+  var HISTORY_OP_ENTITIES = [
+    'courses', 'blocks', 'overrides', 'events', 'tasks',
+    'tasks2', 'longTasks', 'quickTodos', 'teachers', 'locations',
+    'periods', 'semesters', 'types'
+  ];
+  var HISTORY_SOFT_DELETE_ENTS = {
+    courses: 1, blocks: 1, overrides: 1, events: 1, tasks: 1,
+    tasks2: 1, longTasks: 1, quickTodos: 1, types: 1, semesters: 1
+  };
+  var HISTORY_ENT_LABEL = {
+    courses: '课程', blocks: '时段', overrides: '单次调整', events: '日程',
+    tasks: '作业', tasks2: '任务', longTasks: '长期任务', quickTodos: '速记',
+    teachers: '教师', locations: '地点', periods: '节次', semesters: '学期', types: '日程类型'
+  };
   var historyDbPromise = null;
   var historyMemList = [];
   var historyMemSeq = 1;
+  var historyOpsMemList = [];
+  var historyOpSeq = 1;
+  var historyCommittedSnap = null;
+  var historyLastOpId = '';
   var historySaveTimer = null;
   var historyBaselineDone = false;
   var historyApplying = false;
@@ -6230,13 +6779,202 @@ function todoLongList() { return todoDailyList(); }
     delete c.updatedAt;
     delete c.createdAt;
     delete c.at;
+    delete c.undo;
     return JSON.stringify(c);
   }
 
   function recKeyOf(entity, r) {
     if (!r) { return ''; }
     if (entity === 'types') { return String(r.key || r.id || ''); }
+    if (entity === 'periods') { return String((r.semesterId || '') + ':' + (r.index != null ? r.index : (r.id || ''))); }
     return String(r.id || '');
+  }
+
+  function opRecDisplayLabel(entity, rec) {
+    if (!rec) { return HISTORY_ENT_LABEL[entity] || entity; }
+    if (entity === 'courses') { return rec.name || '未命名课程'; }
+    if (entity === 'blocks') { return (rec.courseName || '时段') + ' ' + (WEEKDAY_NAMES[rec.weekday] || '') + ' ' + (rec.periodStart || '?') + '-' + (rec.periodEnd || '?') + '节'; }
+    if (entity === 'overrides') {
+      var oc = rec.courseId ? courseByIdAny(rec.courseId) : null;
+      var ovTag = rec.type === 'cancel' ? '停课' : (rec.type === 'move' ? '调课' : (rec.type === 'makeup' || rec.type === 'add' ? '加课' : '单次调整'));
+      return ((oc && oc.name) || '课程') + ' ' + (rec.date || '') + ' ' + ovTag;
+    }
+    if (entity === 'events') { return rec.title || '未命名日程'; }
+    if (entity === 'tasks') { return rec.text || '作业'; }
+    if (entity === 'tasks2') { return rec.text || '任务'; }
+    if (entity === 'longTasks') { return rec.name || '长期任务'; }
+    if (entity === 'quickTodos') { return rec.text || '速记'; }
+    if (entity === 'teachers') { return rec.name || '教师'; }
+    if (entity === 'locations') { return rec.raw || '地点'; }
+    if (entity === 'semesters') { return rec.name || '学期'; }
+    if (entity === 'types') { return rec.label || rec.key || '类型'; }
+    if (entity === 'periods') { return '第 ' + (rec.index || '?') + ' 节'; }
+    return HISTORY_ENT_LABEL[entity] || entity;
+  }
+
+  function diffRecordsForOp(beforeState, afterState) {
+    var changes = [];
+    var settingChanges = [];
+    if (!beforeState || !afterState) { return { changes: changes, settingChanges: settingChanges }; }
+    var ei, i, k;
+    for (ei = 0; ei < HISTORY_OP_ENTITIES.length; ei++) {
+      var ent = HISTORY_OP_ENTITIES[ei];
+      var bArr = Array.isArray(beforeState[ent]) ? beforeState[ent] : [];
+      var aArr = Array.isArray(afterState[ent]) ? afterState[ent] : [];
+      var bMap = {}, aMap = {};
+      for (i = 0; i < bArr.length; i++) {
+        var bk = recKeyOf(ent, bArr[i]);
+        if (bk) { bMap[bk] = bArr[i]; }
+      }
+      for (i = 0; i < aArr.length; i++) {
+        var ak = recKeyOf(ent, aArr[i]);
+        if (ak) { aMap[ak] = aArr[i]; }
+      }
+      for (k in aMap) {
+        if (!Object.prototype.hasOwnProperty.call(aMap, k)) { continue; }
+        var aRec = aMap[k], bRec = bMap[k];
+        if (!bRec) {
+          changes.push({ entity: ent, key: k, op: 'add', before: null, after: deepCopy(aRec), label: opRecDisplayLabel(ent, aRec) });
+        } else if (stripTimestampsForDiff(bRec) !== stripTimestampsForDiff(aRec)) {
+          var bDel = isDeleted(bRec), aDel = isDeleted(aRec);
+          var opKind = (!bDel && aDel) ? 'delete' : ((bDel && !aDel) ? 'restore' : 'update');
+          changes.push({ entity: ent, key: k, op: opKind, before: deepCopy(bRec), after: deepCopy(aRec), label: opRecDisplayLabel(ent, aRec) });
+        }
+      }
+      for (k in bMap) {
+        if (!Object.prototype.hasOwnProperty.call(bMap, k)) { continue; }
+        if (!aMap[k]) {
+          changes.push({ entity: ent, key: k, op: 'delete', before: deepCopy(bMap[k]), after: null, label: opRecDisplayLabel(ent, bMap[k]) });
+        }
+      }
+    }
+    var bSet = beforeState.settings || {}, aSet = afterState.settings || {};
+    var seenS = {};
+    for (k in bSet) { if (Object.prototype.hasOwnProperty.call(bSet, k)) { seenS[k] = 1; } }
+    for (k in aSet) { if (Object.prototype.hasOwnProperty.call(aSet, k)) { seenS[k] = 1; } }
+    for (k in seenS) {
+      if (!Object.prototype.hasOwnProperty.call(seenS, k)) { continue; }
+      var bs, as;
+      try { bs = JSON.stringify(bSet[k]); } catch (e1) { bs = ''; }
+      try { as = JSON.stringify(aSet[k]); } catch (e2) { as = ''; }
+      if (bs !== as) {
+        settingChanges.push({
+          key: k,
+          before: (bSet[k] === undefined ? null : deepCopy(bSet[k])),
+          after: (aSet[k] === undefined ? null : deepCopy(aSet[k]))
+        });
+      }
+    }
+    return { changes: changes, settingChanges: settingChanges };
+  }
+
+  function inferOpCategory(changes, settingChanges) {
+    var hasSched = false, hasEv = false, hasHw = false, hasTask = false;
+    for (var i = 0; i < changes.length; i++) {
+      var e = changes[i].entity;
+      if (e === 'courses' || e === 'blocks' || e === 'overrides' || e === 'teachers' || e === 'locations' || e === 'periods' || e === 'semesters') { hasSched = true; }
+      else if (e === 'events' || e === 'types') { hasEv = true; }
+      else if (e === 'tasks') { hasHw = true; }
+      else if (e === 'tasks2' || e === 'longTasks' || e === 'quickTodos') { hasTask = true; }
+    }
+    if (hasSched) { return 'schedule'; }
+    if (hasEv) { return 'event'; }
+    if (hasHw) { return 'homework'; }
+    if (hasTask) { return 'task'; }
+    if (settingChanges.length) { return 'settings'; }
+    return 'other';
+  }
+
+  function inferOpScopeTag(cat, changes) {
+    if (cat === 'schedule') {
+      for (var i = 0; i < changes.length; i++) {
+        if (changes[i].entity === 'overrides') {
+          var r = changes[i].after || changes[i].before;
+          if (r && r.type === 'cancel') { return '课表·停课'; }
+          if (r && r.type === 'move') { return '课表·调课'; }
+          return '课表·单次';
+        }
+      }
+      for (var j = 0; j < changes.length; j++) {
+        if (changes[j].entity === 'courses') { return '课表·整门'; }
+        if (changes[j].entity === 'blocks') { return '课表·时段'; }
+        if (changes[j].entity === 'semesters') { return '课表·学期'; }
+        if (changes[j].entity === 'periods') { return '课表·节次'; }
+      }
+      return '课表';
+    }
+    if (cat === 'event') { return '日程'; }
+    if (cat === 'homework') { return '作业'; }
+    if (cat === 'task') { return '任务'; }
+    if (cat === 'settings') { return '设置'; }
+    return '其他';
+  }
+
+  function inferOpTitle(changes, settingChanges) {
+    if (changes.length) {
+      var c0 = changes[0];
+      var verb = c0.op === 'add' ? '新增' : (c0.op === 'delete' ? '删除' : (c0.op === 'restore' ? '恢复' : '修改'));
+      var base = verb + '「' + c0.label + '」';
+      if (changes.length > 1) { return base + ' 等 ' + changes.length + ' 项'; }
+      return base;
+    }
+    if (settingChanges.length) {
+      return '更新设置（' + settingChanges.length + ' 项）';
+    }
+    return '数据改动';
+  }
+
+  function inferOpSummary(changes, settingChanges) {
+    var parts = [];
+    var limit = Math.min(3, changes.length);
+    for (var i = 0; i < limit; i++) {
+      var c = changes[i];
+      var entName = HISTORY_ENT_LABEL[c.entity] || c.entity;
+      var v = c.op === 'add' ? '新增 ' : (c.op === 'delete' ? '移除 ' : (c.op === 'restore' ? '恢复 ' : '变更 '));
+      parts.push(v + entName + '：' + c.label);
+    }
+    if (changes.length > 3) { parts.push('其余 ' + (changes.length - 3) + ' 项'); }
+    if (!parts.length && settingChanges.length) {
+      parts.push('修改键：' + settingChanges.slice(0, 3).map(function (s) { return s.key; }).join('、'));
+    }
+    return parts.join(' · ');
+  }
+
+  function inferOpCourseId(changes) {
+    for (var i = 0; i < changes.length; i++) {
+      var c = changes[i];
+      var r = c.after || c.before;
+      if (!r) { continue; }
+      if (c.entity === 'courses' && r.id) { return r.id; }
+      if ((c.entity === 'blocks' || c.entity === 'overrides' || c.entity === 'tasks') && r.courseId) { return r.courseId; }
+    }
+    return '';
+  }
+
+  function inferOpTarget(changes) {
+    if (!changes.length) { return null; }
+    var c = changes[0];
+    var r = c.after || c.before;
+    if (!r || isDeleted(r)) { return null; }
+    if (c.entity === 'overrides') {
+      return { kind: 'session', courseId: r.courseId || '', blockId: r.blockId || '', overrideId: r.id || '', date: r.newDate || r.date || '' };
+    }
+    if (c.entity === 'blocks') {
+      return { kind: 'block', courseId: r.courseId || '', blockId: r.id || '' };
+    }
+    if (c.entity === 'courses') {
+      return { kind: 'course', courseId: r.id || '' };
+    }
+    if (c.entity === 'events') {
+      return { kind: 'event', id: r.id || '', date: r.date || '' };
+    }
+    if (c.entity === 'tasks') {
+      return { kind: 'homework', id: r.id || '' };
+    }
+    if (c.entity === 'tasks2') {
+      return { kind: 'task', id: r.id || '' };
+    }
+    return null;
   }
 
   function diffSummary(targetState, currentState) {
@@ -6310,12 +7048,17 @@ function todoLongList() { return todoDailyList(); }
     }
     historyDbPromise = new Promise(function (resolve) {
       try {
-        var req = indexedDB.open(HISTORY_DB, 1);
+        var req = indexedDB.open(HISTORY_DB, HISTORY_DB_VERSION);
         req.onupgradeneeded = function (ev) {
           var db = ev.target.result;
           if (!db.objectStoreNames.contains(HISTORY_STORE)) {
             var os = db.createObjectStore(HISTORY_STORE, { keyPath: 'id', autoIncrement: true });
             os.createIndex('ts', 'ts', { unique: false });
+          }
+          if (!db.objectStoreNames.contains(HISTORY_OPS_STORE)) {
+            var opOs = db.createObjectStore(HISTORY_OPS_STORE, { keyPath: 'id' });
+            opOs.createIndex('ts', 'ts', { unique: false });
+            opOs.createIndex('category', 'category', { unique: false });
           }
         };
         req.onsuccess = function (ev) { resolve(ev.target.result); };
@@ -6325,6 +7068,322 @@ function todoLongList() { return todoDailyList(); }
       }
     });
     return historyDbPromise;
+  }
+
+  function pruneMemOps() {
+    var cutoff = Date.now() - HISTORY_OPS_MAX_AGE_MS;
+    historyOpsMemList = historyOpsMemList.filter(function (x) { return x && x.ts >= cutoff; });
+    historyOpsMemList.sort(function (a, b) { return (b.ts - a.ts) || String(b.id).localeCompare(String(a.id)); });
+    if (historyOpsMemList.length > HISTORY_OPS_MAX_COUNT) {
+      historyOpsMemList = historyOpsMemList.slice(0, HISTORY_OPS_MAX_COUNT);
+    }
+  }
+
+  function readAllOpsRaw() {
+    return openHistoryDb().then(function (db) {
+      if (!db) {
+        pruneMemOps();
+        return historyOpsMemList.slice();
+      }
+      return new Promise(function (resolve) {
+        try {
+          var tx = db.transaction([HISTORY_OPS_STORE], 'readonly');
+          var os = tx.objectStore(HISTORY_OPS_STORE);
+          var out = [];
+          var finish = function (arr) {
+            // 把尚未落盘的内存新增项合并进来（防止刚保存立刻读取竞态）
+            var seen = {};
+            var i;
+            for (i = 0; i < arr.length; i++) { if (arr[i] && arr[i].id) { seen[arr[i].id] = true; } }
+            for (i = 0; i < historyOpsMemList.length; i++) {
+              if (historyOpsMemList[i] && historyOpsMemList[i].id && !seen[historyOpsMemList[i].id]) {
+                arr.push(historyOpsMemList[i]);
+              }
+            }
+            arr.sort(function (a, b) { return (b.ts - a.ts) || String(b.id).localeCompare(String(a.id)); });
+            resolve(arr);
+          };
+          if (os.getAll) {
+            var g = os.getAll();
+            g.onsuccess = function () { finish((g.result || []).slice()); };
+            g.onerror = function () { pruneMemOps(); resolve(historyOpsMemList.slice()); };
+          } else {
+            var cur = os.openCursor();
+            cur.onsuccess = function (ev) {
+              var cursor = ev.target.result;
+              if (cursor) { out.push(cursor.value); cursor.continue(); }
+              else { finish(out); }
+            };
+            cur.onerror = function () { pruneMemOps(); resolve(historyOpsMemList.slice()); };
+          }
+        } catch (e) {
+          pruneMemOps();
+          resolve(historyOpsMemList.slice());
+        }
+      });
+    });
+  }
+
+  function putOpRecord(opRec) {
+    var replaced = false;
+    for (var mi = 0; mi < historyOpsMemList.length; mi++) {
+      if (historyOpsMemList[mi] && historyOpsMemList[mi].id === opRec.id) {
+        historyOpsMemList[mi] = opRec;
+        replaced = true;
+        break;
+      }
+    }
+    if (!replaced) { historyOpsMemList.unshift(opRec); }
+    pruneMemOps();
+    openHistoryDb().then(function (db) {
+      if (!db) { return; }
+      try {
+        var tx = db.transaction([HISTORY_OPS_STORE], 'readwrite');
+        var os = tx.objectStore(HISTORY_OPS_STORE);
+        os.put(opRec);
+        tx.oncomplete = function () {
+          // 异步清理超限旧操作记录
+          readAllOpsRaw().then(function (all) {
+            var cutoff = Date.now() - HISTORY_OPS_MAX_AGE_MS;
+            var delIds = [];
+            for (var i = 0; i < all.length; i++) {
+              if (i >= HISTORY_OPS_MAX_COUNT || (all[i].ts || 0) < cutoff) { delIds.push(all[i].id); }
+            }
+            if (!delIds.length) { return; }
+            try {
+              var tx2 = db.transaction([HISTORY_OPS_STORE], 'readwrite');
+              var os2 = tx2.objectStore(HISTORY_OPS_STORE);
+              for (var j = 0; j < delIds.length; j++) { os2.delete(delIds[j]); }
+            } catch (e2) { }
+          });
+        };
+      } catch (e) { }
+    });
+  }
+
+  function _resetCommittedBaseline() {
+    if (!state) { historyCommittedSnap = null; return; }
+    try { historyCommittedSnap = deepCopy(state); } catch (e) { historyCommittedSnap = null; }
+  }
+
+  function recordOpFromCommit(opMeta) {
+    if (historyApplying || !state) { return ''; }
+    if (!historyCommittedSnap) {
+      _resetCommittedBaseline();
+      return '';
+    }
+    var diff = diffRecordsForOp(historyCommittedSnap, state);
+    historyCommittedSnap = deepCopy(state);
+    if (!diff.changes.length && !diff.settingChanges.length) { return ''; }
+    var meta = opMeta || {};
+    var cat = meta.category || inferOpCategory(diff.changes, diff.settingChanges);
+    var opId = 'op_' + Date.now() + '_' + (historyOpSeq++);
+    var opRec = {
+      id: opId,
+      ts: Date.now(),
+      category: cat,
+      scopeTag: meta.scopeTag || inferOpScopeTag(cat, diff.changes),
+      title: meta.title || inferOpTitle(diff.changes, diff.settingChanges),
+      summary: meta.summary || inferOpSummary(diff.changes, diff.settingChanges),
+      courseId: meta.courseId || inferOpCourseId(diff.changes),
+      target: meta.target || inferOpTarget(diff.changes),
+      changes: diff.changes,
+      settingChanges: diff.settingChanges,
+      undone: false
+    };
+    historyLastOpId = opId;
+    putOpRecord(opRec);
+    return opId;
+  }
+
+  function findOpByIdSync(opId) {
+    for (var i = 0; i < historyOpsMemList.length; i++) {
+      if (historyOpsMemList[i] && historyOpsMemList[i].id === opId) { return historyOpsMemList[i]; }
+    }
+    return null;
+  }
+
+  function findOpById(opId) {
+    var syncHit = findOpByIdSync(opId);
+    if (syncHit) { return Promise.resolve(syncHit); }
+    return readAllOpsRaw().then(function (all) {
+      for (var i = 0; i < all.length; i++) {
+        if (all[i] && all[i].id === opId) { return all[i]; }
+      }
+      return null;
+    });
+  }
+
+  function findCurrentRec(entity, key) {
+    var arr = Array.isArray(state && state[entity]) ? state[entity] : [];
+    for (var i = 0; i < arr.length; i++) {
+      if (arr[i] && recKeyOf(entity, arr[i]) === key) { return { rec: arr[i], idx: i }; }
+    }
+    return { rec: null, idx: -1 };
+  }
+
+  function computeOpConflicts(opRec, direction) {
+    // direction === 'undo'：期望现状 === c.after；direction === 'redo'：期望现状 === c.before
+    var conflicts = [];
+    if (!opRec || !state) { return conflicts; }
+    var changes = opRec.changes || [];
+    for (var i = 0; i < changes.length; i++) {
+      var c = changes[i];
+      var expected = (direction === 'redo') ? c.before : c.after;
+      var cur = findCurrentRec(c.entity, c.key).rec;
+      if (!expected && (!cur || (HISTORY_SOFT_DELETE_ENTS[c.entity] && isDeleted(cur)))) { continue; }
+      if (!expected || !cur || stripTimestampsForDiff(expected) !== stripTimestampsForDiff(cur)) {
+        conflicts.push({
+          entity: c.entity,
+          key: c.key,
+          label: c.label || HISTORY_ENT_LABEL[c.entity] || c.entity,
+          currentUpdatedAt: (cur && (cur.updatedAt || cur.deletedAt)) || ''
+        });
+      }
+    }
+    return conflicts;
+  }
+
+  function applyOpChanges(opRec, direction) {
+    var changes = opRec.changes || [];
+    var settingChanges = opRec.settingChanges || [];
+    var i, c, hit, targetRec, curRec, nextIso;
+    for (i = 0; i < changes.length; i++) {
+      c = changes[i];
+      targetRec = (direction === 'redo') ? c.after : c.before;
+      if (!Array.isArray(state[c.entity])) { state[c.entity] = []; }
+      hit = findCurrentRec(c.entity, c.key);
+      curRec = hit.rec;
+      var baseIso = maxStampOf([
+        curRec && curRec.updatedAt, curRec && curRec.deletedAt,
+        targetRec && targetRec.updatedAt, targetRec && targetRec.deletedAt
+      ]);
+      nextIso = stampAfter(baseIso);
+      if (!targetRec) {
+        if (curRec) {
+          if (HISTORY_SOFT_DELETE_ENTS[c.entity]) {
+            curRec.deletedAt = nextIso;
+            curRec.updatedAt = nextIso;
+            markDeleted(c.entity, curRec.id || curRec.key || c.key);
+          } else {
+            state[c.entity].splice(hit.idx, 1);
+          }
+        }
+      } else {
+        var copy = deepCopy(targetRec);
+        if (copy.deletedAt) {
+          copy.deletedAt = nextIso;
+          copy.updatedAt = nextIso;
+          if (HISTORY_SOFT_DELETE_ENTS[c.entity]) { markDeleted(c.entity, copy.id || copy.key || c.key); }
+        } else {
+          delete copy.deletedAt;
+          copy.updatedAt = nextIso;
+          if (HISTORY_SOFT_DELETE_ENTS[c.entity]) { clearTomb(c.entity, copy.id || copy.key || c.key); }
+        }
+        if (hit.idx >= 0) { state[c.entity][hit.idx] = copy; }
+        else { state[c.entity].push(copy); }
+      }
+    }
+    if (settingChanges.length) {
+      if (!state.settings) { state.settings = defaultSettings(uid()); }
+      if (!state.settingsMeta || typeof state.settingsMeta !== 'object') { state.settingsMeta = {}; }
+      for (i = 0; i < settingChanges.length; i++) {
+        var sc = settingChanges[i];
+        var val = (direction === 'redo') ? sc.after : sc.before;
+        if (val === null || val === undefined) { delete state.settings[sc.key]; }
+        else { state.settings[sc.key] = deepCopy(val); }
+        state.settingsMeta[sc.key] = nextSettingsTs();
+      }
+    }
+  }
+
+  function execOpSync(opRec, direction, opts) {
+    opts = opts || {};
+    var wantUndone = (direction === 'undo');
+    if (!!opRec.undone === wantUndone) { return { ok: false, message: wantUndone ? '该操作已撤销' : '该操作未处于撤销状态' }; }
+    var conflicts = computeOpConflicts(opRec, direction);
+    if (conflicts.length && !opts.force) {
+      return { ok: false, needConfirm: true, conflicts: conflicts };
+    }
+    historyApplying = true;
+    try {
+      applyOpChanges(opRec, direction);
+      opRec.undone = wantUndone;
+      captureSettingsSnap(state);
+      writeToStorageAndNotify();
+    } finally {
+      historyApplying = false;
+    }
+    _resetCommittedBaseline();
+    putOpRecord(opRec);
+    notifySideEffectsAfterSave();
+    return { ok: true, op: opRec };
+  }
+
+  function listOps(opts) {
+    opts = opts || {};
+    var cat = opts.category || 'all';
+    var cid = opts.courseId || '';
+    var lim = Math.max(1, Number(opts.limit) || 120);
+    return readAllOpsRaw().then(function (all) {
+      var out = [];
+      for (var i = 0; i < all.length && out.length < lim; i++) {
+        var it = all[i];
+        if (!it) { continue; }
+        if (cat && cat !== 'all' && it.category !== cat) { continue; }
+        if (cid && it.courseId !== cid) { continue; }
+        if (opts.onlyActive && it.undone) { continue; }
+        out.push(it);
+      }
+      return out;
+    });
+  }
+
+  function checkOpUndoConflict(opId) {
+    return findOpById(opId).then(function (opRec) {
+      if (!opRec) { return { ok: false, message: '找不到对应操作记录', conflicts: [] }; }
+      var conflicts = computeOpConflicts(opRec, 'undo');
+      return { ok: conflicts.length === 0, conflicts: conflicts, op: opRec };
+    });
+  }
+
+  function undoOp(opId, opts) {
+    var syncRec = findOpByIdSync(opId);
+    if (syncRec) {
+      var r = execOpSync(syncRec, 'undo', opts);
+      return Promise.resolve(r);
+    }
+    return findOpById(opId).then(function (opRec) {
+      if (!opRec) { return { ok: false, message: '找不到对应操作记录' }; }
+      return execOpSync(opRec, 'undo', opts);
+    });
+  }
+
+  function redoOp(opId, opts) {
+    var syncRec = findOpByIdSync(opId);
+    if (syncRec) {
+      var r = execOpSync(syncRec, 'redo', opts);
+      return Promise.resolve(r);
+    }
+    return findOpById(opId).then(function (opRec) {
+      if (!opRec) { return { ok: false, message: '找不到对应操作记录' }; }
+      return execOpSync(opRec, 'redo', opts);
+    });
+  }
+
+  function undoOpSync(opId, opts) {
+    var rec = findOpByIdSync(opId);
+    if (!rec) { return { ok: false, message: '找不到对应操作记录' }; }
+    return execOpSync(rec, 'undo', opts);
+  }
+
+  function latestOpForCourse(courseId) {
+    if (!courseId) { return null; }
+    for (var i = 0; i < historyOpsMemList.length; i++) {
+      var op = historyOpsMemList[i];
+      if (op && !op.undone && op.courseId === courseId) { return op; }
+    }
+    return null;
   }
 
   function pruneMemHistory() {
@@ -6453,22 +7512,29 @@ function todoLongList() { return todoDailyList(); }
   }
 
   function recordCheckpoint(label) {
-    clearTimeout(historySaveTimer);
+    if (typeof clearTimeout === 'function' && historySaveTimer) { clearTimeout(historySaveTimer); }
     historySaveTimer = null;
     return writeSnapshotRecord(label || '操作前备份', true);
   }
 
-  function _onSaveHistory() {
+  function _onSaveHistory(opMeta) {
     if (historyApplying) { return; }
-    clearTimeout(historySaveTimer);
-    historySaveTimer = setTimeout(function () {
-      writeSnapshotRecord('自动记录', false);
-    }, 1500);
+    recordOpFromCommit(opMeta);
+    if (typeof clearTimeout === 'function' && historySaveTimer) { clearTimeout(historySaveTimer); }
+    if (typeof setTimeout === 'function') {
+      historySaveTimer = setTimeout(function () {
+        writeSnapshotRecord((opMeta && opMeta.title) || '自动记录', false);
+      }, 1500);
+    } else {
+      historySaveTimer = null;
+      writeSnapshotRecord((opMeta && opMeta.title) || '自动记录', false);
+    }
   }
 
   function _scheduleBaseline() {
     if (historyBaselineDone) { return; }
     historyBaselineDone = true;
+    _resetCommittedBaseline();
     readAllHistoryRaw().then(function (all) {
       if (!all.length) {
         writeSnapshotRecord('启动基线', true);
@@ -6681,6 +7747,8 @@ function todoLongList() { return todoDailyList(); }
         } finally {
           historyApplying = false;
         }
+        _resetCommittedBaseline();
+        notifySideEffectsAfterSave();
         historyLastHash = fastStrHash(JSON.stringify(state));
         return { ok: true, ts: snap.ts, label: snap.label || '自动记录', diff: diff };
       });
@@ -6694,8 +7762,16 @@ function todoLongList() { return todoDailyList(); }
     previewSnapshot: previewSnapshot,
     diffSummary: diffSummary,
     rollbackToSnapshot: rollbackToSnapshot,
+    listOps: listOps,
+    checkOpUndoConflict: checkOpUndoConflict,
+    undoOp: undoOp,
+    undoOpSync: undoOpSync,
+    redoOp: redoOp,
+    latestOpForCourse: latestOpForCourse,
+    lastOpId: function () { return historyLastOpId; },
     _onSave: _onSaveHistory,
-    _scheduleBaseline: _scheduleBaseline
+    _scheduleBaseline: _scheduleBaseline,
+    _resetCommittedBaseline: _resetCommittedBaseline
   };
 
   AR.Location = { navQuery: navQuery, navWebUrl: navWebUrl, normalizePlace: normalizePlace, trimToBuilding: trimToBuilding };

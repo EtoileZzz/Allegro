@@ -205,10 +205,9 @@ var AR = window.AR || (window.AR = {});
 
   var ORDER = ['zoneFocus', 'contentIn', 'dateSwitch', 'themeSwitch', 'modal', 'viewIn', 'listIn'];
 
-  /** 是否开着"全局磁贴风格" */
+  /** 全局磁贴风格已移除，始终返回 false 避免历史存档锁定 */
   function tileMode() {
-    var s = settings();
-    return !!(s && s.appearance && s.appearance.tileStyle === true);
+    return false;
   }
 
   /** 某个场景里的磁贴样式（没有就是 null） */
@@ -538,11 +537,11 @@ var AR = window.AR || (window.AR = {});
     saved: saved,
     tileMode: tileMode,
     tileStyleOf: tileStyleOf,
-    setTileMode: function (on) {
+    setTileMode: function () {
       var s = settings();
       if (!s) { return; }
       if (!s.appearance) { s.appearance = {}; }
-      s.appearance.tileStyle = !!on;
+      s.appearance.tileStyle = false;
       try { AR.Store.save(true); } catch (e) { }
     },
     /** 样式总数（开发者模式面板会显示，普通用户看不到） */

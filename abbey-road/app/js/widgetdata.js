@@ -165,7 +165,7 @@
       if (todayMode === 'B' && typeof it.endMin === 'number' && it.endMin <= nowMin) { continue; }
       payload.today.push({
         time: rangeText(it) + (it.periodLabel ? ' · ' + it.periodLabel : ''),
-        name: it.course.name,
+        name: it.displayName || it.course.name,
         place: todayMode === 'C' ? '' : (it.location ? it.location.raw : ''),
         color: it.color || '#5B8DEF'
       });
@@ -195,7 +195,7 @@
             s: AR.UI.itemStartPeriod(list[k]),
             e: AR.UI.itemEndPeriod(list[k]),
             color: list[k].color || '#5B8DEF',
-            name: list[k].course.name
+            name: list[k].displayName || list[k].course.name
           });
         }
       }
@@ -210,7 +210,7 @@
       if (target) {
         var item = target.item;
         payload.nextLabel = target.ongoing ? '正在上课' : '下一节课';
-        payload.nextName = item.course.name;
+        payload.nextName = item.displayName || item.course.name;
         payload.nextTime = rangeText(item) + (item.periodLabel ? ' · ' + item.periodLabel : '');
         payload.nextPlace = item.location ? item.location.raw : '';
         // 给小组件自己算倒计时用（0 = 解析不出来，原生侧会退回上面的静态文案）
@@ -314,7 +314,7 @@
       for (var hi = 0; hi < rawHw.length; hi++) {
         var hw = rawHw[hi];
         if (!hw || hw.deletedAt || hw.done) { continue; }
-        var due = hw.dueDate || '';
+        var due = hw.due || hw.dueDate || '';
         var overdue = !!(due && due < todayKey);
         var dueToday = !!(due && due === todayKey);
         var crs = (hw.courseId && AR.Store.courseById) ? AR.Store.courseById(hw.courseId) : null;

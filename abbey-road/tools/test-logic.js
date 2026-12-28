@@ -631,7 +631,7 @@ eq('重复导入：没有孤儿时段', orphanCount, 0);
 importOnce(twiceTxt.replace('重复楼101', '重复楼202').replace('备注一', '备注二'));
 eq('重复导入：改地点是覆盖而不是新增', AR.Store.get().blocks.length, blocksAfterFirst);
 const twiceBlock = AR.Store.get().blocks.filter((b) => b.courseId === twiceCourse.id)[0];
-eq('重复导入：备注也更新成新的', twiceBlock.note, '备注二');
+eq('重复导入：备注也更新成新的', twiceCourse.note, '备注二');
 
 // 老数据里的孤儿时段：加载时自动清掉
 const dirtyState = AR.Store.get();
@@ -826,6 +826,7 @@ check('applyMerge 清理：带入的空默认学期已被 pruneEmptySemesters �
   };
   const cSb = {
     console, Date, JSON, Math, Number, String, Object, Array, RegExp, Error, isFinite,
+    setTimeout, clearTimeout,
     document: cDoc,
     localStorage: {
       getItem: (k) => (Object.prototype.hasOwnProperty.call(cStore, k) ? cStore[k] : null),

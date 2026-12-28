@@ -22,6 +22,11 @@ function p2(n) { return n < 10 ? '0' + n : String(n); }
 function dateKey(d) { return d.getFullYear() + '-' + p2(d.getMonth() + 1) + '-' + p2(d.getDate()); }
 function addDays(d, n) { const x = new Date(d.getFullYear(), d.getMonth(), d.getDate()); x.setDate(x.getDate() + n); return x; }
 function startOfDay(d) { return new Date(d.getFullYear(), d.getMonth(), d.getDate()); }
+function parseDateKey(s) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(s || ''));
+  if (!m) { return null; }
+  return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+}
 
 function makeEnv(opts) {
   opts = opts || {};
@@ -40,7 +45,7 @@ function makeEnv(opts) {
   vm.createContext(sb);
   vm.runInContext(CORE, sb, { filename: 'core.js' });
   const AR = sb.window.AR;
-  AR.Util = { dateKey, addDays, startOfDay };
+  AR.Util = { dateKey, addDays, startOfDay, parseDateKey };
   AR.Schedule = {
     dayItems: function () {
       if (opts.noCourses) { return []; }
@@ -62,7 +67,7 @@ function setDaily(env, patch) {
   const st = env.S.get();
   st.settings.notifications.daily = Object.assign({
     enabled: true, times: ['21:00'], mode: 'pending', skipWhenDone: true,
-    includeEvents: false, weekdaysOnly: false, form: 'summary',
+    includeEvents: false, eventReminders: false, weekdaysOnly: false, form: 'summary',
     includeUnplanned: false, maxPerNotify: 3, maxEachItems: 8
   }, patch || {});
   env.S.save(true);
@@ -393,6 +398,139 @@ async function runAsyncChecks() {
 }
 
 runAsyncChecks().then(() => {
+  /* ══ 16. 审计修复回归用例（P1-8/9/10/11/12 + 跨天/长期/weekly） ══ */
+  {
+    // N42 总开关全关时 build() 不输出日程/考试
+    const env = makeEnv({ noCourses: true });
+    env.S.get().settings.notifications.enabled = false;
+    env.S.get().settings.notifications.daily = { enabled: false, times: ['21:00'], eventReminders: true };
+    env.S.get().events.push({ id: 'ev_off', title: '闭关考试', date: KEY_T, start: '14:00', type: 'exam' });
+    env.S.save(true);
+    ok('N42 总开关全关时不排日程与考试提醒', env.R.build(BASE_T).length === 0, JSON.stringify(env.R.build(BASE_T)));
+  }
+
+  {
+    // N43 taskown 受夜间免打扰约束 + 无计划但近期截止放行
+    const env = makeEnv({ noCourses: true });
+    setDaily(env, { times: [], quietEnabled: true, quietStart: '23:00', quietEnd: '07:30', quietPierce: false, includeUnplanned: false });
+    const tQuiet = env.S.todoUpsert({ text: '深夜任务', cadence: { type: 'daily', times: 1 } });
+    env.S.notifOverrides().tasks[tQuiet.id] = { times: ['23:30'], mute: false, onlyWhenPending: true };
+    const tDue = env.S.todoUpsert({ text: '临期无计划', due: KEY_T, cadence: { type: 'unlimited' } });
+    env.S.notifOverrides().tasks[tDue.id] = { times: ['10:00'], mute: false, onlyWhenPending: true };
+    env.S.save(true);
+    const list = todayOnly(env);
+    ok('N43 taskown 遵守夜间免打扰，且无计划但今日截止任务可触发',
+      !list.some((x) => x.id.indexOf(tQuiet.id) >= 0) && list.some((x) => x.id.indexOf(tDue.id) >= 0),
+      JSON.stringify(list.map((x) => x.id)));
+  }
+
+  {
+    // N44 each 模式第 1 时间点在静默时段内，作业顺延至第 2 个有效槽
+    const env = makeEnv({ noCourses: true });
+    setDaily(env, { times: ['06:00', '10:00'], form: 'each', quietEnabled: true, quietStart: '23:00', quietEnd: '07:30', weekdaysOnly: false });
+    env.S.get().tasks.push({ id: 'hw_shift', text: '顺延作业', date: KEY_T, done: false });
+    env.S.save(true);
+    const list = todayOnly(env).filter((x) => String(x.id).indexOf('hw-hw_shift') === 0);
+    const h = list.length ? new Date(list[0].atMs).getHours() : -1;
+    ok('N44 each 模式首槽被静默时作业顺延至下一有效槽', list.length === 1 && h === 10, 'len=' + list.length + ' h=' + h);
+  }
+
+  {
+    // N45 weekdaysOnly 在周末约束 each/byType 作业，但不拦周末考试
+    const env = makeEnv({ noCourses: true });
+    const sat = new Date(2027, 0, 2, 0, 5, 0); // 周六
+    const satKey = dateKey(sat);
+    setDaily(env, { times: ['10:00'], form: 'byType', weekdaysOnly: true, eventReminders: true });
+    env.S.get().tasks.push({ id: 'hw_wk', text: '周末作业', date: satKey, done: false });
+    env.S.get().events.push({ id: 'ex_wk', title: '周末考试', date: satKey, start: '14:00', type: 'exam' });
+    env.S.save(true);
+    const all = env.R.build(sat);
+    const satEnd = new Date(2027, 0, 2, 23, 59, 59).getTime();
+    const satItems = all.filter((x) => x.atMs >= sat.getTime() && x.atMs <= satEnd);
+    ok('N45 weekdaysOnly 周末屏蔽作业汇总但保留周末考试',
+      !satItems.some((x) => x.id.indexOf('-a') > 0) && satItems.some((x) => x.id.indexOf('ev-ex_wk-') === 0),
+      JSON.stringify(satItems.map((x) => x.id)));
+  }
+
+  {
+    // N46 长期量化任务累计进度 & weekly 单位为「次」
+    const env = makeEnv({ noCourses: true });
+    setDaily(env, { times: ['08:30'], form: 'summary' });
+    const paper = env.S.todoUpsert({ text: '课程论文', cadence: { type: 'unlimited' }, goal: { target: 5000, unit: '字' } });
+    const yKey = dateKey(addDays(BASE_T, -1));
+    env.S.todoAddEntry(paper.id, 1000, '', { k: yKey, at: new Date(addDays(BASE_T, -1).getTime() + 9 * 3600000) });
+    const run = env.S.todoUpsert({ text: '校园跑', cadence: { type: 'weekly', times: 3 }, goal: { target: 3, unit: '公里' } });
+    env.S.todoAddEntry(run.id, 1, '', { k: KEY_T });
+    env.S.save(true);
+    const paperLine = env.R.taskLine(env.S.todoById(paper.id), BASE_T);
+    const runLine = env.R.taskLine(env.S.todoById(run.id), BASE_T);
+    ok('N46 长期量化任务保留累计进度且 weekly 使用「次」',
+      /1000\/5000 字/.test(paperLine) && /累计/.test(paperLine) && /1\/3 次/.test(runLine) && !/公里/.test(runLine),
+      paperLine + ' || ' + runLine);
+  }
+
+  {
+    // N47 跨天 endDate 日程连续多日出现
+    const env = makeEnv({ noCourses: true });
+    setDaily(env, { times: [], eventReminders: true });
+    const d1 = dateKey(addDays(BASE_T, 1));
+    const d3 = dateKey(addDays(BASE_T, 3));
+    env.S.get().events.push({ id: 'hack', title: '黑客松', date: d1, endDate: d3, start: '09:00', type: 'event' });
+    env.S.save(true);
+    const evs = env.R.build(BASE_T).filter((x) => String(x.id).indexOf('ev-hack-') === 0);
+    ok('N47 跨 3 天日程连续生成 3 条每日提醒', evs.length === 3, JSON.stringify(evs.map((x) => x.id)));
+  }
+
+  {
+    // N48 upcomingImportant 排除 >14 天陈年逾期且明天考试不被挤掉
+    const env = makeEnv({ noCourses: true });
+    const st = env.S.get();
+    st.settings.notifications.smart = Object.assign(env.S.notifSmart(), { radarDays: 30 });
+    for (let i = 0; i < 15; i++) {
+      st.tasks.push({ id: 'old_hw_' + i, text: '陈年作业' + i, date: dateKey(addDays(BASE_T, -25)), due: dateKey(addDays(BASE_T, -20)), done: false });
+    }
+    st.tasks.push({ id: 'recent_hw', text: '近期逾期作业', date: dateKey(addDays(BASE_T, -5)), due: dateKey(addDays(BASE_T, -2)), done: false });
+    st.events.push({ id: 'tmr_exam', title: '高数期末', date: dateKey(addDays(BASE_T, 1)), start: '09:00', type: 'exam' });
+    env.S.save(true);
+    const imp = env.R.upcomingImportant(BASE_T);
+    ok('N48 30 天雷达过滤陈年逾期且明天考试排首位',
+      imp.length > 0 && imp[0].id === 'tmr_exam' && !imp.some((x) => String(x.id).indexOf('old_hw_') === 0) && imp.some((x) => x.id === 'recent_hw' && x.overdue === true),
+      JSON.stringify(imp.map((x) => x.id + ':' + x.daysLeft)));
+  }
+
+  {
+    // N49 clearSkipLedger 不清空 FIRED_KEY，且 skipItem 支持批量跳过合并子键
+    const env = makeEnv({ noCourses: true });
+    env.store['allegro.reminders.fired.v1'] = JSON.stringify({ keepme: Date.now() });
+    env.R.skipItem({ _mergedKeys: [{ sourceKey: 'm1', eventAtMs: BASE_T.getTime() }, { sourceKey: 'm2', eventAtMs: BASE_T.getTime() }] }, '已跳过');
+    env.R.clearSkipLedger();
+    ok('N49 clearSkipLedger 仅清跳过账本，保留 FIRED_KEY',
+      !!env.store['allegro.reminders.fired.v1'] && !env.store['allegro.reminders.ledger.v1'],
+      JSON.stringify({ fired: env.store['allegro.reminders.fired.v1'], ledger: env.store['allegro.reminders.ledger.v1'] }));
+  }
+
+  {
+    // N50 普通日程独立提醒正常触发且 scheduleReminders 序列化剥离内部字段
+    const env = makeEnv({ noCourses: true });
+    setDaily(env, { times: [], eventReminders: true });
+    const keyTmr = dateKey(addDays(BASE_T, 1));
+    env.S.get().events.push({ id: 'ev_norm', title: '班会', date: keyTmr, start: '10:00', type: 'event' });
+    env.S.save(true);
+    let sentArr = [];
+    env.AR.Bridge.hasAndroid = true;
+    env.AR.Bridge.platform = () => 'android';
+    env.AR.Bridge.scheduleReminders = (json) => {
+      try { sentArr = JSON.parse(String(json || '[]')); } catch (e) { sentArr = []; }
+      return Promise.resolve('ok');
+    };
+    const evList = env.R.build(BASE_T).filter((x) => x.id === 'ev-ev_norm-' + keyTmr);
+    env.R.sync(true);
+    const leaked = sentArr.some((x) => x && ('sourceKey' in x || '_fromAi' in x || 'eventStartMs' in x || '_mergedKeys' in x));
+    ok('N50 普通日程生成 30 分钟前独立提醒且下发 payload 剥离内部字段',
+      evList.length === 1 && /30 分钟后 · 班会/.test(evList[0].title) && sentArr.length >= 1 && !leaked,
+      JSON.stringify({ evList, sentKeys: sentArr[0] && Object.keys(sentArr[0]) }));
+  }
+
   console.log('');
   console.log('合计：' + pass + ' 通过 / ' + fail + ' 失败');
   bad.forEach((b) => console.log('  ✗ ' + b));

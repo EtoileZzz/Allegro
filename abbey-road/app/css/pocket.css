@@ -1139,13 +1139,33 @@ body[data-theme="dark"] .pocket-root .pk-tl-wrap.hl-active .pk-tl-lane-el,
 .pocket-root .md-bar {
   display: flex;
   flex-wrap: nowrap;
-  overflow-x: auto;
-  scrollbar-width: none;
+  overflow: hidden;
   align-items: center;
-  gap: 3px;
+  gap: 0;
   padding: 7px 0;
   border-top: 1px solid var(--pk-line);
   border-bottom: 1px solid var(--pk-line);
+}
+.pocket-root .md-bar-tools {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 3px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  padding-right: 6px;
+  -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 14px), transparent 100%);
+  mask-image: linear-gradient(to right, #000 calc(100% - 14px), transparent 100%);
+}
+.pocket-root .md-bar-tools::-webkit-scrollbar { display: none; }
+.pocket-root .md-bar-sep {
+  flex: 0 0 1px;
+  width: 1px;
+  height: 16px;
+  background: var(--pk-line);
+  margin: 0 6px;
 }
 .pocket-root .md-bar[hidden] { display: none !important; }
 .pocket-root .md-bar::-webkit-scrollbar { display: none; }
@@ -1166,7 +1186,8 @@ body[data-theme="dark"] .pocket-root .pk-tl-wrap.hl-active .pk-tl-lane-el,
 .pocket-root .md-bar button:hover { background: var(--pk-hover); color: var(--pk-fg); }
 .pocket-root .md-bar button:active { transform: scale(0.94); }
 .pocket-root .md-bar button.md-prev-btn {
-  margin-left: auto;
+  margin-left: 0;
+  flex: 0 0 auto;
   color: var(--pk-a1-ink);
   border: 1px solid var(--pk-line);
 }

@@ -92,6 +92,8 @@ public class MainActivity extends Activity {
 
     /** 桌面卡片点进来的目标视图：today / week / import / custom / settings */
     static final String EXTRA_VIEW = "ar_view";
+    /** 点通知直达的目标：course:<id> / event:<id> / task:<id> / hw:<id> / view:<name> */
+    static final String EXTRA_REMINDER_TARGET = "ar_reminder_target";
 
     private WebView web;
     private int lastUiModeNight = Configuration.UI_MODE_NIGHT_UNDEFINED;
@@ -100,6 +102,7 @@ public class MainActivity extends Activity {
     private String pendingExportContent = null;
     private String pendingExportMime = "application/json";
     private String pendingView = null;
+    private String pendingReminderTarget = null;
     /** 「用 Allegro 打开」进来的文件（微信里点配置文件 → 用其他应用打开） */
     private Uri pendingOpenUri = null;
     private String pendingOpenName = null;
@@ -151,6 +154,7 @@ public class MainActivity extends Activity {
             public void onPageFinished(WebView view, String url) {
                 super.onPageFinished(view, url);
                 flushPendingView();
+                flushPendingReminderTarget();
                 flushPendingOpen();
             }
 
@@ -280,6 +284,7 @@ public class MainActivity extends Activity {
         registerBackGesture();
         web.loadUrl(ORIGIN + "index.html");
         pendingView = viewFromIntent(getIntent());
+        pendingReminderTarget = reminderTargetFromIntent(getIntent());
         captureOpenIntent(getIntent());
     }
 
@@ -423,14 +428,30 @@ public class MainActivity extends Activity {
         callJs("window.AR && AR.onOpenView && AR.onOpenView(" + q(v) + ")");
     }
 
+    private static String reminderTargetFromIntent(Intent intent) {
+        if (intent == null) { return null; }
+        String t = intent.getStringExtra(EXTRA_REMINDER_TARGET);
+        if (t == null || t.trim().length() == 0) { return null; }
+        return t.trim();
+    }
+
+    private void flushPendingReminderTarget() {
+        final String t = pendingReminderTarget;
+        if (t == null) { return; }
+        pendingReminderTarget = null;
+        callJs("window.AR && AR.onOpenReminderTarget && AR.onOpenReminderTarget(" + q(t) + ")");
+    }
+
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
         pendingView = viewFromIntent(intent);
+        pendingReminderTarget = reminderTargetFromIntent(intent);
         captureOpenIntent(intent);
         if (web != null) {
             flushPendingView();
+            flushPendingReminderTarget();
             flushPendingOpen();
         }
     }
@@ -1227,9 +1248,13 @@ public class MainActivity extends Activity {
                 o.put("notifEnabled", notifEnabled);
 
                 // 渠道存在性：渠道没建 → targetSdk 34 下通知会被系统静静丢掉
+                boolean channelUrgent = false;
                 boolean channelClass = false;
                 boolean channelDaily = false;
                 if (sdk >= 26 && nm != null) {
+                    try {
+                        channelUrgent = nm.getNotificationChannel(ReminderReceiver.CHANNEL_URGENT) != null;
+                    } catch (Throwable ignored) { }
                     try {
                         channelClass = nm.getNotificationChannel(ReminderReceiver.CHANNEL_CLASS) != null;
                     } catch (Throwable ignored) { }
@@ -1237,6 +1262,7 @@ public class MainActivity extends Activity {
                         channelDaily = nm.getNotificationChannel(ReminderReceiver.CHANNEL_DAILY) != null;
                     } catch (Throwable ignored) { }
                 }
+                o.put("channelUrgent", channelUrgent);
                 o.put("channelClass", channelClass);
                 o.put("channelDaily", channelDaily);
 

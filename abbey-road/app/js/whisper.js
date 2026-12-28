@@ -4515,9 +4515,11 @@
       { k: 'ol', label: '1.', title: '有序列表', prefix: '1. ' },
       { k: 'hr', label: '—', title: '分割线', hr: true }
     ];
-    barEl.innerHTML = tools.map(function (t) {
+    barEl.innerHTML = '<div class="md-bar-tools">' + tools.map(function (t) {
       return '<button type="button" data-mdk="' + t.k + '" title="' + esc(t.title) + '">' + esc(t.label) + '</button>';
-    }).join('') + '<button type="button" class="md-prev-btn" data-mdk="preview">预览</button>';
+    }).join('') + '</div>'
+      + '<span class="md-bar-sep" aria-hidden="true"></span>'
+      + '<button type="button" class="md-prev-btn" data-mdk="preview">预览</button>';
 
     var prevBtn = barEl.querySelector('[data-mdk="preview"]');
     var exitPrev = function () {
@@ -5782,6 +5784,9 @@
     var kbSel = (opts && opts.kbFocus) || '';
     var useKbWait = !!(kbSel && isTouch && !wasOn);
     sheet.innerHTML = html;
+    if (window.AR && AR.Pickers && AR.Pickers.enhance) {
+      try { AR.Pickers.enhance(sheet); } catch (ePk) { }
+    }
     sheetLastRtH = whRtHeight();
     if (useKbWait) {
       sheet.classList.add('sheet-kb-wait');

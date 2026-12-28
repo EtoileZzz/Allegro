@@ -462,13 +462,11 @@ ok('R36 版本已升到 0.5.3+', verOk, verM ? verM[0] : '未找到 APP_VERSION'
   });
   uiSparse.AR.UI.openYearReport('hw');
   const sparsePage = uiSparse.dom.document.getElementById('yrPage');
-  const qBlocks = sparsePage.querySelectorAll('.tk-yr-q');
-  const overWide = qBlocks.some((q) => {
-    const hd = q.querySelector('.tk-yr-qh');
-    return hd && /\b(\d+)–\1\s*月/.test(hd.textContent || '');
-  });
-  ok('R46 稀疏月份热力图正确分块且不出现「N–N 月」标题',
-    qBlocks.length >= 1 && !overWide && sparsePage.innerHTML.indexOf('points=""') < 0);
+  const singleHm = sparsePage.querySelector('.tk-yr-single');
+  const hmCells = singleHm ? singleHm.querySelectorAll('.tk-yr-cell') : [];
+  const hasSameRange = /\b(\d+)–\1\s*月/.test(sparsePage.textContent || '');
+  ok('R46 稀疏月份热力图正确渲染连续网格且不出现「N–N 月」标题',
+    !!singleHm && hmCells.length >= 7 && !hasSameRange && sparsePage.innerHTML.indexOf('points=""') < 0);
 }
 
 console.log('\n合计：' + pass + ' 通过 / ' + fail + ' 失败');

@@ -311,8 +311,12 @@ var AR = window.AR || (window.AR = {});
     }
     var semBefore = AR.Store.currentSemester();
     var periodsBefore = AR.Store.periodsOf(semBefore ? semBefore.id : null).length;
-    var coursesBefore = AR.Store.get().courses.length;
+    var liveFn = AR.Store.liveOnly || function (a) { return a || []; };
+    var coursesBefore = liveFn(AR.Store.get().courses).length;
 
+    if (AR.History && AR.History.recordCheckpoint) {
+      AR.History.recordCheckpoint('合并导入备份前备份');
+    }
     AR.Store.applyMerge(payload, {});
 
     /*
@@ -351,11 +355,13 @@ var AR = window.AR || (window.AR = {});
     var semAfter = AR.Store.currentSemester();
     var periodsAfter = AR.Store.periodsOf(semAfter ? semAfter.id : null).length;
     var S = AR.Store.get();
+    var liveCoursesAfter = liveFn(S.courses).length;
+    var liveBlocksAfter = liveFn(S.blocks).length;
     return {
       ok: true,
-      courses: S.courses.length,
-      addedCourses: S.courses.length - coursesBefore,
-      blocks: S.blocks.length,
+      courses: liveCoursesAfter,
+      addedCourses: Math.max(0, liveCoursesAfter - coursesBefore),
+      blocks: liveBlocksAfter,
       semester: semAfter ? semAfter.name : '',
       semesterSwitched: !!(semBefore && semAfter && semBefore.id !== semAfter.id),
       periodsAdded: Math.max(0, periodsAfter - periodsBefore)

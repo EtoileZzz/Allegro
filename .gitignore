@@ -36,3 +36,10 @@ _snapshots/
 
 # ── 会话内生成的可视化卡片副本 ────────────────────────────────
 viz/
+
+# ── 零删除保守归档与本地临时截图 ──────────────────────────────
+_archive/
+shots-*/
+.DS_Store
+macos/build_tmp/
+abbey-road/tools/bench-*.json

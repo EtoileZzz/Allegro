@@ -33,9 +33,16 @@ const jobsArg = process.argv.find((a) => a.indexOf('--jobs=') === 0);
 const DEFAULT_JOBS = Math.min(6, Math.max(2, (os.cpus && os.cpus().length) || 4));
 const JOBS = jobsArg ? Math.max(1, parseInt(jobsArg.slice(7), 10) || DEFAULT_JOBS) : DEFAULT_JOBS;
 
+let NEED_SQLITE_FLAG = false;
+try { require('node:sqlite'); } catch (e) { NEED_SQLITE_FLAG = true; }
+const SQLITE_SCRIPTS = new Set(['verify-whisper-sync.js', 'verify-pocket-sync.js', 'verify-whisper-e2e.js']);
+
 function runAsync(script, cwd) {
   return new Promise((resolve) => {
-    const child = cp.spawn(process.execPath, ['tools/' + script], {
+    const args = (NEED_SQLITE_FLAG && SQLITE_SCRIPTS.has(script))
+      ? ['--experimental-sqlite', 'tools/' + script]
+      : ['tools/' + script];
+    const child = cp.spawn(process.execPath, args, {
       cwd: cwd || ROOT,
       stdio: ['ignore', 'pipe', 'pipe']
     });
@@ -220,11 +227,11 @@ expect('M19 core.js planMerge 不再检查本地 state.tombstones（清空回收
   ),
   'verify-tasks-compat.js');
 
-expect('M20 panels.js panelNotify 课前提醒开关脱钩 AR.Reminders',
+expect('M20 panels.js panelNotify 开启提醒开关脱钩 AR.Reminders',
   PANELS,
   panelsOrig.replace(
-    "    box.appendChild(rowSwitch('课前提醒', '在每节课开始前提醒（需要系统通知权限）', n.enabled, function (v) {\n      n.enabled = v;\n      AR.Store.save(true);",
-    "    box.appendChild(rowSwitch('课前提醒', '在每节课开始前提醒（需要系统通知权限）', n.enabled, function (v) {\n      n.enabled = v;\n      AR.Store.save(true);\n      return;"
+    "    box.appendChild(rowSwitch('开启提醒', '课程、日程、作业与任务统一提醒', anyOn, function (v) {\n      n.enabled = !!v;\n      if (!n.daily || typeof n.daily !== 'object') { n.daily = {}; }\n      n.daily.enabled = !!v;\n      AR.Store.save(true);",
+    "    box.appendChild(rowSwitch('开启提醒', '课程、日程、作业与任务统一提醒', anyOn, function (v) {\n      n.enabled = !!v;\n      if (!n.daily || typeof n.daily !== 'object') { n.daily = {}; }\n      n.daily.enabled = !!v;\n      AR.Store.save(true);\n      return;"
   ),
   'verify-panels-dom.js');
 

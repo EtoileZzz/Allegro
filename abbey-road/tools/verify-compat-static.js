@@ -297,7 +297,7 @@ if (fs.existsSync(macPlistPath)) {
     core2.indexOf('function semesterKeyDates') >= 0 && core2.indexOf('function semesterKeyDateUpsert') >= 0 &&
     core2.indexOf('function semesterKeyDateRemove') >= 0 && core2.indexOf('function daysUntil') >= 0);
   ok('C68 设置 → 课程与课表 注册了「关键时间点」面板',
-    /panels: \[panelSchedule, panelKeyDates/.test(panels4));
+    /panels: \[panelSchedule,[^\]]*panelKeyDates/.test(panels4));
   ok('C69 学期进度卡片会显示关键时间点', ui4.indexOf('cm-sem-kd') >= 0);
 
   /* 日程：卡底两个按钮 + 总览 A/B */
@@ -453,8 +453,8 @@ if (fs.existsSync(macPlistPath)) {
   ok('C106 引导包含「任务与打卡」左右划提示与端到端加密云同步说明',
     panels8.indexOf('任务与打卡') >= 0 && panels8.indexOf('往左划或往右划') >= 0 &&
     panels8.indexOf('端到端加密云同步') >= 0);
-  ok('C107 引导提到我的页面 / 日程总览 / 关键时间点并提供老用户恢复入口',
-    panels8.indexOf('我的页面') >= 0 && panels8.indexOf('日程总览') >= 0 &&
+  ok('C107 引导提到我的模块 / 日程总览 / 关键时间点并提供老用户恢复入口',
+    panels8.indexOf('我的模块') >= 0 && panels8.indexOf('日程总览') >= 0 &&
     panels8.indexOf('关键时间点') >= 0 && panels8.indexOf('id="obCloudSync"') >= 0 &&
     panels8.indexOf('id="obImportBackup"') >= 0);
   ok('C108 引导不再提「导入 → 手动添加」登记考试（已并入日程类型）',
@@ -556,7 +556,7 @@ if (fs.existsSync(macPlistPath)) {
 
   ok('C130 sync.js 在 ui.js 之前加载', htmlSync.indexOf('js/sync.js') > 0
     && htmlSync.indexOf('js/sync.js') < htmlSync.indexOf('js/ui.js'));
-  ok('C131 设置页注册了「云同步」面板', panelsSync.indexOf('panelSync, panelCloudSync, panelIntegration') >= 0);
+  ok('C131 设置页注册了「云同步」面板', panelsSync.indexOf('panelCloudSync, panelSync, panelArchiveTrashEntry, panelData') >= 0);
   ok('C132 本地存盘后会通知同步（core.save 挂钩）', coreSync.indexOf('AR.Sync.onLocalSave') >= 0);
   ok('C133 回到前台会按频率自动同步', uiSync.indexOf('AR.Sync.maybeAuto') >= 0);
   ok('C134 合并过程有防递归闸门（applying）', syncSrc.indexOf('if (applying) { return; }') >= 0);
@@ -681,7 +681,7 @@ if (fs.existsSync(macPlistPath)) {
   ok('C145 云端只保留 1 份当前 + 20 版历史（不会无限增长）',
     workerSrc.indexOf('HISTORY_KEEP = 20') >= 0);
   ok('C141 「数据与同步」的显式面板清单里包含云同步（否则永远不显示）',
-    panelsSync.indexOf('SYNC_PANELS = [panelSync, panelCloudSync') >= 0);
+    panelsSync.indexOf('SYNC_PANELS = [panelCloudSync, panelSync') >= 0);
   ok('C140 还没发过 Release（404）时不报「检查更新失败」',
     panelsSync.indexOf('r.status === 404') >= 0 && panelsSync.indexOf('还没有发布过版本') >= 0);
   /* 回收站必须收「统一任务」：删除任务走 softDelete('tasks2')，界面上承诺过可恢复 */
@@ -1245,6 +1245,49 @@ if (fs.existsSync(macPlistPath)) {
       && pocketCss.indexOf('.pk-root') < 0
       && pocketCss.indexOf('(max-width: 1039px) and (min-width: 640px)') >= 0
       && pocketJs.indexOf('全部归档') < 0 && pocketJs.indexOf('随手拿') < 0);
+
+    const designPath = path.join(root5, '..', 'DESIGN.md');
+    const agentsPath = path.join(root5, '..', 'AGENTS.md');
+    const designMd = fs.existsSync(designPath) ? fs.readFileSync(designPath, 'utf8') : '';
+    const agentsMd = fs.existsSync(agentsPath) ? fs.readFileSync(agentsPath, 'utf8') : '';
+    const evImpJs = fs.readFileSync(path.join(appDir, 'js/event-import.js'), 'utf8');
+    const visionJs = fs.readFileSync(path.join(appDir, 'js/vision.js'), 'utf8');
+    ok('C249 DESIGN.md 设计规范落盘且批量添加日程严格复用统一接口（fixed/accordion/cm-tag/自绘勾选/隔离密钥）',
+      designMd.indexOf('fixed: true') >= 0
+      && designMd.indexOf('wrapAccordion') >= 0
+      && designMd.indexOf('animateAccordion') >= 0
+      && designMd.indexOf('AR.Pickers.enhance') >= 0
+      && designMd.indexOf('pickerTrigger') >= 0
+      && agentsMd.indexOf('DESIGN.md') >= 0
+      && uiSrc.indexOf('fixed: canAuto') >= 0
+      && evImpJs.indexOf('wrapAccordion') >= 0
+      && evImpJs.indexOf('animateAccordion') >= 0
+      && evImpJs.indexOf('tk-exp-btn') >= 0
+      && evImpJs.indexOf('cm-tag') >= 0
+      && evImpJs.indexOf('code-badge') < 0
+      && /\.evimp-chk\s*\{[^}]*appearance\s*:\s*none/.test(app)
+      && visionJs.indexOf('allegro.vision.cfg.v1') >= 0);
+
+    const remJs2 = fs.readFileSync(path.join(appDir, 'js/reminders.js'), 'utf8');
+    ok('C250 AI 通知重构契约（统一 AI 接口 / soul.md 预设 / 5 层去重 / 30 天重要事项 / 三级通道与 10 分钟推迟）',
+      visionJs.indexOf('completeText') >= 0
+      && visionJs.indexOf('notifyModel') >= 0
+      && coreSrc3.indexOf('notifSmart') >= 0
+      && coreSrc3.indexOf('eventNotifLeadMin') >= 0
+      && remJs2.indexOf('PRESET_DOCS') >= 0
+      && remJs2.indexOf('upcomingImportant') >= 0
+      && remJs2.indexOf('refreshAi') >= 0
+      && remJs2.indexOf('effectiveList') >= 0
+      && remJs2.indexOf('allegro.reminders.ledger.v1') >= 0
+      && remJs2.indexOf('urgent') >= 0
+      && panels5.indexOf('安排方式') >= 0
+      && panels5.indexOf('自动安排') >= 0
+      && panels5.indexOf('按原时间') >= 0
+      && panels5.indexOf('写法与作息') >= 0
+      && recvJava.indexOf('urgent_reminders') >= 0
+      && schedJava.indexOf('ACTION_SNOOZE') >= 0
+      && appDelM.indexOf('allegro_snooze_10m') >= 0
+      && appDelM.indexOf('onOpenReminderTarget') >= 0);
   }
 
 }

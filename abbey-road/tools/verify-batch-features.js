@@ -154,12 +154,12 @@ function ok(cond, msg) {
   const pocketEntrySrc = fs.readFileSync(path.join(ROOT, 'app/js/pocket-entry.js'), 'utf8');
   ok(pocketEntrySrc.indexOf('isDevEnabled') < 0, 'pocket-entry.js has no devMode gate');
   const panelsSrc = fs.readFileSync(path.join(ROOT, 'app/js/panels.js'), 'utf8');
-  ok(panelsSrc.indexOf("abbeyroad.pocket.seen") >= 0 && panelsSrc.indexOf("function panelPocket()") >= 0, 'panels.js registers standalone pocket settings with seen gate');
+  ok(panelsSrc.indexOf("abbeyroad.pocket.seen") >= 0 && panelsSrc.indexOf("function panelPocketAppearance()") >= 0, 'panels.js registers standalone pocket settings with seen gate');
   ok(panelsSrc.indexOf("Pocket（仅开发者模式下可见、可用）") < 0, 'pocket removed from panelDev');
 
   // 8. 任务卡片 DDL 徽章独立行 + Android 小组件布局无非法 <View>
   const uiSrc = fs.readFileSync(path.join(ROOT, 'app/js/ui.js'), 'utf8');
-  ok(uiSrc.indexOf('tk-t2tags') >= 0, 'tkTaskLine renders dedicated .tk-t2tags row for DDL/done badges');
+  ok(uiSrc.indexOf('tk-t2inline-tags') >= 0, 'tkTaskLine renders dedicated .tk-t2inline-tags row for DDL/done badges');
   const widgetDir = path.join(ROOT, 'android/res/layout');
   const widgetFiles = fs.readdirSync(widgetDir).filter((f) => f.startsWith('widget_') && f.endsWith('.xml'));
   let badViews = 0;

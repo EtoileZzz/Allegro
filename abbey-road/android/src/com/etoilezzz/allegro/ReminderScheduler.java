@@ -42,21 +42,25 @@ final class ReminderScheduler {
     private static final String TAG = "AbbeyRoadReminder";
 
     static final String ACTION_REMIND = "com.etoilezzz.allegro.action.REMIND";
+    static final String ACTION_SNOOZE = "com.etoilezzz.allegro.action.SNOOZE";
 
     static final String EXTRA_ID = "reminder_id";
     static final String EXTRA_CODE = "reminder_code";
     static final String EXTRA_TITLE = "reminder_title";
     static final String EXTRA_TEXT = "reminder_text";
     static final String EXTRA_AT_MS = "reminder_at_ms";
-    /** 这条提醒该进哪个通知渠道：class / daily（老 payload 没有这个字段，按 class 处理）。 */
+    /** 这条提醒该进哪个通知渠道：urgent / class / daily（老 payload 没有这个字段，按 class 处理）。 */
     static final String EXTRA_CHANNEL = "reminder_channel";
+    static final String EXTRA_TARGET = "reminder_target";
 
     /** 和 ReminderReceiver 的渠道 id 一一对应；这里只存「逻辑名字」，不直接存渠道 id。 */
+    static final String CHANNEL_URGENT = "urgent";
     static final String CHANNEL_CLASS = "class";
     static final String CHANNEL_DAILY = "daily";
 
     private static final String PREFS = "abbeyroad_reminders";
     private static final String KEY_CODES = "codes";
+    private static final String KEY_SNOOZE_CODES = "snooze_codes";
     /** 最后一次成功下发的 JSON：开机后 BootReceiver 靠它把闹钟补回来。 */
     private static final String KEY_LAST_JSON = "reminders.last";
 
@@ -136,6 +140,7 @@ final class ReminderScheduler {
                 if (text == null || "null".equals(text)) { text = ""; }
                 // 老 payload 没有 channel → class；未知值也按 class（保住「课前提醒」的老行为）
                 String channel = normalizeChannel(o.optString("channel", ""));
+                String target = clamp(o.optString("target", ""), 128);
                 String key = (id == null || id.trim().length() == 0) ? ("reminder-" + atMs) : id.trim();
                 int code = key.hashCode();
 
@@ -146,6 +151,7 @@ final class ReminderScheduler {
                 intent.putExtra(EXTRA_TEXT, clamp(text, 800));
                 intent.putExtra(EXTRA_AT_MS, atMs);
                 intent.putExtra(EXTRA_CHANNEL, channel);
+                intent.putExtra(EXTRA_TARGET, target);
 
                 if (setAlarm(ctx, code, atMs, intent)) {
                     codes.add(code);
@@ -173,6 +179,7 @@ final class ReminderScheduler {
         if (ctx == null) { return "error: no context"; }
         try {
             cancelAllInternal(ctx);
+            cancelSnoozesInternal(ctx);
             // 用户主动关掉提醒：存档一起清掉，否则重启后 BootReceiver 会把它们又排回来。
             clearLastJson(ctx);
             return "ok";
@@ -411,10 +418,68 @@ final class ReminderScheduler {
         }
     }
 
-    /** "daily" → daily，其余（含 null / 空 / 未知值）→ class。 */
+    private static void cancelSnoozesInternal(Context ctx) {
+        SharedPreferences sp = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        String raw = sp.getString(KEY_SNOOZE_CODES, "");
+        AlarmManager am = (AlarmManager) ctx.getSystemService(Context.ALARM_SERVICE);
+        if (raw != null && raw.length() > 0) {
+            String[] parts = raw.split(",");
+            for (int i = 0; i < parts.length; i++) {
+                String p = parts[i].trim();
+                if (p.length() == 0) { continue; }
+                try { cancelCode(ctx, am, Integer.parseInt(p)); } catch (Throwable ignored) { }
+            }
+        }
+        sp.edit().remove(KEY_SNOOZE_CODES).apply();
+    }
+
+    private static void recordSnoozeCode(Context ctx, int code) {
+        try {
+            SharedPreferences sp = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+            String raw = sp.getString(KEY_SNOOZE_CODES, "");
+            List<String> list = new ArrayList<String>();
+            if (raw != null && raw.length() > 0) {
+                String[] parts = raw.split(",");
+                for (int i = 0; i < parts.length; i++) {
+                    String p = parts[i].trim();
+                    if (p.length() > 0 && !p.equals(String.valueOf(code))) { list.add(p); }
+                }
+            }
+            list.add(String.valueOf(code));
+            while (list.size() > 32) { list.remove(0); }
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < list.size(); i++) {
+                if (i > 0) { sb.append(','); }
+                sb.append(list.get(i));
+            }
+            sp.edit().putString(KEY_SNOOZE_CODES, sb.toString()).apply();
+        } catch (Throwable ignored) { }
+    }
+
+    /** 通知栏「10 分钟后再响」：独立 requestCode，不进入 KEY_CODES，常规重排不会抹掉，用户总开关关闭时统一取消。 */
+    static boolean scheduleSnooze(Context ctx, String channel, String title, String text, String target, long delayMs) {
+        if (ctx == null) { return false; }
+        long atMs = System.currentTimeMillis() + Math.max(60000L, delayMs);
+        String key = "snooze-" + atMs;
+        int code = key.hashCode();
+        Intent intent = baseIntent(ctx);
+        intent.putExtra(EXTRA_ID, key);
+        intent.putExtra(EXTRA_CODE, code);
+        intent.putExtra(EXTRA_TITLE, clamp(title, 120));
+        intent.putExtra(EXTRA_TEXT, clamp(text, 800));
+        intent.putExtra(EXTRA_AT_MS, atMs);
+        intent.putExtra(EXTRA_CHANNEL, normalizeChannel(channel));
+        intent.putExtra(EXTRA_TARGET, clamp(target, 128));
+        boolean ok = setAlarm(ctx, code, atMs, intent);
+        if (ok) { recordSnoozeCode(ctx, code); }
+        return ok;
+    }
+
+    /** "urgent" → urgent，"daily" → daily，其余（含 null / 空 / 未知值）→ class。 */
     private static String normalizeChannel(String raw) {
         if (raw == null) { return CHANNEL_CLASS; }
         String v = raw.trim().toLowerCase(Locale.US);
+        if (CHANNEL_URGENT.equals(v)) { return CHANNEL_URGENT; }
         return CHANNEL_DAILY.equals(v) ? CHANNEL_DAILY : CHANNEL_CLASS;
     }
 

@@ -3,6 +3,8 @@
 代码在 `abbey-road/`。交付物（APK / EXE / src.zip）从 `abbey-road/dist/` 出，签名密钥在
 `_build/allegro.keystore`（口令只在 `abbey-road/android/build.local.ps1`，**永远不要**让它进任何压缩包）。
 
+**改动或新增任何前端 UI / 弹窗 / 动效前，必须先阅读根目录 [DESIGN.md](DESIGN.md)**，所有尺寸、动效、表单控件与减噪规范均以该文件为准。（Whisper、Pocket 等独立风格外挂功能可不套用主应用规范，但须参考各自模块规范，无法完全确定时先询问用户。）
+
 ## 交差前精简分级验证（默认只跑最小集合）
 
 1. **日常改动（默认只跑这一项，约 2 秒）**：
@@ -38,6 +40,7 @@
 | 覆盖层（fixed overlay）自己吃返回键 | `AR.Whisper.handleBack()` + `boot.js` 里最先判断；`verify-whisper-e2e.js` 的两条返回用例 |
 | 删重复函数前先确认没把隔壁函数一起删掉 | `verify-whisper-e2e.js` 第一步就查 `__whisper` 是否存在 |
 | src.zip 只从 `make-src-zip.js` 的暂存目录压 | 该脚本会挡私人路径；不要直接压工作目录（曾经把 `build.local.ps1` 压进过公开 release） |
+| 新增/修改 UI、弹窗或动效前必读 `DESIGN.md`，复用统一接口（`fixed: true`、`wrapAccordion/animateAccordion`、`AR.Pickers.enhance`、`pickerTrigger`、`syncSegPill`、自绘勾选框与 `.cm-tag`） | `DESIGN.md` + `verify-compat-static.js` C249 |
 
 ## 后台知识点（踩过的坑）
 

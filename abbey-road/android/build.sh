@@ -8,7 +8,9 @@ REPO_ROOT="$(cd "$PROJ_ROOT/.." && pwd)"
 APP_DIR="$PROJ_ROOT/app"
 DIST_DIR="$PROJ_ROOT/dist"
 
-if [ -z "${JAVA_HOME:-}" ] && [ -d "$HOME/.allegro-toolchain/jdk17/Contents/Home" ]; then
+if [ -n "${ALLEGRO_JAVA_HOME:-}" ]; then
+  export JAVA_HOME="$ALLEGRO_JAVA_HOME"
+elif [ -d "$HOME/.allegro-toolchain/jdk17/Contents/Home" ]; then
   export JAVA_HOME="$HOME/.allegro-toolchain/jdk17/Contents/Home"
 fi
 if [ -z "${ANDROID_SDK_ROOT:-}" ] && [ -d "$HOME/.allegro-toolchain/android-sdk" ]; then

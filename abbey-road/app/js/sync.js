@@ -239,13 +239,39 @@
    * 只比会同步的数据部分（不含 settings）：指纹没变 = 这次保存只动了设置，
    * 那就没必要发请求（以前每改一个设置都会 GET+PUT、rev+1、还弹 toast）。
    */
+  function visionSyncSig() {
+    if (cfg.scope === 'data') { return ''; }
+    try { return (AR.Vision && AR.Vision.syncSig) ? AR.Vision.syncSig() : ''; } catch (e) { return ''; }
+  }
+  function stripAndMergeVision(remoteState) {
+    if (!remoteState || typeof remoteState !== 'object') { return remoteState; }
+    var vCfg = remoteState._visionCfg;
+    if (cfg.scope !== 'data' && vCfg && AR.Vision && AR.Vision.mergeFromSync) {
+      try { AR.Vision.mergeFromSync(vCfg); } catch (eV) { }
+    }
+    var copy = {};
+    for (var k in remoteState) {
+      if (Object.prototype.hasOwnProperty.call(remoteState, k) && k !== '_visionCfg') {
+        copy[k] = remoteState[k];
+      }
+    }
+    return copy;
+  }
   function localDataSig() {
-    try { return (AR.Store && AR.Store.dataSig) ? AR.Store.dataSig() : ''; } catch (e) { return ''; }
+    try {
+      var base = (AR.Store && AR.Store.dataSig) ? AR.Store.dataSig() : '';
+      var vs = visionSyncSig();
+      return vs ? (base + '|V:' + vs) : base;
+    } catch (e) { return ''; }
   }
   function localContentSig() {
     try {
+      var vs = visionSyncSig();
       if (cfg.scope === 'data') { return localDataSig(); }
-      if (AR.Store && AR.Store.fullSig) { return AR.Store.fullSig(); }
+      if (AR.Store && AR.Store.fullSig) {
+        var fs = AR.Store.fullSig();
+        return vs ? (fs + '|V:' + vs) : fs;
+      }
       if (AR.Store && AR.Store.exportPayload) {
         var p = AR.Store.exportPayload();
         if (p && typeof p === 'object') {
@@ -253,7 +279,8 @@
           delete p.exportedAt;
           delete p.appVersion;
         }
-        return JSON.stringify(p || {});
+        var raw = JSON.stringify(p || {});
+        return vs ? (raw + '|V:' + vs) : raw;
       }
     } catch (e) { }
     return '';
@@ -402,6 +429,7 @@
     if (!remoteState || typeof remoteState !== 'object') { return; }
     run.cloudSettings = remoteState.settings ? cloneJSON(remoteState.settings) : {};
     run.cloudSettingsMeta = remoteState.settingsMeta ? cloneJSON(remoteState.settingsMeta) : {};
+    run.cloudVisionCfg = remoteState._visionCfg ? cloneJSON(remoteState._visionCfg) : null;
   }
 
   /**
@@ -474,7 +502,7 @@
             return recP.then(function () {
               applying = true;
               try {
-                AR.Store.replaceFromRemote(remoteState, { overwriteSettings: ovSettings });
+                AR.Store.replaceFromRemote(stripAndMergeVision(remoteState), { overwriteSettings: ovSettings });
               } finally {
                 applying = false;
               }
@@ -551,13 +579,14 @@
   /** 把远端状态合进本机（不推送） */
   function applyRemote(remoteState, rev) {
     /* v0.5.1「仅数据」范围：不把对方的个性化设置合进来 */
+    var cleanRemote = stripAndMergeVision(remoteState);
     var opts = {
       mergeSettings: cfg.scope !== 'data',
       lastSyncAt: Number(run.lastSyncAt) || 0
     };
-    var plan = AR.Store.planMerge(remoteState, opts);
+    var plan = AR.Store.planMerge(cleanRemote, opts);
     applying = true;
-    try { AR.Store.applyMerge(remoteState, opts); } finally { applying = false; }
+    try { AR.Store.applyMerge(cleanRemote, opts); } finally { applying = false; }
     try {
       if (AR.WidgetData && AR.WidgetData.sync) { AR.WidgetData.sync(true); }
       if (AR.Panels && AR.Panels.syncWidgetAppearance) { AR.Panels.syncWidgetAppearance(); }
@@ -600,6 +629,22 @@
           run.cloudSettings = cloneJSON(payload.settings || {});
           run.cloudSettingsMeta = cloneJSON(payload.settingsMeta || {});
         }
+        var clearCloudVision = false;
+        if (cfg.scope === 'data') {
+          if (run.cloudVisionCfg) { payload._visionCfg = cloneJSON(run.cloudVisionCfg); }
+        } else if (AR.Vision && AR.Vision.exportForSync) {
+          var vEx = AR.Vision.exportForSync();
+          if (vEx) {
+            payload._visionCfg = vEx;
+            run.cloudVisionCfg = cloneJSON(vEx);
+          } else if (AR.Vision.isSyncOptOut && AR.Vision.isSyncOptOut()) {
+            clearCloudVision = true;
+          } else if (run.cloudVisionCfg) {
+            payload._visionCfg = cloneJSON(run.cloudVisionCfg);
+          }
+        } else if (run.cloudVisionCfg) {
+          payload._visionCfg = cloneJSON(run.cloudVisionCfg);
+        }
         return encryptState(key, payload, matchRev + 1).then(function (env) {
           var envelope = JSON.stringify(env);
           if (envelope.length > MAX_ENVELOPE) {
@@ -609,6 +654,7 @@
           }
           return apiCall('PUT', '/state', { envelope: envelope }, matchRev, { keepalive: !!opts.keepalive }).then(function (res) {
             if (res.status === 200) {
+              if (clearCloudVision) { run.cloudVisionCfg = null; }
               if (cfg.scope === 'data') {
                 run.cloudSettings = keepSettings ? cloneJSON(keepSettings) : {};
                 run.cloudSettingsMeta = keepSettingsMeta ? cloneJSON(keepSettingsMeta) : {};
@@ -748,6 +794,18 @@
     scheduleDebouncedPush();
   }
 
+  /** 识图接口配置改动（勾选了随云同步加密同步或主动关闭同步时触发） */
+  function onVisionChange() {
+    if (cfg.scope === 'data') { return; }
+    saveGen++;
+    if (!isConfigured() || cfg.syncConfigEnabled === false) { return; }
+    var mode = cfg.autoMode || 'open';
+    if (mode === 'off') { return; }
+    run.dirty = true;
+    writeJSON(RUN_KEY, run);
+    scheduleDebouncedPush();
+  }
+
   /** 打开 App / 回到前台：按频率决定要不要拉一次 */
   function maybeAuto() {
     if (!isConfigured() || cfg.syncConfigEnabled === false) { return Promise.resolve(null); }
@@ -819,9 +877,10 @@
       return ensureKey(parsed).then(function (key) {
         return decryptEnvelope(key, parsed).then(function (remoteState) {
           /* v0.5.2：回滚也要遵守同步范围 —— 仅数据模式下别把旧设置合进来 */
+          var cleanRemote = stripAndMergeVision(remoteState);
           var opts = { preferIncoming: true, mergeSettings: cfg.scope !== 'data' };
-          var plan = AR.Store.planMerge(remoteState, opts);
-          AR.Store.applyMerge(remoteState, opts);
+          var plan = AR.Store.planMerge(cleanRemote, opts);
+          AR.Store.applyMerge(cleanRemote, opts);
           return {
             rev: Number(rev), conflicts: (plan.conflicts || []).length,
             added: (plan.additions || []).length, updated: (plan.updates || []).length
@@ -1171,7 +1230,7 @@
     syncNow: syncNow, pullOnly: pullOnly, pullOverwrite: pullOverwrite, overwriteCloud: overwriteCloud,
     listHistory: listHistory, restoreRev: restoreRev, ping: ping,
     /* 自动 */
-    maybeAuto: maybeAuto, onLocalSave: onLocalSave, flushPending: flushPending,
+    maybeAuto: maybeAuto, onLocalSave: onLocalSave, onVisionChange: onVisionChange, flushPending: flushPending,
     /* 状态/订阅 */
     status: status, onChange: onChange,
     /* 测试用 */

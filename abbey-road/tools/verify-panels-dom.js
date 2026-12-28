@@ -333,26 +333,27 @@ function triggerInput(inp, val) {
   const env = bootPanels({ platform: 'windows' });
   const st = env.AR.Store.get();
   st.settings.notifications.enabled = false;
-  st.settings.notifications.daily = { enabled: true, times: ['21:00'] };
+  st.settings.notifications.daily = { enabled: false, times: ['21:00'] };
   env.AR.Store.save(true);
 
   env.AR.Panels.renderSettings();
-  env.dom.document.querySelector('#set-course .set-cat-head').click();
+  env.dom.document.querySelector('#set-notify .set-cat-head').click();
   const grid = env.dom.grid;
 
-  const classSw = findRowSwitch(grid, '课前提醒');
-  ok('P1 panelNotify 能渲染课前提醒开关', !!classSw);
-  if (classSw) {
+  const masterSw = findRowSwitch(grid, '开启提醒');
+  ok('P1 panelNotify 能渲染开启提醒总开关', !!masterSw);
+  if (masterSw) {
     env.remCalls.length = 0;
-    triggerChange(classSw, true);
-    ok('P2 打开「课前提醒」调用 enable() 并触发 sync(true)',
+    triggerChange(masterSw, true);
+    ok('P2 打开「开启提醒」调用 enable() 并触发 sync(true)',
       env.remCalls.indexOf('enable') >= 0 && env.remCalls.indexOf('sync(true)') >= 0,
       JSON.stringify(env.remCalls));
 
+    const dailySw = findRowSwitch(grid, '每日提醒');
     env.remCalls.length = 0;
-    triggerChange(classSw, false);
-    ok('P3 仅关闭「课前提醒」（每日提醒仍开）调 sync(true) 而不误调 cancel()',
-      env.remCalls.indexOf('sync(true)') >= 0 && env.remCalls.indexOf('cancel') < 0,
+    if (dailySw) { triggerChange(dailySw, false); }
+    ok('P3 仅关闭「每日提醒」（课前提醒仍开）调 sync() 而不误调 cancel()',
+      !!dailySw && env.remCalls.some((c) => c.indexOf('sync') === 0) && env.remCalls.indexOf('cancel') < 0,
       JSON.stringify(env.remCalls));
   }
 
@@ -366,15 +367,15 @@ function triggerInput(inp, val) {
     return env.remCalls.some((c) => c.indexOf('sync') === 0);
   })(), JSON.stringify(env.remCalls));
 
-  /* 全关时调 cancel() */
-  st.settings.notifications.daily.enabled = false;
+  /* 关闭总开关时调 cancel() */
+  st.settings.notifications.daily.enabled = true;
   st.settings.notifications.enabled = true;
   env.AR.Store.save(true);
   env.AR.Panels.renderSettings();
-  const classSw2 = findRowSwitch(grid, '课前提醒');
+  const masterSw2 = findRowSwitch(grid, '开启提醒');
   env.remCalls.length = 0;
-  triggerChange(classSw2, false);
-  ok('P5 课前与每日均关闭时调 AR.Reminders.cancel()',
+  triggerChange(masterSw2, false);
+  ok('P5 关闭「开启提醒」总开关时调 AR.Reminders.cancel()',
     env.remCalls.indexOf('cancel') >= 0, JSON.stringify(env.remCalls));
 }
 
@@ -382,7 +383,7 @@ function triggerInput(inp, val) {
 {
   const envW = bootPanels({ platform: 'windows' });
   envW.AR.Panels.renderSettings();
-  envW.dom.document.querySelector('#set-course .set-cat-head').click();
+  envW.dom.document.querySelector('#set-notify .set-cat-head').click();
   const notifyHtml = textOf(envW.dom.grid);
   const jumpBtn = envW.dom.document.getElementById('notifDiagJump');
   ok('P6 panelNotify 不直接含诊断区（决策 B），底部有 #notifDiagJump 跳转按钮',

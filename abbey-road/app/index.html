@@ -7,8 +7,8 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
 <title>Allegro · 课表与日程</title>
-<link rel="stylesheet" href="css/tokens.css?v=0.5.9a">
-<link rel="stylesheet" href="css/app.css?v=0.5.9a">
+<link rel="stylesheet" href="css/tokens.css?v=0.6.0">
+<link rel="stylesheet" href="css/app.css?v=0.6.0">
 </head>
 <body data-theme="light" data-platform="web" data-preset="dual-horizontal" data-focus="off" data-bg="plain">
 
@@ -148,6 +148,9 @@
         <div class="head-left">
           <h1 class="view-title">导入</h1>
         </div>
+        <div class="head-right">
+          <button class="chip-btn" id="btnImportEvents" type="button">批量加日程</button>
+        </div>
       </header>
 
       <div class="pane-scroll">
@@ -219,6 +222,7 @@
 课程名 ｜ 星期 ｜ 节次 ｜ 周次 ｜ 地点 ｜ 老师 ｜ 备注
 例：高等数学 ｜ 周一 ｜ 1-2 ｜ 1-16 ｜ XX大学 信息楼305 ｜ 张三 ｜ 需带教材
 缺的字段直接空着或用 - ，顺序不能乱；调课另起一行：调课 ｜ 高等数学 ｜ 2026-10-08 ｜ 周四 ｜ 1-2 ｜ XX大学信息楼201 ｜ 国庆调休</div>
+          <div id="mdVisionBar" hidden></div>
           <div class="row gap">
             <button class="btn" id="btnPickMd" type="button">选择 .md / .txt 文件</button>
             <button class="btn" id="btnDemoMd" type="button">填入示例文本</button>
@@ -298,13 +302,15 @@
               <span class="pick-slot" data-pick="evType"></span></div>
             <div class="field"><label class="field-label">标题 *</label>
               <input class="input" id="evTitle" placeholder="高等数学 期中考试"></div>
-            <div class="field"><label class="field-label">日期 *</label>
-              <input class="input" id="evDate" type="date"></div>
+            <div class="field"><label class="field-label">开始日期 *</label>
+              <input class="input" id="evDate" type="date" data-dt-range-peer="evEndDate" data-dt-range-side="start"></div>
+            <div class="field"><label class="field-label">结束日期</label>
+              <input class="input" id="evEndDate" type="date" data-dt-range-peer="evDate" data-dt-range-side="end" data-dt-clear="1" data-dt-placeholder="同开始日"></div>
             <div class="field"><label class="field-label">时间</label>
               <div class="row gap" style="align-items:center">
-                <input class="input" id="evStart" type="time">
+                <input class="input" id="evStart" type="time" data-dt-clear="1" data-dt-placeholder="开始">
                 <span class="muted">到</span>
-                <input class="input" id="evEnd" type="time">
+                <input class="input" id="evEnd" type="time" data-dt-clear="1" data-dt-placeholder="结束">
               </div></div>
             <div class="field"><label class="field-label">地点</label>
               <input class="input" id="evPlace" placeholder="XX大学 信息楼305"></div>
@@ -381,20 +387,24 @@
 
 <div class="toast-host" id="toastHost" role="status" aria-live="polite"></div>
 
-<script src="js/core.js?v=0.5.9a"></script>
-  <script src="js/bridge.js?v=0.5.9a"></script>
+<script src="js/core.js?v=0.6.0"></script>
+<script src="js/course-edit.js?v=0.6.0"></script>
+  <script src="js/bridge.js?v=0.6.0"></script>
   <!-- 过渡动画注册表：ui.js 里的所有动效都从这里取参数（开发者模式可换样式） -->
-  <script src="js/motion.js?v=0.5.9a"></script>
+  <script src="js/motion.js?v=0.6.0"></script>
   <!-- 课程配色：按文理/公共/体育/水课分色系（设置里可一键应用） -->
-  <script src="js/palette.js?v=0.5.9a"></script>
+  <script src="js/palette.js?v=0.6.0"></script>
   <!-- 课前提醒：算出要排的提醒并整批交给原生（只有 Android 会真的响） -->
-  <script src="js/reminders.js?v=0.5.9a"></script>
-<script src="js/sync.js?v=0.5.9a"></script>
-  <script src="js/ui.js?v=0.5.9a"></script>
-<script src="js/widgetdata.js?v=0.5.9a"></script>
-<script src="js/panels.js?v=0.5.9a"></script>
-  <script src="js/whisper-entry.js?v=0.5.9a"></script>
-  <script src="js/pocket-entry.js?v=0.5.9a" defer></script>
-  <script src="js/boot.js?v=0.5.9a"></script>
+  <script src="js/reminders.js?v=0.6.0"></script>
+<script src="js/vision.js?v=0.6.0"></script>
+<script src="js/event-import.js?v=0.6.0"></script>
+<script src="js/sync.js?v=0.6.0"></script>
+  <script src="js/pickers.js?v=0.6.0"></script>
+  <script src="js/ui.js?v=0.6.0"></script>
+<script src="js/widgetdata.js?v=0.6.0"></script>
+<script src="js/panels.js?v=0.6.0"></script>
+  <script src="js/whisper-entry.js?v=0.6.0"></script>
+  <script src="js/pocket-entry.js?v=0.6.0" defer></script>
+  <script src="js/boot.js?v=0.6.0"></script>
 </body>
 </html>

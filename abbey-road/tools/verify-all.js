@@ -23,10 +23,17 @@ const SCRIPTS = [
 ];
 if (withE2E) { SCRIPTS.push('verify-whisper-e2e.js'); }
 
+let NEED_SQLITE_FLAG = false;
+try { require('node:sqlite'); } catch (e) { NEED_SQLITE_FLAG = true; }
+const SQLITE_SCRIPTS = new Set(['verify-whisper-sync.js', 'verify-pocket-sync.js', 'verify-whisper-e2e.js']);
+
 function runOne(script) {
   return new Promise((resolve) => {
     const t0 = Date.now();
-    const child = cp.spawn(process.execPath, ['tools/' + script], {
+    const args = (NEED_SQLITE_FLAG && SQLITE_SCRIPTS.has(script))
+      ? ['--experimental-sqlite', 'tools/' + script]
+      : ['tools/' + script];
+    const child = cp.spawn(process.execPath, args, {
       cwd: ROOT,
       stdio: ['ignore', 'pipe', 'pipe']
     });

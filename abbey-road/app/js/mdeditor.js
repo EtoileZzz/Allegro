@@ -375,13 +375,14 @@
         bar.innerHTML = '';
       } else {
         bar.hidden = false;
-        var html = TOOLS.map(function (t) {
+        var html = '<div class="md-bar-tools">' + TOOLS.map(function (t) {
           return '<button type="button" data-mdk="' + t.k + '" title="' + escHtml(t.title) + '">' + (t.html || escHtml(t.label)) + '</button>';
         }).join('');
         html += '<button type="button" class="md-util-btn" data-mdk="undo" title="撤销">↺</button>'
-          + '<button type="button" class="md-util-btn" data-mdk="redo" title="重做">↻</button>';
+          + '<button type="button" class="md-util-btn" data-mdk="redo" title="重做">↻</button></div>';
         if (prev && renderHtml) {
-          html += '<button type="button" class="md-prev-btn" data-mdk="preview">预览</button>';
+          html += '<span class="md-bar-sep" aria-hidden="true"></span>'
+            + '<button type="button" class="md-prev-btn" data-mdk="preview">预览</button>';
         }
         bar.innerHTML = html;
         bar.addEventListener('mousedown', onBarMouseDown);

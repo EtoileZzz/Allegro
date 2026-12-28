@@ -1,18 +1,20 @@
 /* ──────────────────────────────────────────────────────────────
-   Allegro · 提醒调度（真实系统通知）
+   Allegro · 提醒调度（真实系统通知 + 可选 AI 安排）
 
-   v0.5.1 起支持四类提醒，合并成一个数组下发，原生不关心来源：
-     ① 课程提醒    —— 每门课可单独设提前量（-1 = 关闭）
-     ② 每日定时    —— 每天 1~4 个时间点，汇总今天还差多少
+   支持四类来源，合并成一个数组下发，原生按 channel 分三级渠道：
+     ① 课程提醒    —— 每门课可单独设提前量（-1 = 关闭），支持同教室连堂合并
+     ② 每日定时    —— 每天 1~4 个时间点，汇总 / 按类型 / 每条单独
      ③ 任务专属    —— 某个任务单独的时间点（单任务卡）
-     ④ 作业到期    —— 旧作业条目（带日期）到期前 N 小时
+     ④ 作业提醒    —— 作业从布置日起每天提醒，直到勾掉
+     ⑤ 日程与考试  —— 考试/星标走 urgent 渠道并支持前晚预告，单条可覆盖提前量
 
-   分工：
-     · 本文件只做纯计算 + 一次下发给 AR.Bridge.scheduleReminders
-     · 原生侧负责权限、渠道、闹钟、点开跳转
-     · 排程范围：未来 7 天（重启后系统清空闹钟，开机广播会重新拉起）
+   AI 协同（仅开发者模式开启 AI 接口后生效）：
+     · 变动后防抖 10s 打包近场（默认 48h）+ 远期重要事项（默认 30 天）发 1 次文本请求
+     · 返回结果校验通过后缓存到本地，并与第 3–N 天本地硬提醒无缝拼接
+     · 断网 / 报错 / 未配置 AI 时自动回退本地排程，绝不漏响
+     · 严格隔离隐私：绝不读取或发送 Whisper 加密日记与 Pocket 私人内容
 
-   注意：只有 Android 才有这套桥；Windows / 纯网页静默跳过。
+   严格 ES5（兼容旧 Android WebView）。
    ────────────────────────────────────────────────────────────── */
 
 (function () {
@@ -20,41 +22,245 @@
 
   var DAYS_AHEAD = 7;
   var DEBOUNCE_MS = 600;
+  var AI_DEBOUNCE_MS = 10000;
   var MAX_ENTRIES = 512;
   var MIN_LEAD_MS = 30 * 1000;
   var MAX_DAILY_TIMES = 4;
-  var DEFAULT_DUE_HOURS = 24;
   var MAX_PAYLOAD_BYTES = 220 * 1024;
   var PERM_WARN_KEY = 'allegro.reminders.permWarnAt.v1';
   var PERM_WARN_COOLDOWN_MS = 6 * 3600 * 1000;
 
+  var FIRED_KEY = 'allegro.reminders.fired.v1';
+  var FIRED_KEEP_MS = 3 * 86400000;
+  var LEDGER_KEY = 'allegro.reminders.ledger.v1';
+  var RECENT_COPY_KEY = 'allegro.reminders.recentCopy.v1';
+  var LAST_SCHED_KEY = 'allegro.reminders.lastsched.v1';
+  var AI_CACHE_KEY = 'allegro.reminders.aiCache.v1';
+  var AI_CACHE_MAX_AGE_MS = 24 * 3600 * 1000;
+  var AI_FAIL_COOLDOWN_MS = 120 * 1000;
+
   var timer = null;
-  var lastResult = '';        // 上一次 scheduleReminders 的原生返回值
+  var aiTimer = null;
+  var aiInFlight = false;
+  var aiDirty = false;
+  var aiFailUntil = 0;
+  var lastAiError = '';
+  var lastResult = '';
   var lastResultAt = 0;
   var lastErrToastMsg = '';
   var lastErrToastAt = 0;
-  var tickTimer = null;            // Windows：前台轮询（Android 用系统闹钟，不需要）
-  var FIRED_KEY = 'allegro.reminders.fired.v1';
-  var FIRED_KEEP_MS = 3 * 86400000;
+  var tickTimer = null;
 
-  /** 读「已弹过」的记录（只留最近 3 天，防存档无限涨） */
-  function loadFired() {
+  /* ── 三套 soul.md / context.md 预设（定位 + 写法 + 禁止 + 示例） ── */
+  var PRESET_DOCS = {
+    concise: {
+      soul: [
+        '# 提醒写法：精简',
+        '',
+        '## 定位',
+        '只给行动需要的事实，像一块干净的指示牌。',
+        '',
+        '## 写法',
+        '- 标题 12 字以内，直接写「时间 + 事项」或「事项 + 倒计时」。',
+        '- 正文一行写完，用 · 分隔地点、要带的物品或截止时间。',
+        '- 没有补充信息就留短，绝不为了凑字数硬写；课名可自然简称（高数/大物/史纲）。',
+        '',
+        '## 禁止',
+        '- 不打招呼、不鼓励、不叮嘱。',
+        '- 不用感叹号、emoji、波浪号和语气词。'
+      ].join('\n'),
+      context: ''
+    },
+    natural: {
+      soul: [
+        '# 提醒写法：自然',
+        '',
+        '## 定位',
+        '像熟人顺手发的一条微信短消息：短、准、松弛，不端着也不像客服。',
+        '',
+        '## 写法',
+        '- 事实优先，时间地点一眼看清，别绕弯。',
+        '- 打破固定模板：不要每条都写成「A · B。C。」；可以是一个词组、半句话，或标题正文自然接成一句。',
+        '- 没必要凑字数，没话可补就直接停；自然简称僵硬的公文课名（如高数、大物、史纲）。',
+        '- 只有连堂、跨教学区换楼、考试逼近这类真实摩擦才顺带提一嘴；平时日程说完就走。',
+        '- 同一件连续几天无变化的重复小事直接跳过或换短说法，别每条都播报「2/3」「还差 1 次」。',
+        '',
+        '## 禁止',
+        '- 不要客服套话和 AI 叮嘱（如「早安」「收尾」「稳住状态」「换换脑子」「按节奏来」「提前出门更从容」「辛苦了」「加油」）。',
+        '- 不用感叹号、emoji、波浪号。',
+        '- 标题 12 字以内，正文 34 字以内。'
+      ].join('\n'),
+      context: ''
+    },
+    warm: {
+      soul: [
+        '# 提醒写法：温暖',
+        '',
+        '## 定位',
+        '陪用户一起过日常的温暖伙伴，在手机通知栏里跟他打招呼——有体温、会用「早安」「我们」「走吧」「一起」这样自然的口语，但不腻歪、不说教、不像客服。',
+        '',
+        '## 写法',
+        '- 用完整、顺口的句子说话，别用「·」把信息切碎成表格。',
+        '- 标题一眼看清是什么事（如早八连堂、下午跨楼、明天考试），正文顺着说一句真话。',
+        '- 会结合上下文接话：早八就叫他一起出门，跨楼赶课就念叨一句别磨蹭，离期末只剩几天就轻轻提一嘴，忙完一天或考前就催他早点歇着。',
+        '- 语气要有呼吸和变化，别每条都套同一个开头或结尾（不要每条结尾都加「记得喝水」「注意休息」）。',
+        '- 同一件小事不用反复播报「2/3」「还差 1 次」，最多挑一次温和提一下。',
+        '- 把僵硬的课程全称自然说成简称（如高数、大物、史纲）。',
+        '',
+        '## 禁止',
+        '- 不要油腻撒娇、过度热情或角色扮演（不要「宝宝」「摸摸头」「贴贴」「加油鸭」「元气满满」「冲呀」「一切都会好的」）。',
+        '- 标题 15 字以内，正文 48 字以内，一眼能读完。'
+      ].join('\n'),
+      context: ''
+    }
+  };
+
+  /* ── 本地存储辅助 ── */
+  function loadJson(key, fallback) {
     try {
-      var raw = localStorage.getItem(FIRED_KEY);
-      var o = raw ? JSON.parse(raw) : {};
-      var now = Date.now();
-      var cut = now - FIRED_KEEP_MS;
-      var out = {};
-      for (var k in o) {
-        if (Object.prototype.hasOwnProperty.call(o, k) && Number(o[k]) > cut) { out[k] = Number(o[k]); }
-      }
-      return out;
-    } catch (e) { return {}; }
+      var raw = localStorage.getItem(key);
+      if (!raw) { return fallback; }
+      var parsed = JSON.parse(raw);
+      return parsed == null ? fallback : parsed;
+    } catch (e) { return fallback; }
   }
-  function saveFired(o) {
-    try { localStorage.setItem(FIRED_KEY, JSON.stringify(o)); } catch (e) { }
+  function saveJson(key, val) {
+    try { localStorage.setItem(key, JSON.stringify(val)); } catch (e) { }
   }
 
+  function loadFired() {
+    var o = loadJson(FIRED_KEY, {});
+    var cut = Date.now() - FIRED_KEEP_MS;
+    var out = {};
+    for (var k in o) {
+      if (Object.prototype.hasOwnProperty.call(o, k) && Number(o[k]) > cut) { out[k] = Number(o[k]); }
+    }
+    return out;
+  }
+  function saveFired(o) { saveJson(FIRED_KEY, o); }
+
+  function loadLedger() {
+    var o = loadJson(LEDGER_KEY, {});
+    var cut = Date.now() - FIRED_KEEP_MS;
+    var out = {};
+    for (var k in o) {
+      if (Object.prototype.hasOwnProperty.call(o, k) && o[k]) {
+        var keepUntil = Math.max(Number(o[k].at) || 0, Number(o[k].eventAtMs) || 0);
+        if (keepUntil > cut) { out[k] = o[k]; }
+      }
+    }
+    return out;
+  }
+  function saveLedger(o) { saveJson(LEDGER_KEY, o); }
+
+  function loadRecentCopy() {
+    var arr = loadJson(RECENT_COPY_KEY, []);
+    return Array.isArray(arr) ? arr : [];
+  }
+  function pushRecentCopy(title, text) {
+    if (!title && !text) { return; }
+    var arr = loadRecentCopy();
+    var tStr = String(title || '');
+    var xStr = String(text || '');
+    for (var i = arr.length - 1; i >= Math.max(0, arr.length - 4); i--) {
+      if (arr[i] && arr[i].title === tStr && arr[i].text === xStr) { return; }
+    }
+    arr.push({ title: tStr, text: xStr, at: Date.now() });
+    if (arr.length > 12) { arr = arr.slice(arr.length - 12); }
+    saveJson(RECENT_COPY_KEY, arr);
+  }
+  function harvestDeliveredRecentCopy(nowMs) {
+    var snap = loadJson(LAST_SCHED_KEY, null);
+    if (!Array.isArray(snap) || !snap.length) { return; }
+    var tNow = Number(nowMs) || Date.now();
+    var floor = tNow - 86400000;
+    var remaining = [];
+    var changed = false;
+    for (var i = 0; i < snap.length; i++) {
+      var it = snap[i];
+      if (!it || !it.atMs) { changed = true; continue; }
+      if (it.atMs <= tNow && it.atMs >= floor) {
+        pushRecentCopy(it.title, it.text);
+        changed = true;
+      } else if (it.atMs > tNow) {
+        remaining.push(it);
+      } else {
+        changed = true;
+      }
+    }
+    if (changed) { saveJson(LAST_SCHED_KEY, remaining); }
+  }
+
+  function loadAiCache() {
+    var o = loadJson(AI_CACHE_KEY, null);
+    if (!o || typeof o !== 'object' || !Array.isArray(o.items)) { return null; }
+    return o;
+  }
+  function saveAiCache(o) { saveJson(AI_CACHE_KEY, o); }
+
+  function skipSource(sourceKey, eventAtMs, reason) {
+    if (!sourceKey) { return; }
+    var l = loadLedger();
+    l[sourceKey] = { at: Date.now(), eventAtMs: Number(eventAtMs) || 0, reason: String(reason || '已跳过') };
+    saveLedger(l);
+  }
+  function unskipSource(sourceKey) {
+    if (!sourceKey) { return; }
+    var l = loadLedger();
+    if (Object.prototype.hasOwnProperty.call(l, sourceKey)) {
+      delete l[sourceKey];
+      saveLedger(l);
+    }
+  }
+  function skipItem(item, reason) {
+    if (!item) { return; }
+    var l = loadLedger();
+    var nowT = Date.now();
+    var rStr = String(reason || '已跳过');
+    if (Array.isArray(item._mergedKeys) && item._mergedKeys.length) {
+      for (var i = 0; i < item._mergedKeys.length; i++) {
+        var mk = item._mergedKeys[i];
+        if (mk && mk.sourceKey) {
+          l[mk.sourceKey] = { at: nowT, eventAtMs: Number(mk.eventAtMs) || 0, reason: rStr };
+        }
+      }
+    } else {
+      var sk = item.sourceKey || item.id;
+      if (!sk) { return; }
+      l[sk] = { at: nowT, eventAtMs: Number(item.eventStartMs || item.atMs) || 0, reason: rStr };
+    }
+    saveLedger(l);
+  }
+  function unskipItem(item) {
+    if (!item) { return; }
+    var l = loadLedger();
+    var changed = false;
+    if (Array.isArray(item._mergedKeys) && item._mergedKeys.length) {
+      for (var i = 0; i < item._mergedKeys.length; i++) {
+        var mk = item._mergedKeys[i];
+        if (mk && mk.sourceKey && Object.prototype.hasOwnProperty.call(l, mk.sourceKey)) {
+          delete l[mk.sourceKey];
+          changed = true;
+        }
+      }
+    } else {
+      var sk = item.sourceKey || item.id;
+      if (sk && Object.prototype.hasOwnProperty.call(l, sk)) {
+        delete l[sk];
+        changed = true;
+      }
+    }
+    if (changed) { saveLedger(l); }
+  }
+  function clearSkipLedger() {
+    try { localStorage.removeItem(LEDGER_KEY); } catch (e) { }
+  }
+  function clearLedger() {
+    clearSkipLedger();
+    try { localStorage.removeItem(FIRED_KEY); } catch (e2) { }
+  }
+
+  /* ── 设置读取 ── */
   function notifSettings() {
     try {
       var s = AR.Store.get();
@@ -68,7 +274,36 @@
     try {
       if (AR.Store.notifDaily) { return AR.Store.notifDaily(); }
     } catch (e) { }
-    return { enabled: false, times: [], mode: 'pending', skipWhenDone: true, includeEvents: true, weekdaysOnly: false };
+    return {
+      enabled: false, times: [], mode: 'pending', skipWhenDone: true, includeEvents: true,
+      weekdaysOnly: false, eventReminders: true, quietEnabled: true,
+      quietStart: '23:00', quietEnd: '07:30', quietPierce: true
+    };
+  }
+
+  function smartCfg() {
+    try {
+      if (AR.Store.notifSmart) { return AR.Store.notifSmart(); }
+    } catch (e) { }
+    return {
+      aiEnabled: true, mode: 'full', tone: 'natural', lastPreset: 'natural',
+      prefText: '', soulMd: '', contextMd: '', refreshPolicy: 'onChange', thinkingLevel: 'auto',
+      nearHours: 48, radarDays: 30, radarExam: true, radarLongTask: true, relayDays: 7,
+      mergeConsec: true, mergeWinMin: 15, antiRepeatKeep: 5,
+      scopeClass: true, scopeEvent: true, scopeHw: true, scopeTask: true
+    };
+  }
+
+  function getActiveSoulMd() {
+    var sm = smartCfg();
+    if (sm.tone === 'custom' && sm.soulMd) { return sm.soulMd; }
+    var p = PRESET_DOCS[sm.tone] || PRESET_DOCS[sm.lastPreset] || PRESET_DOCS.natural;
+    return p.soul;
+  }
+
+  function getActiveContextMd() {
+    var sm = smartCfg();
+    return String(sm.contextMd || '');
   }
 
   function anyEnabled() { return enabled() || dailyCfg().enabled; }
@@ -79,7 +314,6 @@
     return Math.max(5, Math.min(60, Math.round(n)));
   }
 
-  /** 'HH:MM' → 当天 epoch 毫秒；解析失败返回 0 */
   function msOf(day, hm) {
     if (!day || !hm) { return 0; }
     var m = /^(\d{1,2}):(\d{2})$/.exec(String(hm));
@@ -91,7 +325,6 @@
 
   function pad2(n) { return n < 10 ? '0' + n : String(n); }
 
-  /** 时间点规范化：去重、排序、最多 MAX_DAILY_TIMES 个 */
   function normTimes(list) {
     var out = [], seen = {};
     var arr = Array.isArray(list) ? list : [];
@@ -109,7 +342,12 @@
     return out.slice(0, MAX_DAILY_TIMES);
   }
 
-  /** 任务是否「有计划」（有目标或有节奏）—— 用于「没有计划的任务是否通知」 */
+  function hmToMin(hm) {
+    var m = /^(\d{1,2}):(\d{2})$/.exec(String(hm || ''));
+    if (!m) { return -1; }
+    return Number(m[1]) * 60 + Number(m[2]);
+  }
+
   function isPlannedTask(t) {
     if (!t) { return false; }
     if (t.goal && Number(t.goal.target) > 0) { return true; }
@@ -117,15 +355,6 @@
     return !!c.type && c.type !== 'unlimited';
   }
 
-  /**
-   * 某任务在某天的进度（v0.5.1c 修正口径）。
-   *
-   * 以前分母取的是「当天要做几次」，于是「目标 30 页、每天 1 次」会显示 0/1，
-   * 而且打 1 页就判完成。现在的口径：
-   *   · 周任务 → 本周已完成 / 本周目标
-   *   · 有 goal.target → 当天累计 / 目标量
-   *   · 都没有 → 当天累计 / 当天要求的次数（Infinity 记作 1）
-   */
   function taskProgress(t, day) {
     var key = AR.Util.dateKey(day);
     var sum = 0;
@@ -137,35 +366,25 @@
     if (pr && pr.periodUnit === '本周') {
       var pt = Number(pr.periodGoal) || goalTarget || 1;
       var pd = Number(pr.periodDone) || 0;
-      return { done: pd, target: pt, unit: unit, pending: pd < pt, weekly: true };
+      return { done: pd, target: pt, unit: '次', pending: pd < pt, weekly: true, cumulative: false };
     }
     if (pr && isFinite(pr.required) && Number(pr.required) === 0) {
-      return { done: sum, target: 0, unit: unit, pending: false, weekly: false };
+      return { done: sum, target: 0, unit: unit, pending: false, weekly: false, cumulative: false };
     }
     if (goalTarget > 0) {
-      return { done: sum, target: goalTarget, unit: unit, pending: sum < goalTarget, weekly: false };
+      var cType = (t && t.cadence && t.cadence.type) || '';
+      var isCycleDaily = (cType === 'daily' || cType === 'everyN' || cType === 'weekdays');
+      if (isCycleDaily) {
+        return { done: sum, target: goalTarget, unit: unit, pending: sum < goalTarget, weekly: false, cumulative: false };
+      }
+      var cumDone = (pr && isFinite(pr.total)) ? Number(pr.total) : sum;
+      return { done: cumDone, target: goalTarget, unit: unit, pending: cumDone < goalTarget, weekly: false, cumulative: true };
     }
     var req = (pr && isFinite(pr.required)) ? Number(pr.required) : 1;
     if (!(req > 0)) { req = 1; }
-    return { done: sum, target: req, unit: unit, pending: sum < req, weekly: false };
+    return { done: sum, target: req, unit: unit, pending: sum < req, weekly: false, cumulative: false };
   }
 
-  /** 当天有几条日程 */
-  function dayEventCount(day) {
-    var key = AR.Util.dateKey(day);
-    var s = null;
-    try { s = AR.Store.get(); } catch (e) { return 0; }
-    var list = (s && s.events) || [];
-    var n = 0;
-    for (var i = 0; i < list.length; i++) {
-      var ev = list[i];
-      if (!ev || ev.deletedAt || ev.archived) { continue; }
-      if (String(ev.date || '') === key) { n++; }
-    }
-    return n;
-  }
-
-  /** 当天作业：从布置日起每天提醒，按逾期/今日/更早排序 */
   function assignmentsFor(day) {
     var key = AR.Util.dateKey(day);
     var floorKey = AR.Util.dateKey(AR.Util.addDays(day, -30));
@@ -177,7 +396,7 @@
       if (!a || a.deletedAt || a.done) { continue; }
       var dk = String(a.date || '');
       if (!dk || dk > key || dk < floorKey) { continue; }
-      var due = a.dueDate || '';
+      var due = a.due || a.dueDate || '';
       var overdue = !!(due && due < key);
       var dueToday = !!(due && due === key);
       out.push({
@@ -194,16 +413,14 @@
     return out;
   }
 
-  /** 是否处在夜间免打扰窗口内（默认 23:00–07:30；7:30 整点允许唤醒通过） */
   function inQuietWindow(hmStr, dl) {
     if (!dl || dl.quietEnabled === false) { return false; }
-    var mCur = /^(\d{1,2}):(\d{2})$/.exec(String(hmStr || ''));
-    if (!mCur) { return false; }
-    var curMin = Number(mCur[1]) * 60 + Number(mCur[2]);
-    var ms = /^(\d{1,2}):(\d{2})$/.exec(String(dl.quietStart || '23:00'));
-    var me = /^(\d{1,2}):(\d{2})$/.exec(String(dl.quietEnd || '07:30'));
-    var sMin = ms ? (Number(ms[1]) * 60 + Number(ms[2])) : (23 * 60);
-    var eMin = me ? (Number(me[1]) * 60 + Number(me[2])) : (7 * 60 + 30);
+    var curMin = hmToMin(hmStr);
+    if (curMin < 0) { return false; }
+    var sMin = hmToMin(dl.quietStart || '23:00');
+    var eMin = hmToMin(dl.quietEnd || '07:30');
+    if (sMin < 0) { sMin = 23 * 60; }
+    if (eMin < 0) { eMin = 7 * 60 + 30; }
     if (sMin === eMin) { return false; }
     if (sMin > eMin) { return curMin >= sMin || curMin < eMin; }
     return curMin >= sMin && curMin < eMin;
@@ -220,7 +437,6 @@
     return s.slice(0, Math.max(1, maxLen - 1)) + '…';
   }
 
-  /** 当天的课（真实课程，不是日程） */
   function dayClasses(day) {
     try {
       if (!AR.Schedule || !AR.Schedule.dayItems) { return []; }
@@ -230,7 +446,13 @@
     } catch (e) { return []; }
   }
 
-  /** 当天未归档日程（含星标/类型标记） */
+  function eventEndKey(ev) {
+    var s = String((ev && ev.date) || '');
+    var e = String((ev && ev.endDate) || '');
+    if (/^\d{4}-\d{2}-\d{2}$/.test(e) && e >= s) { return e; }
+    return s;
+  }
+
   function dayEvents(day) {
     var key = AR.Util.dateKey(day);
     var st = null;
@@ -240,11 +462,14 @@
     for (var i = 0; i < list.length; i++) {
       var ev = list[i];
       if (!ev || ev.deletedAt || ev.archived) { continue; }
-      if (String(ev.date || '') !== key) { continue; }
+      var evStartK = String(ev.date || '');
+      if (!evStartK) { continue; }
+      var evEndK = eventEndKey(ev);
+      if (key < evStartK || key > evEndK) { continue; }
       var isExam = (ev.type === 'exam') || (ev.type === 'quiz');
       out.push({
         id: ev.id, text: ev.title || '日程', start: ev.start || '', end: ev.end || '',
-        type: ev.type || '', star: !!ev.star, isExam: isExam, place: ev.location || ''
+        type: ev.type || '', star: !!ev.star, isExam: isExam, place: ev.place || ev.location || ''
       });
     }
     out.sort(function (a, b) {
@@ -255,7 +480,6 @@
     return out;
   }
 
-  /** 当天快照：待办任务（按完成比例升序）/ 已完成数 / 作业 / 课 / 日程 */
   function daySnapshot(day) {
     var dl = dailyCfg();
     var dayKey = AR.Util.dateKey(day);
@@ -277,17 +501,9 @@
       if (!isPlannedTask(t) && !dl.includeUnplanned && !hasUrgentDue) { unplanned++; continue; }
       var pr = taskProgress(t, day);
       var item = {
-        id: t.id,
-        text: t.text || '任务',
-        done: pr.done,
-        target: pr.target,
-        unit: pr.unit,
-        pending: pr.pending,
-        ratio: pr.target > 0 ? (pr.done / pr.target) : 0,
-        due: due,
-        dueOverdue: dueOverdue,
-        dueToday: dueToday,
-        dueTomorrow: dueTomorrow,
+        id: t.id, text: t.text || '任务', done: pr.done, target: pr.target, unit: pr.unit,
+        pending: pr.pending, cumulative: !!pr.cumulative, ratio: pr.target > 0 ? (pr.done / pr.target) : 0,
+        due: due, dueOverdue: dueOverdue, dueToday: dueToday, dueTomorrow: dueTomorrow,
         hasOwnTimes: !!(nf.times && nf.times.length)
       };
       if (pr.pending) { pend.push(item); } else { doneCount++; }
@@ -304,7 +520,6 @@
     };
   }
 
-  /** 「背单词 12/30 页 · 数学 0/3 · 等 5 项」 */
   function linesOf(list, maxN) {
     var parts = [];
     var top = (list || []).filter(function (x) { return !x.hasOwnTimes; });
@@ -317,7 +532,6 @@
     return parts.join(' · ');
   }
 
-  /** 时段感知智能简报生成（早间速览 / 午后推进 / 晚间收尾 + 明日预告） */
   function buildSmartBriefing(hmStr, snap, sharedPend, hw, dl, tomorrowSnap, skipTasks, allDone) {
     var mHm = /^(\d{1,2}):(\d{2})$/.exec(String(hmStr || '08:00'));
     var hmMin = mHm ? (Number(mHm[1]) * 60 + Number(mHm[2])) : 480;
@@ -333,7 +547,6 @@
     var urgentHw = (hw || []).filter(function (h) { return h.overdue || h.dueToday; });
     var urgentTasks = (sharedPend || []).filter(function (t) { return t.dueOverdue || t.dueToday; });
 
-    /* 没大事时按模式静默（晚间若有明日早课仍预报） */
     var tomClasses = (tomorrowSnap && tomorrowSnap.classes) || [];
     var tomExams = ((tomorrowSnap && tomorrowSnap.events) || []).filter(function (e) { return e.isExam || e.star; });
     var hasMorningTomorrow = period === 'evening' && dl.includeEvents && (tomClasses.length > 0 || tomExams.length > 0);
@@ -356,7 +569,7 @@
       if (dl.includeEvents && remClasses.length) {
         var c0 = remClasses[0];
         var loc0 = c0.location && c0.location.raw ? ('(' + clipTxt(c0.location.raw, 10) + ')') : '';
-        bodyParts.push('首节 ' + (c0.start || '') + ' ' + clipTxt(c0.course && c0.course.name, 12) + loc0);
+        bodyParts.push('首节 ' + (c0.start || '') + ' ' + clipTxt(c0.displayName || (c0.course && c0.course.name), 12) + loc0);
       }
       if (exams.length) {
         var e0 = exams[0];
@@ -381,7 +594,7 @@
       if (dl.includeEvents && remClasses.length) {
         var rc0 = remClasses[0];
         var rloc0 = rc0.location && rc0.location.raw ? ('(' + clipTxt(rc0.location.raw, 10) + ')') : '';
-        bodyParts.push((rc0.start || '') + ' ' + clipTxt(rc0.course && rc0.course.name, 12) + rloc0);
+        bodyParts.push((rc0.start || '') + ' ' + clipTxt(rc0.displayName || (rc0.course && rc0.course.name), 12) + rloc0);
       }
       if (!skipTasks && urgentHw.length) {
         bodyParts.push('优先：' + clipTxt(urgentHw[0].text, 14) + (urgentHw[0].overdue ? '(逾期)' : '(今日截止)'));
@@ -417,17 +630,16 @@
         if (tomExams.length) {
           bodyParts.push('明天考试/重点：' + clipTxt(tomExams[0].text, 14) + (tomExams[0].start ? (' ' + tomExams[0].start) : ''));
         } else if (tomClasses.length) {
-          bodyParts.push('明天：' + tomClasses.length + ' 节课（首节 ' + clipTxt(tomClasses[0].course && tomClasses[0].course.name, 10) + '）');
+          bodyParts.push('明天：' + tomClasses.length + ' 节课（首节 ' + clipTxt(tomClasses[0].displayName || (tomClasses[0].course && tomClasses[0].course.name), 10) + '）');
         }
       }
     }
 
     if (!titleParts.length) { titleParts.push('今日简报'); }
-    if (!bodyParts.length) { bodyParts.push(allDone ? '今天已完成所有待办，注意休息' : '保持节奏，一切尽在掌握'); }
+    if (!bodyParts.length) { bodyParts.push(allDone ? '今天已完成所有待办，注意休息' : '保持节奏'); }
     return { title: titleParts.join(' · '), text: bodyParts.slice(0, maxLines).join(' ｜ ') };
   }
 
-  /** 兼容旧接口：面板的「下次提醒」预览用 */
   function summary(day) {
     var dl = dailyCfg();
     var snap = daySnapshot(day);
@@ -442,27 +654,21 @@
     return { title: '今天没有待办', text: '轻松一天', pending: 0, total: snap.doneCount };
   }
 
-  /** 单个任务的进度文案 */
   function taskLine(t, day) {
     var pr = taskProgress(t, day);
     var u = pr.unit ? (' ' + pr.unit) : '';
-    if (!pr.pending) { return '今天已完成 ' + pr.done + '/' + pr.target + u; }
+    var prefix = pr.cumulative ? '累计 ' : '今天 ';
+    if (!pr.pending) { return prefix + '已完成 ' + pr.done + '/' + pr.target + u; }
     var left = pr.target - pr.done;
-    return '今天 ' + pr.done + '/' + pr.target + u + (left > 0 ? (' · 还差 ' + left + u) : '');
+    return prefix + pr.done + '/' + pr.target + u + (left > 0 ? (' · 还差 ' + left + u) : '');
   }
 
-  /** 到期日 23:59 提前 leadHours 小时 */
-  function dueAtMs(dateK, leadHours) {
-    var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(dateK || ''));
-    if (!m) { return 0; }
-    var due = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 23, 59, 0, 0).getTime();
-    if (!isFinite(due)) { return 0; }
-    return due - Math.abs(Number(leadHours) || 0) * 3600000;
+  function normRoom(raw) {
+    return String(raw || '').replace(/\s+/g, '').toLowerCase();
   }
 
   /**
-   * 算出要排的提醒（纯函数，方便测试）。
-   * @returns {Array<{id:string, atMs:number, title:string, text:string, channel:string}>}
+   * 算出本地确定性提醒（纯函数，保留与 verify-reminders.js 的完全兼容）。
    */
   function build(now) {
     var U = AR.Util;
@@ -470,37 +676,68 @@
     var out = [];
     var floor = now.getTime() + MIN_LEAD_MS;
     var dl = dailyCfg();
+    var sm = smartCfg();
     var dailyOn = dl && dl.enabled === true;
-    var classOn = enabled();
+    var classOn = enabled() && sm.scopeClass !== false;
+    var daysAhead = Math.max(3, Math.min(14, Number(sm.relayDays) || DAYS_AHEAD));
+    var pierceQuiet = dl.quietPierce !== false;
 
-    /* ① 课程提醒（带倒计时、调课/连堂标签、关联作业与本次备注） */
+    /* ① 课程提醒（支持同教室连堂合并 + 考试/早课免打扰穿透） */
     if (classOn && AR.Schedule && AR.Schedule.dayItems) {
       var sem = null;
       try { sem = AR.Store.currentSemester(); } catch (e) { }
       var defLead = leadMinutes();
       var allPendHw = [];
       try { allPendHw = assignmentsFor(U.startOfDay(now)); } catch (eHw) { allPendHw = []; }
-      for (var d = 0; d < DAYS_AHEAD; d++) {
+      for (var d = 0; d < daysAhead; d++) {
         var day = U.addDays(U.startOfDay(now), d);
         var dayK = U.dateKey(day);
         var items = [];
         try { items = AR.Schedule.dayItems(day, sem) || []; } catch (e) { items = []; }
-        for (var i = 0; i < items.length; i++) {
-          var it = items[i];
+        var sortedItems = items.slice().sort(function (a, b) {
+          return hmToMin(a.start) - hmToMin(b.start);
+        });
+        var prevMerged = null;
+        for (var i = 0; i < sortedItems.length; i++) {
+          var it = sortedItems[i];
           var startMs = msOf(day, it.start);
           if (!startMs) { continue; }
           var courseId = it.courseId || (it.course && it.course.id) || '';
+          var roomNorm = normRoom(it.location && it.location.raw);
+          var startMin = hmToMin(it.start);
+          var endMin = hmToMin(it.end);
+
+          /* 同教室连堂合并：同课程 + 同教室 + 间隔 0~30 分钟 */
+          if (sm.mergeConsec !== false && prevMerged && courseId && prevMerged.courseId === courseId
+              && prevMerged.roomNorm === roomNorm && prevMerged.endMin >= 0 && startMin >= 0
+              && (startMin - prevMerged.endMin) >= 0 && (startMin - prevMerged.endMin) <= 30) {
+            prevMerged.endMin = endMin >= 0 ? endMin : prevMerged.endMin;
+            if (it.end && prevMerged.entry && prevMerged.entry.text) {
+              prevMerged.entry.text = prevMerged.entry.text.replace(/^(\d{1,2}:\d{2})(?:–\d{1,2}:\d{2})?/, '$1–' + it.end);
+            }
+            if (!prevMerged.consecTagged && prevMerged.entry) {
+              prevMerged.consecTagged = true;
+              if (prevMerged.entry.title.indexOf('[连堂]') < 0) {
+                prevMerged.entry.title += ' [连堂]';
+              }
+            }
+            continue;
+          }
+
           var lead = defLead;
           try { if (AR.Store.courseLeadMin && courseId) { lead = AR.Store.courseLeadMin(courseId); } } catch (e) { }
-          if (lead < 0) { continue; }
+          if (lead < 0) { prevMerged = null; continue; }
           var atMs = startMs - lead * 60000;
-          if (atMs <= floor) { continue; }
-          if (inQuietWindow(hmOfMs(atMs), dl)) { continue; }
+          if (atMs <= floor) { prevMerged = null; continue; }
+          if (!pierceQuiet && inQuietWindow(hmOfMs(atMs), dl)) { prevMerged = null; continue; }
+
           var tag = '';
-          if (it.kind && it.kind !== 'normal') { tag = (it.kind === 'add' ? '补课' : (it.kind === 'move' ? '调课' : '改期')); }
-          else if (it.isConsecutive) { tag = '连堂'; }
-          var cName = (it.course && it.course.name) ? it.course.name : '上课提醒';
-          var titleStr = lead + ' 分钟后 · ' + cName + (tag ? (' [' + tag + ']') : '');
+          if (it.kind && it.kind !== 'normal') {
+            tag = (it.kind === 'add' || it.kind === 'makeup') ? '补课'
+              : ((it.kind === 'move' || it.kind === 'moved-in') ? '调课' : '单次调整');
+          } else if (it.isConsecutive) { tag = '连堂'; }
+          var cName = it.displayName || ((it.course && it.course.name) ? it.course.name : '上课提醒');
+          var titleStr = (lead === 0 ? '即将开始 · ' : (lead + ' 分钟后 · ')) + cName + (tag ? (' [' + tag + ']') : '');
           var textParts = [it.start + (it.end ? ('–' + it.end) : '')];
           if (it.location && it.location.raw) { textParts.push(it.location.raw); }
           var cHw = null;
@@ -511,88 +748,122 @@
             }
           }
           if (cHw) { textParts.push('作业：' + clipTxt(cHw.text, 16)); }
-          try {
-            var ov = (AR.Store.overrideOf && it.blockId) ? AR.Store.overrideOf(it.blockId, dayK) : null;
-            if (ov && ov.newNote) { textParts.push('备注：' + clipTxt(ov.newNote, 18)); }
-          } catch (eOv) { }
-          out.push({
-            id: String(it.blockId || courseId || 'x') + '-' + dayK,
+          if (it.note) { textParts.push('备注：' + clipTxt(it.note, 18)); }
+          var remId = String(it.blockId || courseId || 'x') + ((it.override && it.override.id) ? ('-' + it.override.id) : '') + '-' + dayK;
+          var entry = {
+            id: remId,
+            sourceKey: 'course:' + (courseId || remId) + ':' + dayK + ':' + String(it.blockId || (it.override && it.override.id) || '0'),
             atMs: atMs,
+            eventStartMs: startMs,
             title: titleStr,
             text: textParts.join(' · '),
-            channel: 'class'
-          });
+            channel: 'class',
+            target: courseId ? ('course:' + courseId) : 'view:today'
+          };
+          out.push(entry);
+          prevMerged = { courseId: courseId, roomNorm: roomNorm, endMin: endMin, consecTagged: !!it.isConsecutive, entry: entry };
         }
       }
     }
 
-    /* ①b 日程与考试独立智能提醒（开始前 30m / 全天当日 08:30 / 考试与星标前晚 20:00 预告） */
-    if (dl && dl.eventReminders !== false) {
+    /* ①b 日程与考试独立提醒（考试/星标走 urgent 渠道 + 单条提前量覆盖 + 跨天 endDate） */
+    if (anyEnabled() && sm.scopeEvent !== false && dl && dl.eventReminders !== false) {
       var stEv = null;
       try { stEv = AR.Store.get(); } catch (e) { stEv = null; }
       var rawEvs = (stEv && stEv.events) || [];
       var startDay = U.startOfDay(now);
-      var endKey = U.dateKey(U.addDays(startDay, DAYS_AHEAD));
+      var endKey = U.dateKey(U.addDays(startDay, daysAhead));
       var startKey = U.dateKey(startDay);
       for (var ei = 0; ei < rawEvs.length; ei++) {
         var ev = rawEvs[ei];
         if (!ev || ev.deletedAt || ev.archived || !ev.date) { continue; }
-        var evKey = String(ev.date);
-        if (evKey < startKey || evKey > endKey) { continue; }
-        var evDay = U.parseDateKey ? U.parseDateKey(evKey) : null;
-        if (!evDay) { continue; }
+        var evStartK = String(ev.date);
+        var evEndK = eventEndKey(ev);
+        if (evEndK < startKey || evStartK > endKey) { continue; }
         var evTitle = ev.title || '日程';
         var isExamOrStar = ev.star || ev.type === 'exam' || ev.type === 'quiz';
         var evLead = 30;
-        try { if (AR.Store.eventTypeLeadMin && ev.type) { evLead = AR.Store.eventTypeLeadMin(ev.type); } } catch (e) { }
-        if (evLead >= 0) {
-          var evAt = ev.start ? (msOf(evDay, ev.start) - evLead * 60000) : msOf(evDay, '08:30');
-          if (evAt > floor && !inQuietWindow(hmOfMs(evAt), dl)) {
+        try {
+          if (AR.Store.eventNotifLeadMin && ev.id) {
+            var singleLead = AR.Store.eventNotifLeadMin(ev.id);
+            if (singleLead !== null && typeof singleLead === 'number') { evLead = singleLead; }
+            else if (AR.Store.eventTypeLeadMin && ev.type) {
+              var tyLead = AR.Store.eventTypeLeadMin(ev.type);
+              if (tyLead !== null && typeof tyLead === 'number') { evLead = tyLead; }
+            }
+          } else if (AR.Store.eventTypeLeadMin && ev.type) {
+            var tyLead2 = AR.Store.eventTypeLeadMin(ev.type);
+            if (tyLead2 !== null && typeof tyLead2 === 'number') { evLead = tyLead2; }
+          }
+        } catch (e) { }
+        if (evLead < 0) { continue; }
+
+        var loopStartK = evStartK > startKey ? evStartK : startKey;
+        var loopEndK = evEndK < endKey ? evEndK : endKey;
+        var loopDay = U.parseDateKey ? U.parseDateKey(loopStartK) : null;
+        if (!loopDay) { continue; }
+        var spanGuard = 0;
+        while (spanGuard < 14) {
+          var curK = U.dateKey(loopDay);
+          if (curK > loopEndK) { break; }
+          var evStartMs = ev.start ? msOf(loopDay, ev.start) : msOf(loopDay, '08:30');
+          var evAt = ev.start ? (evStartMs - evLead * 60000) : evStartMs;
+          if (evAt > floor && ((pierceQuiet && isExamOrStar) || !inQuietWindow(hmOfMs(evAt), dl))) {
+            var evPrefix = ev.start ? (evLead === 0 ? '即将开始 · ' : (evLead + ' 分钟后 · ')) : '今日日程 · ';
             out.push({
-              id: 'ev-' + ev.id + '-' + evKey,
+              id: 'ev-' + ev.id + '-' + curK,
+              sourceKey: 'event:' + ev.id + ':' + curK,
               atMs: evAt,
-              title: (ev.start ? (evLead + ' 分钟后 · ') : '今日日程 · ') + evTitle + (ev.star ? ' ★' : ''),
-              text: (ev.start ? (ev.start + (ev.end ? ('–' + ev.end) : '')) : '全天日程') + (ev.location ? (' · ' + ev.location) : ''),
-              channel: 'daily'
+              eventStartMs: evStartMs,
+              title: evPrefix + evTitle + (ev.star ? ' ★' : ''),
+              text: (ev.start ? (ev.start + (ev.end ? ('–' + ev.end) : '')) : '全天日程') + ((ev.place || ev.location) ? (' · ' + (ev.place || ev.location)) : ''),
+              channel: isExamOrStar ? 'urgent' : 'daily',
+              target: 'event:' + ev.id
             });
           }
-        }
-        if (isExamOrStar) {
-          var prevDay = U.addDays(evDay, -1);
-          var prevAt = msOf(prevDay, '20:00');
-          if (prevAt > floor && !inQuietWindow('20:00', dl)) {
-            out.push({
-              id: 'evpre-' + ev.id + '-' + evKey,
-              atMs: prevAt,
-              title: (ev.type === 'exam' ? '明天考试 · ' : '明天重要日程 · ') + evTitle,
-              text: (ev.start ? ('明日 ' + ev.start) : '明天全天') + (ev.location ? (' · ' + ev.location) : '') + ' · 提前准备好',
-              channel: 'daily'
-            });
+          if (isExamOrStar && curK === evStartK) {
+            var prevDay = U.addDays(loopDay, -1);
+            var prevAt = msOf(prevDay, '20:00');
+            if (prevAt > floor && (pierceQuiet || !inQuietWindow('20:00', dl))) {
+              var prePrefix = ev.type === 'exam' ? '明天考试 · ' : (ev.type === 'quiz' ? '明天测验 · ' : '明天重要日程 · ');
+              out.push({
+                id: 'evpre-' + ev.id + '-' + evStartK,
+                sourceKey: 'eventpre:' + ev.id + ':' + evStartK,
+                atMs: prevAt,
+                eventStartMs: evStartMs,
+                title: prePrefix + evTitle,
+                text: (ev.start ? ('明日 ' + ev.start) : '明天全天') + ((ev.place || ev.location) ? (' · ' + (ev.place || ev.location)) : '') + ' · 提前准备好',
+                channel: 'urgent',
+                target: 'event:' + ev.id
+              });
+            }
           }
+          loopDay = U.addDays(loopDay, 1);
+          spanGuard++;
         }
       }
     }
 
-    /* ②③④ 每日提醒：时段感知简报 / 按类型 / 每条单独 */
+    /* ②③④ 每日提醒：汇总 / 按类型 / 每条单独 */
     if (dailyOn) {
       var times = normTimes(dl.times);
       var form = dl.form || 'summary';
       var maxLines = Math.max(1, dl.maxPerNotify || 3);
       var maxEach = Math.max(1, dl.maxEachItems || 8);
       if (times.length) {
-        for (var dd = 0; dd < DAYS_AHEAD; dd++) {
+        for (var dd = 0; dd < daysAhead; dd++) {
           var dday = U.addDays(U.startOfDay(now), dd);
           var dow = dday.getDay();
           var weekend = dl.weekdaysOnly && (dow === 0 || dow === 6);
           var dayKey = U.dateKey(dday);
           var snap = daySnapshot(dday);
           var tomorrowSnap = daySnapshot(U.addDays(dday, 1));
-          var pend = snap.tasks;
+          var pend = (sm.scopeTask !== false) ? snap.tasks : [];
           var sharedPend = pend.filter(function (x) { return !x.hasOwnTimes; });
-          var hw = snap.assignments;
-          /* 任务类要不要发：周末不发；全完成且 skipWhenDone 时不发（mode=always 除外） */
-          var allDone = pend.length === 0 && snap.doneCount > 0;
+          var hw = (sm.scopeHw !== false) ? snap.assignments : [];
+          var allDone = (sm.scopeTask !== false) && pend.length === 0 && snap.doneCount > 0;
           var skipTasks = weekend || (dl.mode !== 'always' && dl.skipWhenDone && allDone);
+          var hwEmitted = false;
           for (var ti = 0; ti < times.length; ti++) {
             var hm = times[ti];
             if (inQuietWindow(hm, dl)) { continue; }
@@ -605,59 +876,71 @@
               if (!skipTasks) {
                 var shown = 0;
                 for (var q = 0; q < sharedPend.length && shown < maxEach; q++) {
-                  var it = sharedPend[q];
-                  var uu = it.unit ? (' ' + it.unit) : '';
-                  var left = it.target - it.done;
+                  var it2 = sharedPend[q];
+                  var uu = it2.unit ? (' ' + it2.unit) : '';
+                  var left = it2.target - it2.done;
                   out.push({
-                    id: 'task-' + it.id + '-' + dayKey + '-' + stamp,
+                    id: 'task-' + it2.id + '-' + dayKey + '-' + stamp,
+                    sourceKey: 'task:' + it2.id + ':' + dayKey + ':' + stamp,
                     atMs: at2,
-                    title: it.text,
-                    text: '今天 ' + it.done + '/' + it.target + uu + (left > 0 ? (' · 还差 ' + left + uu) : ''),
-                    channel: 'daily'
+                    title: it2.text,
+                    text: (it2.cumulative ? '累计 ' : '今天 ') + it2.done + '/' + it2.target + uu + (left > 0 ? (' · 还差 ' + left + uu) : ''),
+                    channel: 'daily',
+                    target: 'task:' + it2.id
                   });
                   shown++;
                 }
                 var rest = sharedPend.length - shown;
                 if (rest > 0) {
-                  out.push({ id: base + '-more', atMs: at2, title: '还有 ' + rest + ' 项任务', text: '打开 App 查看完整列表', channel: 'daily' });
+                  out.push({ id: base + '-more', sourceKey: base + '-more', atMs: at2, title: '还有 ' + rest + ' 项任务', text: '打开应用查看完整列表', channel: 'daily', target: 'view:custom' });
                 }
               }
-              if (ti === 0) {
+              if (!weekend && !hwEmitted && hw.length) {
+                hwEmitted = true;
                 for (var w = 0; w < hw.length && w < maxEach; w++) {
-                  out.push({ id: 'hw-' + hw[w].id + '-' + dayKey, atMs: at2, title: '作业：' + hw[w].text, text: (hw[w].overdue ? '已逾期 · ' : (hw[w].dueToday ? '今日截止 · ' : '')) + '布置于 ' + hw[w].day + ' · 还没完成', channel: 'daily' });
+                  out.push({
+                    id: 'hw-' + hw[w].id + '-' + dayKey,
+                    sourceKey: 'hw:' + hw[w].id + ':' + dayKey,
+                    atMs: at2,
+                    title: '作业：' + hw[w].text,
+                    text: (hw[w].overdue ? '已逾期 · ' : (hw[w].dueToday ? '今日截止 · ' : '')) + '布置于 ' + hw[w].day + ' · 还没完成',
+                    channel: 'daily',
+                    target: 'hw:' + hw[w].id
+                  });
                 }
               }
             } else if (form === 'byType') {
               if (!skipTasks && sharedPend.length) {
-                out.push({ id: base + '-t', atMs: at2, title: '今天还有 ' + sharedPend.length + ' 项任务', text: linesOf(sharedPend, maxLines), channel: 'daily' });
+                out.push({ id: base + '-t', sourceKey: base + '-t', atMs: at2, title: '今天还有 ' + sharedPend.length + ' 项任务', text: linesOf(sharedPend, maxLines), channel: 'daily', target: 'view:custom' });
               }
-              if (hw.length) {
-                out.push({ id: base + '-a', atMs: at2, title: '今天 ' + hw.length + ' 项作业', text: hw.slice(0, maxLines).map(function (x) { return x.text + (x.overdue ? '(逾期)' : (x.dueToday ? '(今日截止)' : '')); }).join(' · '), channel: 'daily' });
+              if (!weekend && hw.length) {
+                out.push({ id: base + '-a', sourceKey: base + '-a', atMs: at2, title: '今天 ' + hw.length + ' 项作业', text: hw.slice(0, maxLines).map(function (x) { return x.text + (x.overdue ? '(逾期)' : (x.dueToday ? '(今日截止)' : '')); }).join(' · '), channel: 'daily', target: 'view:custom' });
               }
               if (dl.includeEvents && snap.classes.length) {
-                out.push({ id: base + '-c', atMs: at2, title: '今天 ' + snap.classes.length + ' 节课', text: snap.classes.slice(0, maxLines).map(function (c) { return String(c.start || '') + ' ' + ((c.course && c.course.name) || ''); }).join(' · '), channel: 'daily' });
+                out.push({ id: base + '-c', sourceKey: base + '-c', atMs: at2, title: '今天 ' + snap.classes.length + ' 节课', text: snap.classes.slice(0, maxLines).map(function (c) { return String(c.start || '') + ' ' + (c.displayName || (c.course && c.course.name) || ''); }).join(' · '), channel: 'daily', target: 'view:today' });
               }
               if (dl.includeEvents && snap.events.length) {
-                out.push({ id: base + '-e', atMs: at2, title: '今天 ' + snap.events.length + ' 条日程', text: snap.events.slice(0, maxLines).map(function (e2) { return String(e2.start || '') + ' ' + e2.text; }).join(' · '), channel: 'daily' });
+                out.push({ id: base + '-e', sourceKey: base + '-e', atMs: at2, title: '今天 ' + snap.events.length + ' 条日程', text: snap.events.slice(0, maxLines).map(function (e2) { return String(e2.start || '') + ' ' + e2.text; }).join(' · '), channel: 'daily', target: 'view:today' });
               }
             } else {
               var br = buildSmartBriefing(hm, snap, sharedPend, hw, dl, tomorrowSnap, skipTasks, allDone);
               if (!br) { continue; }
-              out.push({ id: base, atMs: at2, title: br.title, text: br.text, channel: 'daily' });
+              out.push({ id: base, sourceKey: base, atMs: at2, title: br.title, text: br.text, channel: 'daily', target: 'view:today' });
             }
           }
         }
       }
     }
 
-    /* 任务专属时间点（与形式无关，仍然单独发） */
-    if (dailyOn) {
+    /* 任务专属时间点 */
+    if (dailyOn && sm.scopeTask !== false) {
       var tasksOwn = [];
       try { tasksOwn = AR.Store.todoList() || []; } catch (e) { tasksOwn = []; }
       var dlw = dailyCfg();
-      for (var dt = 0; dt < DAYS_AHEAD; dt++) {
+      for (var dt = 0; dt < daysAhead; dt++) {
         var dday2 = U.addDays(U.startOfDay(now), dt);
         var keyT = U.dateKey(dday2);
+        var tomKeyT = U.dateKey(U.addDays(dday2, 1));
         var ownShown = 0;
         for (var tk = 0; tk < tasksOwn.length && ownShown < 40; tk++) {
           var t2 = tasksOwn[tk];
@@ -665,21 +948,26 @@
           var nf2 = { times: [], mute: false, onlyWhenPending: true };
           try { if (AR.Store.taskNotif) { nf2 = AR.Store.taskNotif(t2.id); } } catch (e) { }
           if (nf2.mute || !nf2.times || !nf2.times.length) { continue; }
-          if (!isPlannedTask(t2) && !dlw.includeUnplanned) { continue; }
+          var dueT = (t2.due && /^\d{4}-\d{2}-\d{2}$/.test(String(t2.due))) ? String(t2.due) : '';
+          var hasUrgentDueT = !!(dueT && (dueT < keyT || dueT === keyT || dueT === tomKeyT));
+          if (!isPlannedTask(t2) && !dlw.includeUnplanned && !hasUrgentDueT) { continue; }
           var tTimes = normTimes(nf2.times);
           if (!tTimes.length) { continue; }
           ownShown++;
           var pr2 = taskProgress(t2, dday2);
           if (nf2.onlyWhenPending && !pr2.pending) { continue; }
           for (var tj = 0; tj < tTimes.length; tj++) {
+            if (inQuietWindow(tTimes[tj], dl)) { continue; }
             var at3 = msOf(dday2, tTimes[tj]);
             if (!at3 || at3 <= floor) { continue; }
             out.push({
               id: 'task-' + t2.id + '-' + keyT + '-' + tTimes[tj].replace(':', ''),
+              sourceKey: 'taskown:' + t2.id + ':' + keyT + ':' + tTimes[tj].replace(':', ''),
               atMs: at3,
               title: t2.text || '任务提醒',
               text: taskLine(t2, dday2),
-              channel: 'daily'
+              channel: 'daily',
+              target: 'task:' + t2.id
             });
           }
         }
@@ -691,57 +979,587 @@
     return out;
   }
 
-  /**
-   * Windows 端没有 AlarmManager，也没有后台进程（关掉窗口只是进托盘，进程还在），
-   * 所以用一个 20 秒的前台轮询：到点的条目直接调系统通知桥弹出来。
-   * —— v0.5.1 之前 Windows 完全没有提醒引擎，这也是「提醒不响」的一个原因。
-   */
-  /**
-   * v0.5.1b：把「到点补发」抽成与平台无关的 tickNow。
-   * Windows 自动轮询它（没有 AlarmManager）；Android 只在用户手动点「立即检查并补发」时调它，
-   * 避免和系统闹钟重复弹同一条。
-   */
+  /* ── 未来 N 天的重要事项（考试、星标日程、带截止日或量化目标的任务/作业） ── */
+  function upcomingImportant(now) {
+    var U = AR.Util;
+    var sm = smartCfg();
+    var daysLimit = Number(sm.radarDays);
+    if (!daysLimit || daysLimit <= 0) { return []; }
+    now = now || new Date();
+    var startDay = U.startOfDay(now);
+    var startK = U.dateKey(startDay);
+    var endK = U.dateKey(U.addDays(startDay, daysLimit));
+    var out = [];
+    var st = null;
+    try { st = AR.Store.get(); } catch (e) { st = null; }
+
+    function diffDays(targetKey) {
+      var p = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(targetKey || ''));
+      if (!p) { return 999; }
+      var t = new Date(Number(p[1]), Number(p[2]) - 1, Number(p[3])).getTime();
+      return Math.round((t - startDay.getTime()) / 86400000);
+    }
+
+    if (sm.radarExam !== false && st && Array.isArray(st.events)) {
+      for (var i = 0; i < st.events.length; i++) {
+        var ev = st.events[i];
+        if (!ev || ev.deletedAt || ev.archived || !ev.date) { continue; }
+        var isImp = ev.star || ev.type === 'exam' || ev.type === 'quiz';
+        if (!isImp) { continue; }
+        var evStartK = String(ev.date);
+        var evEndK = eventEndKey(ev);
+        if (evEndK < startK || evStartK > endK) { continue; }
+        var dl = (evStartK < startK && evEndK >= startK) ? 0 : diffDays(evStartK);
+        out.push({
+          kind: (ev.type === 'exam' || ev.type === 'quiz') ? 'exam' : 'event',
+          id: ev.id,
+          title: ev.title || '重要日程',
+          date: evStartK < startK ? startK : evStartK,
+          daysLeft: dl,
+          overdue: false,
+          pct: null,
+          slow: dl <= 3,
+          targetRef: 'event:' + ev.id
+        });
+      }
+    }
+
+    if (sm.radarLongTask !== false) {
+      var todos = [];
+      try { todos = AR.Store.todoList() || []; } catch (eT) { todos = []; }
+      for (var j = 0; j < todos.length; j++) {
+        var td = todos[j];
+        if (!td || td.archived || td.deletedAt) { continue; }
+        var due = (td.due && /^\d{4}-\d{2}-\d{2}$/.test(String(td.due))) ? String(td.due) : '';
+        var hasGoal = !!(td.goal && Number(td.goal.target) > 0);
+        if (!due && !hasGoal) { continue; }
+        var daysLeft = due ? diffDays(due) : null;
+        if (due && (daysLeft > daysLimit || daysLeft < -14)) { continue; }
+        var pr = taskProgress(td, startDay);
+        var pct = (pr.target > 0) ? Math.min(100, Math.round((pr.done / pr.target) * 100)) : 0;
+        var isOver = !!(due && daysLeft < 0);
+        var slow = !!(due && daysLeft <= 10 && pr.pending && pct < 50);
+        if (pr.pending || (due && daysLeft >= 0)) {
+          out.push({
+            kind: 'task',
+            id: td.id,
+            title: td.text || '任务',
+            date: due,
+            daysLeft: daysLeft,
+            overdue: isOver,
+            done: pr.done,
+            target: pr.target,
+            unit: pr.unit,
+            pct: hasGoal ? pct : null,
+            slow: slow,
+            targetRef: 'task:' + td.id
+          });
+        }
+      }
+
+      var hws = [];
+      try { hws = AR.Store.taskList() || []; } catch (eH) { hws = []; }
+      for (var k = 0; k < hws.length; k++) {
+        var hw = hws[k];
+        if (!hw || hw.deletedAt || hw.done) { continue; }
+        var hDue = hw.due || hw.dueDate || '';
+        if (!hDue || !/^\d{4}-\d{2}-\d{2}$/.test(String(hDue))) { continue; }
+        var hLeft = diffDays(hDue);
+        if (hLeft > daysLimit || hLeft < -14) { continue; }
+        out.push({
+          kind: 'hw',
+          id: hw.id,
+          title: hw.text || '作业',
+          date: String(hDue),
+          daysLeft: hLeft,
+          overdue: hLeft < 0,
+          pct: null,
+          slow: hLeft <= 2,
+          targetRef: 'hw:' + hw.id
+        });
+      }
+    }
+
+    var kindRank = { exam: 0, event: 1, hw: 2, task: 3 };
+    var overdueList = [];
+    var upcomingList = [];
+    for (var oi = 0; oi < out.length; oi++) {
+      if (out[oi].daysLeft != null && out[oi].daysLeft < 0) { overdueList.push(out[oi]); }
+      else { upcomingList.push(out[oi]); }
+    }
+    overdueList.sort(function (a, b) {
+      if (b.daysLeft !== a.daysLeft) { return b.daysLeft - a.daysLeft; }
+      return (kindRank[a.kind] || 9) - (kindRank[b.kind] || 9);
+    });
+    if (overdueList.length > 4) { overdueList = overdueList.slice(0, 4); }
+    upcomingList.sort(function (a, b) {
+      var da = a.daysLeft == null ? 999 : a.daysLeft;
+      var db = b.daysLeft == null ? 999 : b.daysLeft;
+      if (da !== db) { return da - db; }
+      return (kindRank[a.kind] || 9) - (kindRank[b.kind] || 9);
+    });
+    var nearUrgent = [];
+    var laterUpcoming = [];
+    for (var ui = 0; ui < upcomingList.length; ui++) {
+      var uItem = upcomingList[ui];
+      if (uItem.daysLeft != null && uItem.daysLeft <= 3 && (uItem.kind === 'exam' || uItem.kind === 'event')) {
+        nearUrgent.push(uItem);
+      } else {
+        laterUpcoming.push(uItem);
+      }
+    }
+    return nearUrgent.concat(overdueList).concat(laterUpcoming).slice(0, 12);
+  }
+
+  /* ── 去重与相近提醒合并 ── */
+  function applyPostDedup(list, opts) {
+    opts = opts || {};
+    var sm = smartCfg();
+    var ledger = loadLedger();
+    var filtered = [];
+    for (var i = 0; i < list.length; i++) {
+      var it = list[i];
+      if (!it || !it.atMs) { continue; }
+      var sk = it.sourceKey || it.id;
+      var rec = ledger[sk];
+      var cmpMs = Number(it.eventStartMs || it.atMs) || 0;
+      /* 若同一件事已跳过/已响过，且事件/触发时间变化不超过 30 分钟，则不重复提醒 */
+      if (rec && Math.abs((Number(rec.eventAtMs) || 0) - cmpMs) < 30 * 60000) {
+        continue;
+      }
+      filtered.push(it);
+    }
+
+    var winMin = Number(sm.mergeWinMin) || 0;
+    if (!opts.applyMergeWin || winMin <= 0 || filtered.length < 2) {
+      return filtered;
+    }
+
+    filtered.sort(function (a, b) { return a.atMs - b.atMs; });
+    var out = [];
+    var winMs = winMin * 60000;
+    for (var j = 0; j < filtered.length; j++) {
+      var cur = filtered[j];
+      var curKeyObj = { sourceKey: cur.sourceKey || cur.id, eventAtMs: Number(cur.eventStartMs || cur.atMs) || 0 };
+      var canMerge = (cur.channel === 'daily');
+      if (canMerge && out.length) {
+        var targetBucket = null;
+        for (var bi = out.length - 1; bi >= 0; bi--) {
+          var cand = out[bi];
+          if (Math.abs(cur.atMs - cand.atMs) > winMs) { break; }
+          if (cand.channel === 'daily') { targetBucket = cand; break; }
+        }
+        if (targetBucket) {
+          if (!Array.isArray(targetBucket._mergedParts)) {
+            targetBucket._mergedParts = [{ title: targetBucket.title, text: targetBucket.text }];
+          }
+          if (!Array.isArray(targetBucket._mergedKeys)) {
+            targetBucket._mergedKeys = [{ sourceKey: targetBucket.sourceKey || targetBucket.id, eventAtMs: Number(targetBucket.eventStartMs || targetBucket.atMs) || 0 }];
+          }
+          targetBucket._mergedParts.push({ title: cur.title, text: cur.text });
+          targetBucket._mergedKeys.push(curKeyObj);
+          var nParts = targetBucket._mergedParts.length;
+          targetBucket._mergedCount = nParts;
+          targetBucket.title = (nParts === 2)
+            ? (clipTxt(targetBucket._mergedParts[0].title, 10) + ' 和 ' + clipTxt(targetBucket._mergedParts[1].title, 10))
+            : ('待办汇总 · ' + nParts + ' 项');
+          var joined = [];
+          for (var mp = 0; mp < nParts; mp++) {
+            joined.push(clipTxt(targetBucket._mergedParts[mp].text || targetBucket._mergedParts[mp].title, 26));
+          }
+          targetBucket.text = clipTxt(joined.join(' · '), 100);
+          targetBucket.target = 'view:custom';
+          continue;
+        }
+      }
+      out.push({
+        id: cur.id, sourceKey: cur.sourceKey, atMs: cur.atMs, eventStartMs: cur.eventStartMs,
+        title: cur.title, text: cur.text, channel: cur.channel, target: cur.target,
+        _mergedCount: cur._mergedCount || 0,
+        _mergedParts: Array.isArray(cur._mergedParts) ? cur._mergedParts.slice() : null,
+        _mergedKeys: Array.isArray(cur._mergedKeys) ? cur._mergedKeys.slice() : null
+      });
+    }
+    return out;
+  }
+
+  /* ── FNV-1a 内容哈希（决定是否需要重新调用 AI） ── */
+  function quickHash(str) {
+    var h = 2166136261;
+    var s = String(str || '');
+    for (var i = 0; i < s.length; i++) {
+      h ^= s.charCodeAt(i);
+      h = (h * 16777619) >>> 0;
+    }
+    return ('00000000' + h.toString(16)).slice(-8);
+  }
+
+  function parseAtStr(s) {
+    var m = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{1,2}):(\d{2})$/.exec(String(s || '').trim());
+    if (!m) { return 0; }
+    var d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4]), Number(m[5]), 0, 0);
+    return isFinite(d.getTime()) ? d.getTime() : 0;
+  }
+
+  function fmtDateTime(ms) {
+    var d = new Date(ms);
+    return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()) + ' ' + pad2(d.getHours()) + ':' + pad2(d.getMinutes());
+  }
+
+  function extractJsonArray(raw) {
+    var s = String(raw || '').trim();
+    s = s.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
+    var start = s.indexOf('[');
+    var end = s.lastIndexOf(']');
+    if (start < 0 || end <= start) { return null; }
+    try {
+      var arr = JSON.parse(s.slice(start, end + 1));
+      return Array.isArray(arr) ? arr : null;
+    } catch (e) { return null; }
+  }
+
+  function buildAiPayload(now) {
+    var U = AR.Util;
+    var sm = smartCfg();
+    var dl = dailyCfg();
+    var localList = build(now);
+    var horizonMs = now.getTime() + (Number(sm.nearHours) || 48) * 3600000;
+    var nearItems = [];
+    for (var i = 0; i < localList.length; i++) {
+      if (localList[i].atMs <= horizonMs) {
+        nearItems.push({
+          sourceKey: localList[i].sourceKey || localList[i].id,
+          suggestedAt: fmtDateTime(localList[i].atMs),
+          channel: localList[i].channel,
+          title: localList[i].title,
+          text: localList[i].text,
+          target: localList[i].target || 'view:today'
+        });
+      }
+    }
+    var important = upcomingImportant(now);
+    var keepN = Number(sm.antiRepeatKeep) || 0;
+    var recent = keepN > 0 ? loadRecentCopy().slice(-keepN).map(function (x) {
+      return { title: x.title, text: x.text };
+    }) : [];
+    var soul = getActiveSoulMd();
+    var ctx = getActiveContextMd();
+    var quietObj = {
+      enabled: dl.quietEnabled !== false,
+      start: dl.quietStart || '23:00',
+      end: dl.quietEnd || '07:30',
+      pierceImportant: dl.quietPierce !== false
+    };
+    var payload = {
+      now: fmtDateTime(now.getTime()),
+      nearHours: sm.nearHours,
+      mode: sm.mode,
+      quiet: quietObj,
+      prefText: sm.prefText || '',
+      recentCopy: recent,
+      nearItems: nearItems,
+      importantItems: important
+    };
+    var activeModel = '';
+    try {
+      var vc = (AR.Vision && AR.Vision.getConfig) ? AR.Vision.getConfig() : null;
+      activeModel = (vc && (vc.notifyModel || vc.model)) || '';
+    } catch (eM) { activeModel = ''; }
+    var hashInput = JSON.stringify({
+      day: U.dateKey(now),
+      mode: sm.mode,
+      tone: sm.tone,
+      think: sm.thinkingLevel || 'auto',
+      nearHours: sm.nearHours,
+      antiRepeatKeep: sm.antiRepeatKeep,
+      model: activeModel,
+      quiet: quietObj,
+      pref: sm.prefText,
+      soul: soul,
+      ctx: ctx,
+      near: nearItems,
+      imp: important
+    });
+    return { payload: payload, hash: quickHash(hashInput), localNear: localList.filter(function (x) { return x.atMs <= horizonMs; }) };
+  }
+
+  function aiActiveAndReady() {
+    var sm = smartCfg();
+    if (!sm.aiEnabled) { return false; }
+    if (!AR.Vision || !AR.Vision.isTextConfigured || !AR.Vision.isTextConfigured()) { return false; }
+    return true;
+  }
+
+  function cacheFreshForPolicy(cache, hash, policy, nowMs) {
+    if (!cache || !cache.generatedAt) { return false; }
+    var age = nowMs - Number(cache.generatedAt);
+    if (age < 0 || age > AI_CACHE_MAX_AGE_MS) { return false; }
+    if (policy === 'manual') { return true; }
+    if (policy === 'daily') {
+      var a = new Date(Number(cache.generatedAt));
+      var b = new Date(nowMs);
+      return a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
+    }
+    if (policy === '6h') { return age < 6 * 3600000; }
+    return cache.hash === hash;
+  }
+
+  function refreshAi(opts) {
+    opts = opts || {};
+    if (!aiActiveAndReady() || !anyEnabled()) {
+      return Promise.resolve({ ok: false, reason: 'disabled', error: '请先在开发者设置中配置并启用 AI 接口' });
+    }
+    if (!opts.force && Date.now() < aiFailUntil) {
+      return Promise.resolve({ ok: false, reason: 'cooldown', error: lastAiError || '上次请求失败，稍后自动重试' });
+    }
+    if (aiInFlight) {
+      if (!opts.force) { aiDirty = true; }
+      return Promise.resolve({ ok: false, reason: 'busy', error: '正在更新中，请稍候' });
+    }
+    var now = new Date();
+    var sm = smartCfg();
+    var dl = dailyCfg();
+    var built = buildAiPayload(now);
+    var cache = loadAiCache();
+    if (!opts.force && cacheFreshForPolicy(cache, built.hash, sm.refreshPolicy, now.getTime())) {
+      return Promise.resolve({ ok: true, cached: true, count: cache.items.length });
+    }
+
+    var ctxTrim = getActiveContextMd().trim();
+    var sysParts = [
+      '你是 Allegro 的日程提醒编辑。请严格按以下要求整理未来 ' + sm.nearHours + ' 小时的系统通知。',
+      '【写法要求】',
+      getActiveSoulMd()
+    ];
+    if (ctxTrim) {
+      sysParts.push('【作息与背景】');
+      sysParts.push(ctxTrim);
+    }
+    sysParts.push(
+      '【输出格式】',
+      '只返回严格的 JSON 数组，不要解释，不要 markdown 代码块。每项格式：',
+      '{"sourceKey":"原样保留","at":"YYYY-MM-DD HH:mm","channel":"urgent|class|daily","title":"简短标题","text":"简短正文","target":"原样保留"}',
+      '【硬性规则】',
+      '1. 如果 mode 为 "anchor"，所有课程/考试的 at 必须与 suggestedAt 完全一致。',
+      '2. 如果 mode 为 "full"，可根据用户提醒要求调整提前量、跳过低优先级项、或在空档加入 importantItems 中的复习/进度提醒。',
+      '3. 不要复用 recentCopy 里的句式和措辞。',
+      '4. 夜间免打扰时段内，除非 quiet.pierceImportant 为 true 且属于考试/早课，否则不要安排通知。'
+    );
+    var systemPrompt = sysParts.join('\n');
+
+    var thinkCfg = sm.thinkingLevel || 'auto';
+    var resolvedThink = (thinkCfg === 'off' || thinkCfg === 'low' || thinkCfg === 'high')
+      ? thinkCfg
+      : (sm.mode === 'anchor' ? 'off' : 'low');
+    var temp = (sm.tone === 'warm') ? 0.72 : (sm.tone === 'concise' ? 0.25 : 0.55);
+
+    aiInFlight = true;
+    lastAiError = '';
+    return AR.Vision.completeText(systemPrompt, JSON.stringify(built.payload), null, {
+      thinkingLevel: resolvedThink,
+      temperature: temp
+    }).then(function (txt) {
+      aiInFlight = false;
+      var arr = extractJsonArray(txt);
+      if (!arr) {
+        lastAiError = '返回格式无法解析，已继续使用本地提醒';
+        aiFailUntil = Date.now() + AI_FAIL_COOLDOWN_MS;
+        if (aiDirty) { aiDirty = false; scheduleAiRefreshIfNeeded(); }
+        return { ok: false, reason: 'parse', error: lastAiError };
+      }
+      var minMs = now.getTime() + MIN_LEAD_MS;
+      var maxMs = now.getTime() + (Number(sm.nearHours) || 48) * 3600000;
+      var anchorMap = {};
+      if (sm.mode === 'anchor') {
+        for (var ai = 0; ai < built.localNear.length; ai++) {
+          var ln = built.localNear[ai];
+          if (ln.channel === 'class' || ln.channel === 'urgent') {
+            anchorMap[ln.sourceKey || ln.id] = ln;
+          }
+        }
+      }
+      var valid = [];
+      var seenSk = {};
+      var pierce = dl.quietPierce !== false;
+      for (var i = 0; i < arr.length && valid.length < 48; i++) {
+        var o = arr[i];
+        if (!o || typeof o !== 'object') { continue; }
+        var sk = String(o.sourceKey || ('ai-' + i));
+        if (seenSk[sk]) { continue; }
+        var anch = anchorMap[sk] || null;
+        var atMs = anch ? anch.atMs : parseAtStr(o.at);
+        if (!atMs || atMs < minMs || atMs > maxMs) { continue; }
+        var ch = anch ? anch.channel : String(o.channel || 'daily').toLowerCase();
+        if (ch !== 'urgent' && ch !== 'class' && ch !== 'daily') { ch = 'daily'; }
+        if (!anch && dl.quietEnabled !== false && inQuietWindow(hmOfMs(atMs), dl) && !(pierce && (ch === 'urgent' || ch === 'class'))) {
+          continue;
+        }
+        var title = clipTxt(o.title || (anch ? anch.title : '提醒'), 40);
+        var text = clipTxt(o.text || (anch ? anch.text : ''), 120);
+        if (!title) { continue; }
+        seenSk[sk] = 1;
+        valid.push({
+          id: 'ai-' + sk + '-' + Math.floor(atMs / 60000),
+          sourceKey: sk,
+          atMs: atMs,
+          title: title,
+          text: text,
+          channel: ch,
+          target: anch ? anch.target : String(o.target || 'view:today'),
+          _fromAi: true
+        });
+      }
+      if (sm.mode === 'anchor') {
+        for (var bk = 0; bk < built.localNear.length; bk++) {
+          var bln = built.localNear[bk];
+          var bsk = bln.sourceKey || bln.id;
+          if ((bln.channel === 'class' || bln.channel === 'urgent') && !seenSk[bsk] && bln.atMs >= minMs && bln.atMs <= maxMs) {
+            seenSk[bsk] = 1;
+            valid.push({
+              id: bln.id,
+              sourceKey: bsk,
+              atMs: bln.atMs,
+              title: bln.title,
+              text: bln.text,
+              channel: bln.channel,
+              target: bln.target || 'view:today'
+            });
+          }
+        }
+        valid.sort(function (a, b) { return a.atMs - b.atMs; });
+      }
+      if (!valid.length && built.localNear.length) {
+        lastAiError = '未生成有效提醒，已继续使用本地提醒';
+        aiFailUntil = Date.now() + AI_FAIL_COOLDOWN_MS;
+        if (aiDirty) { aiDirty = false; scheduleAiRefreshIfNeeded(); }
+        return { ok: false, reason: 'empty', error: lastAiError };
+      }
+      aiFailUntil = 0;
+      saveAiCache({ hash: built.hash, generatedAt: now.getTime(), horizonMs: maxMs, items: valid });
+      pushNow(false);
+      if (aiDirty) { aiDirty = false; scheduleAiRefreshIfNeeded(); }
+      return { ok: true, count: valid.length };
+    }, function (err) {
+      aiInFlight = false;
+      lastAiError = (err && err.message) ? err.message : '请求失败，已继续使用本地提醒';
+      aiFailUntil = Date.now() + AI_FAIL_COOLDOWN_MS;
+      if (aiDirty) { aiDirty = false; scheduleAiRefreshIfNeeded(); }
+      return { ok: false, reason: 'error', error: lastAiError };
+    });
+  }
+
+  function scheduleAiRefreshIfNeeded() {
+    var sm = smartCfg();
+    if (!aiActiveAndReady() || !anyEnabled()) { return; }
+    if (sm.refreshPolicy === 'manual') { return; }
+    if (aiTimer) { clearTimeout(aiTimer); }
+    aiTimer = setTimeout(function () {
+      aiTimer = null;
+      try { refreshAi({ force: false }); } catch (e) { }
+    }, AI_DEBOUNCE_MS);
+  }
+
+  function aiStatus() {
+    var cache = loadAiCache();
+    return {
+      ready: aiActiveAndReady(),
+      inFlight: aiInFlight,
+      error: lastAiError,
+      generatedAt: cache ? Number(cache.generatedAt) || 0 : 0,
+      count: (cache && cache.items) ? cache.items.length : 0
+    };
+  }
+
+  /** 合并 AI 近场排程 + 第 3–N 天本地离线提醒 + 5 层去重 */
+  function effectiveList(now) {
+    now = now || new Date();
+    var nowMs = now.getTime();
+    harvestDeliveredRecentCopy(nowMs);
+    var localList = build(now);
+    var dl = dailyCfg();
+    var sm = smartCfg();
+    var merged = localList;
+    var usedAi = false;
+
+    if (aiActiveAndReady()) {
+      var cache = loadAiCache();
+      var age = cache ? (nowMs - Number(cache.generatedAt || 0)) : -1;
+      if (cache && age >= 0 && age <= AI_CACHE_MAX_AGE_MS && cache.items.length) {
+        var nearMs = (Number(sm.nearHours) || 48) * 3600000;
+        var cacheHorizon = Number(cache.horizonMs) || (Number(cache.generatedAt) + nearMs);
+        var splitMs = Math.min(cacheHorizon, nowMs + nearMs);
+        var aiOut = [];
+        var aiSeen = {};
+        for (var i = 0; i < cache.items.length; i++) {
+          var ci = cache.items[i];
+          if (ci && ci.atMs >= nowMs - 120000 && ci.atMs <= splitMs) {
+            aiOut.push(ci);
+            aiSeen[ci.sourceKey || ci.id] = 1;
+          }
+        }
+        if (aiOut.length) {
+          if (sm.mode === 'anchor') {
+            for (var ak = 0; ak < localList.length; ak++) {
+              var al = localList[ak];
+              var ask = al.sourceKey || al.id;
+              if ((al.channel === 'class' || al.channel === 'urgent') && al.atMs >= nowMs - 120000 && al.atMs <= splitMs && !aiSeen[ask]) {
+                aiOut.push(al);
+                aiSeen[ask] = 1;
+              }
+            }
+          }
+          for (var j = 0; j < localList.length; j++) {
+            if (localList[j].atMs > splitMs) {
+              aiOut.push(localList[j]);
+            }
+          }
+          merged = aiOut;
+          usedAi = true;
+        }
+      }
+    }
+
+    var applyMergeWin = !usedAi && ((dl.form || 'summary') === 'summary');
+    var result = applyPostDedup(merged, { applyMergeWin: applyMergeWin });
+    result.sort(function (a, b) { return a.atMs - b.atMs; });
+    if (result.length > MAX_ENTRIES) { result = result.slice(0, MAX_ENTRIES); }
+    return result;
+  }
+
   function tickNow(now) {
+    if (!anyEnabled()) { return 0; }
     if (!AR.Bridge || !AR.Bridge.notifyNow) { return 0; }
     now = now || Date.now();
     var list = [];
-    /**
-     * 关键：build() 会滤掉「atMs <= now + 30s」的条目（Android 侧不需要补发过去的时间），
-     * 但前台轮询恰恰要在「刚好到点」那一刻看到它。所以把基准时间往前挪 2.5 分钟，
-     * 让窗口覆盖 [now-2min, now+1min]，再用下面的 2 分钟窗口过滤。
-     */
-    try { list = build(new Date(now - 150000)); } catch (e) { return 0; }
+    try { list = effectiveList(new Date(now - 150000)); } catch (e) { return 0; }
     var fired = loadFired();
     var hit = 0;
     for (var i = 0; i < list.length; i++) {
       var it = list[i];
       if (!it || !it.atMs) { continue; }
-      /* 只弹「刚刚到点」的：2 分钟窗口，避免打开 App 时把一堆旧提醒全弹出来 */
       if (it.atMs > now || it.atMs < now - 120000) { continue; }
       if (fired[it.id]) { continue; }
       try { AR.Bridge.notifyNow(it.title, it.text); } catch (e) { }
       fired[it.id] = now;
+      pushRecentCopy(it.title, it.text);
       hit++;
     }
     if (hit) { saveFired(fired); }
     return hit;
   }
 
-  /** 判断是否使用系统级定时调度（Android AlarmManager / macOS UNCalendarNotificationTrigger） */
   function usesNativeScheduler() {
     if (!AR.Bridge) { return false; }
     var p = AR.Bridge.platform ? AR.Bridge.platform() : '';
     return !!(AR.Bridge.hasAndroid || p === 'macos');
   }
 
-  /** 只在 Windows 自动跑（Android / macOS 用系统闹钟调度，不前台轮询重复弹） */
   function tickWindows(now) {
     if (!AR.Bridge || !AR.Bridge.hasWebView2) { return 0; }
     if (AR.Bridge.platform && AR.Bridge.platform() === 'macos') { return 0; }
     return tickNow(now);
   }
 
-  /** 前台轮询启停（只在 Windows 用；重复调用安全） */
   function ensureTick() {
     if (!AR.Bridge || !AR.Bridge.hasWebView2) { return; }
     if (AR.Bridge.platform && AR.Bridge.platform() === 'macos') { return; }
@@ -760,8 +1578,25 @@
     try { return unescape(encodeURIComponent(s)).length; } catch (e) { return s.length * 3; }
   }
 
+  function stripPayloadItem(it) {
+    if (!it) { return null; }
+    return {
+      id: it.id,
+      atMs: it.atMs,
+      title: it.title,
+      text: it.text || '',
+      channel: it.channel || 'class',
+      target: it.target || ''
+    };
+  }
+
   function serializePayload(list) {
-    var arr = Array.isArray(list) ? list : [];
+    var src = Array.isArray(list) ? list : [];
+    var arr = [];
+    for (var i = 0; i < src.length; i++) {
+      var clean = stripPayloadItem(src[i]);
+      if (clean) { arr.push(clean); }
+    }
     var json = JSON.stringify(arr);
     if (utf8ByteLen(json) <= MAX_PAYLOAD_BYTES) { return json; }
     var lo = 0, hi = arr.length, best = '[]';
@@ -815,18 +1650,22 @@
       try { AR.Bridge.cancelReminders(); } catch (e) { }
       return;
     }
-    /**
-     * v0.5.1b：原生返回值以前被丢掉（scheduleReminders 会返回 "ok" 或 "error: ..."）。
-     * 现在记下来：排障时能看到「到底排上了没有、报什么错」。
-     */
     try {
-      var list = build();
+      harvestDeliveredRecentCopy(Date.now());
+      var list = effectiveList();
       var payload = serializePayload(list);
       var p = AR.Bridge.scheduleReminders(payload);
       if (p && p.then) {
         p.then(function (res) {
           lastResult = (res == null ? 'null' : String(res));
           lastResultAt = Date.now();
+          if (lastResult === 'ok') {
+            var snap = [];
+            for (var si = 0; si < list.length && si < 48; si++) {
+              snap.push({ id: list[si].id, atMs: list[si].atMs, title: list[si].title, text: list[si].text });
+            }
+            saveJson(LAST_SCHED_KEY, snap);
+          }
           if (isPermDeniedResult(lastResult)) {
             notifyPermDenied(!!explicit);
           } else if (lastResult.indexOf('error') === 0) {
@@ -848,8 +1687,9 @@
   function sync(immediate, explicit) {
     if (timer) { clearTimeout(timer); timer = null; }
     if (AR.Bridge && AR.Bridge.hasWebView2) { ensureTick(); }
-    if (immediate) { pushNow(explicit); return; }
-    timer = setTimeout(function () { timer = null; pushNow(explicit); }, DEBOUNCE_MS);
+    if (immediate) { pushNow(explicit); }
+    else { timer = setTimeout(function () { timer = null; pushNow(explicit); }, DEBOUNCE_MS); }
+    scheduleAiRefreshIfNeeded();
   }
 
   function enable() {
@@ -865,18 +1705,32 @@
   }
 
   AR.Reminders = {
+    PRESET_DOCS: PRESET_DOCS,
+    getActiveSoulMd: getActiveSoulMd,
+    getActiveContextMd: getActiveContextMd,
     enabled: enabled,
     anyEnabled: anyEnabled,
     leadMinutes: leadMinutes,
     dailyCfg: dailyCfg,
+    smartCfg: smartCfg,
     normTimes: normTimes,
     summary: summary,
     taskLine: taskLine,
     build: build,
-    /** v0.5.1c：预览「下一条会发什么」——和真实发送同一套 build() */
+    effectiveList: effectiveList,
+    upcomingImportant: upcomingImportant,
+    refreshAi: refreshAi,
+    maybeAutoRefreshAi: scheduleAiRefreshIfNeeded,
+    aiStatus: aiStatus,
+    skipSource: skipSource,
+    unskipSource: unskipSource,
+    skipItem: skipItem,
+    unskipItem: unskipItem,
+    clearSkipLedger: clearSkipLedger,
+    clearLedger: clearLedger,
     preview: function (now) {
       var t = (now == null) ? Date.now() : Number(now);
-      var list = build(new Date(t));
+      var list = effectiveList(new Date(t));
       var out = [];
       for (var i = 0; i < list.length && out.length < 12; i++) {
         if (list[i].atMs >= t - 1000) { out.push(list[i]); }
@@ -891,11 +1745,11 @@
     enable: enable,
     cancel: cancel,
     MAX_DAILY_TIMES: MAX_DAILY_TIMES,
-    lastResult: function () { return { result: lastResult, at: lastResultAt, size: (function () { try { return build().length; } catch (e) { return -1; } })() }; },
-    tickWindows: tickWindows,      // 手动跑一次前台检查（排障/测试用）
-    tickNow: tickNow,              // 平台无关的「到点补发」，Android 手动排障用
+    lastResult: function () { return { result: lastResult, at: lastResultAt, size: (function () { try { return effectiveList().length; } catch (e) { return -1; } })() }; },
+    tickWindows: tickWindows,
+    tickNow: tickNow,
     ensureTick: ensureTick,
     stopTick: stopTick,
-    clearFired: function () { try { localStorage.removeItem(FIRED_KEY); } catch (e) { } }
+    clearFired: clearLedger
   };
 })();
