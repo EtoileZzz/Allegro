@@ -6134,6 +6134,15 @@ body[data-perf] .evimp-batch-drawer .pick-trigger.tag-anim-pop .ar-ico { animati
   justify-content: space-between;
   gap: 8px;
 }
+.ntf-head-wrap {
+  flex-wrap: wrap;
+  row-gap: 6px;
+}
+.ntf-more-btn {
+  margin-top: 8px;
+  width: 100%;
+  justify-content: center;
+}
 .ntf-head-left {
   display: flex;
   align-items: center;
@@ -6174,6 +6183,9 @@ body[data-perf] .evimp-batch-drawer .pick-trigger.tag-anim-pop .ar-ico { animati
   flex-direction: column;
   gap: 8px;
   margin-top: 10px;
+}
+.ar-acc .ntf-list {
+  margin-top: 0;
 }
 .ntf-item {
   display: flex;

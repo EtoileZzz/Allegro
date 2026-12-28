@@ -43,6 +43,7 @@ function shouldSkip(name, parentDir) {
   // android/assets 是构建脚本从 app/ 复制出来的副本，不进源码包
   if (name === 'assets' && /[\\/]android$/.test(parentDir || '')) { return true; }
   if (skipFileNames.has(name)) { return true; }
+  if (/^bench-.*\.(json|js)$/i.test(name)) { return true; }
   return skipFileExt.has(path.extname(name).toLowerCase());
 }
 

@@ -7287,21 +7287,71 @@ function renderLongTaskList(host) {
     dndCard.appendChild(pierceRow);
     box.appendChild(dndCard);
 
-    /* ── 接下来（实时列表 + 换种说法 + 预览下一条通知） ── */
+    /* ── 接下来（实时列表 + 换种说法 + 预览） ── */
     var previewCard = el('<div class="ntf-card"></div>');
-    var prevHead = el('<div class="ntf-head"></div>');
+    var prevHead = el('<div class="ntf-head ntf-head-wrap"></div>');
     var nearDays = Math.round((Number(sm.nearHours) || 48) / 24);
     var prevTitle = el('<span class="ntf-card-title">接下来 ' + nearDays + ' 天</span>');
     var prevActs = el('<div class="row gap" style="flex-wrap:nowrap"></div>');
     refreshCopyBtn = el('<button class="chip-btn" type="button"' + (aiAvailable && aiConfigured && sm.aiEnabled ? '' : ' hidden') + '>换种说法</button>');
-    var previewBtn = el('<button class="chip-btn" type="button">预览下一条通知</button>');
+    var previewBtn = el('<button class="chip-btn" type="button">预览</button>');
     prevActs.appendChild(refreshCopyBtn);
     prevActs.appendChild(previewBtn);
     prevHead.appendChild(prevTitle);
     prevHead.appendChild(prevActs);
     previewCard.appendChild(prevHead);
 
+    var upcomingExpanded = false;
     var upcomingListEl = el('<div class="ntf-list"></div>');
+    function renderUpcomingRow(it) {
+      var dt = new Date(it.atMs);
+      var hm = (dt.getHours() < 10 ? '0' : '') + dt.getHours() + ':' + (dt.getMinutes() < 10 ? '0' : '') + dt.getMinutes();
+      var md = (dt.getMonth() + 1) + '-' + (dt.getDate() < 10 ? '0' : '') + dt.getDate();
+      var chCls = it.channel === 'urgent' ? 'is-urgent' : (it.channel === 'class' ? 'is-class' : 'is-daily');
+      var row = el('<div class="ntf-item">'
+        + '<div class="ntf-item-time"><span>' + esc(hm) + '</span><span class="ntf-dot ' + chCls + '"></span></div>'
+        + '<div class="ntf-item-main">'
+        + '<div class="ntf-item-title">' + esc(it.title) + '</div>'
+        + '<div class="ntf-item-text">' + esc(md + ' · ' + (it.text || '')) + '</div>'
+        + '<div class="ntf-item-acts">'
+        + '<button class="chip-btn" type="button" data-act="skip">跳过</button>'
+        + (aiAvailable && aiConfigured && sm.aiEnabled ? '<button class="chip-btn" type="button" data-act="never">不再提醒这类</button>' : '')
+        + '</div></div></div>');
+      var skipBtn = row.querySelector('[data-act="skip"]');
+      skipBtn.addEventListener('click', function () {
+        if (reminders && reminders.skipItem) { reminders.skipItem(it, '已跳过'); }
+        else if (reminders && reminders.skipSource) { reminders.skipSource(it.sourceKey || it.id, it.eventStartMs || it.atMs, '已跳过'); }
+        if (reminders && reminders.sync) { reminders.sync(true); }
+        paintUpcoming();
+        AR.UI.toastUndo('这次先跳过', '撤销', function () {
+          if (reminders && reminders.unskipItem) { reminders.unskipItem(it); }
+          else if (reminders && reminders.unskipSource) { reminders.unskipSource(it.sourceKey || it.id); }
+          if (reminders && reminders.sync) { reminders.sync(true); }
+          paintUpcoming();
+        });
+      });
+      var neverBtn = row.querySelector('[data-act="never"]');
+      if (neverBtn) {
+        neverBtn.addEventListener('click', function () {
+          var rule = '少提醒「' + String(it.title || '此类').replace(/\d+:\d+/g, '').trim().slice(0, 8) + '」';
+          var prevPref = sm.prefText || '';
+          var nextPref = prevPref ? (prevPref + '，' + rule) : rule;
+          writeSmart({ prefText: nextPref });
+          if (prefArea) { prefArea.value = nextPref; }
+          if (reminders && reminders.skipItem) { reminders.skipItem(it, '不再提醒'); }
+          else if (reminders && reminders.skipSource) { reminders.skipSource(it.sourceKey || it.id, it.eventStartMs || it.atMs, '不再提醒'); }
+          paintUpcoming();
+          AR.UI.toastUndo('已记入提醒要求', '撤销', function () {
+            writeSmart({ prefText: prevPref });
+            if (prefArea) { prefArea.value = prevPref; }
+            if (reminders && reminders.unskipItem) { reminders.unskipItem(it); }
+            else if (reminders && reminders.unskipSource) { reminders.unskipSource(it.sourceKey || it.id); }
+            paintUpcoming();
+          });
+        });
+      }
+      return row;
+    }
     function paintUpcoming() {
       upcomingListEl.innerHTML = '';
       var list = [];
@@ -7309,65 +7359,41 @@ function renderLongTaskList(host) {
         list = (reminders && reminders.effectiveList) ? reminders.effectiveList(new Date()) : [];
       } catch (e) { list = []; }
       var limitMs = Date.now() + (Number(sm.nearHours) || 48) * 3600000;
-      var shown = [];
-      for (var i = 0; i < list.length && shown.length < 6; i++) {
-        if (list[i].atMs <= limitMs) { shown.push(list[i]); }
+      var allNear = [];
+      for (var i = 0; i < list.length; i++) {
+        if (list[i].atMs <= limitMs) { allNear.push(list[i]); }
       }
-      prevTitle.textContent = '接下来 ' + Math.round((Number(sm.nearHours) || 48) / 24) + ' 天（' + shown.length + ' 条）';
-      if (!shown.length) {
+      prevTitle.textContent = '接下来 ' + Math.round((Number(sm.nearHours) || 48) / 24) + ' 天（' + allNear.length + ' 条）';
+      if (!allNear.length) {
         upcomingListEl.appendChild(el('<p class="muted" style="margin:8px 0 2px;font-size:12.5px">这段时间没有待发送的提醒</p>'));
         return;
       }
-      for (var j = 0; j < shown.length; j++) {
-        (function (it) {
-          var dt = new Date(it.atMs);
-          var hm = (dt.getHours() < 10 ? '0' : '') + dt.getHours() + ':' + (dt.getMinutes() < 10 ? '0' : '') + dt.getMinutes();
-          var md = (dt.getMonth() + 1) + '-' + (dt.getDate() < 10 ? '0' : '') + dt.getDate();
-          var chCls = it.channel === 'urgent' ? 'is-urgent' : (it.channel === 'class' ? 'is-class' : 'is-daily');
-          var row = el('<div class="ntf-item">'
-            + '<div class="ntf-item-time"><span>' + esc(hm) + '</span><span class="ntf-dot ' + chCls + '"></span></div>'
-            + '<div class="ntf-item-main">'
-            + '<div class="ntf-item-title">' + esc(it.title) + '</div>'
-            + '<div class="ntf-item-text">' + esc(md + ' · ' + (it.text || '')) + '</div>'
-            + '<div class="ntf-item-acts">'
-            + '<button class="chip-btn" type="button" data-act="skip">跳过</button>'
-            + (aiAvailable && aiConfigured && sm.aiEnabled ? '<button class="chip-btn" type="button" data-act="never">不再提醒这类</button>' : '')
-            + '</div></div></div>');
-          var skipBtn = row.querySelector('[data-act="skip"]');
-          skipBtn.addEventListener('click', function () {
-            if (reminders && reminders.skipItem) { reminders.skipItem(it, '已跳过'); }
-            else if (reminders && reminders.skipSource) { reminders.skipSource(it.sourceKey || it.id, it.eventStartMs || it.atMs, '已跳过'); }
-            if (reminders && reminders.sync) { reminders.sync(true); }
-            paintUpcoming();
-            AR.UI.toastUndo('这次先跳过', '撤销', function () {
-              if (reminders && reminders.unskipItem) { reminders.unskipItem(it); }
-              else if (reminders && reminders.unskipSource) { reminders.unskipSource(it.sourceKey || it.id); }
-              if (reminders && reminders.sync) { reminders.sync(true); }
-              paintUpcoming();
-            });
-          });
-          var neverBtn = row.querySelector('[data-act="never"]');
-          if (neverBtn) {
-            neverBtn.addEventListener('click', function () {
-              var rule = '少提醒「' + String(it.title || '此类').replace(/\d+:\d+/g, '').trim().slice(0, 8) + '」';
-              var prevPref = sm.prefText || '';
-              var nextPref = prevPref ? (prevPref + '，' + rule) : rule;
-              writeSmart({ prefText: nextPref });
-              if (prefArea) { prefArea.value = nextPref; }
-              if (reminders && reminders.skipItem) { reminders.skipItem(it, '不再提醒'); }
-              else if (reminders && reminders.skipSource) { reminders.skipSource(it.sourceKey || it.id, it.eventStartMs || it.atMs, '不再提醒'); }
-              paintUpcoming();
-              AR.UI.toastUndo('已记入提醒要求', '撤销', function () {
-                writeSmart({ prefText: prevPref });
-                if (prefArea) { prefArea.value = prevPref; }
-                if (reminders && reminders.unskipItem) { reminders.unskipItem(it); }
-                else if (reminders && reminders.unskipSource) { reminders.unskipSource(it.sourceKey || it.id); }
-                paintUpcoming();
-              });
-            });
+      var topN = Math.min(6, allNear.length);
+      for (var j = 0; j < topN; j++) {
+        upcomingListEl.appendChild(renderUpcomingRow(allNear[j]));
+      }
+      if (allNear.length > 6) {
+        var moreList = el('<div class="ntf-list"></div>');
+        for (var m = 6; m < allNear.length; m++) {
+          moreList.appendChild(renderUpcomingRow(allNear[m]));
+        }
+        var moreAcc = (AR.UI && AR.UI.wrapAccordion) ? AR.UI.wrapAccordion(moreList, upcomingExpanded) : moreList;
+        if (!AR.UI || !AR.UI.wrapAccordion) { moreList.hidden = !upcomingExpanded; }
+        upcomingListEl.appendChild(moreAcc);
+        var expLabel = upcomingExpanded ? '收起' : ('展开全部（共 ' + allNear.length + ' 条）');
+        var expBtn = el('<button class="tk-exp-btn ntf-more-btn' + (upcomingExpanded ? ' open' : '') + '" type="button" data-ntf-more><em>' + esc(expLabel) + '</em><i>›</i></button>');
+        expBtn.addEventListener('click', function () {
+          upcomingExpanded = !upcomingExpanded;
+          expBtn.classList.toggle('open', upcomingExpanded);
+          expBtn.querySelector('em').textContent = upcomingExpanded ? '收起' : ('展开全部（共 ' + allNear.length + ' 条）');
+          if (AR.UI && AR.UI.animateAccordion && moreAcc !== moreList) {
+            AR.UI.animateAccordion(moreAcc, upcomingExpanded, { reveal: true });
+          } else {
+            moreList.hidden = !upcomingExpanded;
           }
-          upcomingListEl.appendChild(row);
-        })(shown[j]);
+          if (AR.Bridge && AR.Bridge.haptic) { AR.Bridge.haptic('light', expBtn); }
+        });
+        upcomingListEl.appendChild(expBtn);
       }
     }
     refreshCopyBtn.addEventListener('click', function () {
@@ -7482,7 +7508,7 @@ function renderLongTaskList(host) {
     var maxTimes = (reminders && reminders.MAX_DAILY_TIMES) || 4;
     var dl = AR.Store.notifDaily();
     var sm = AR.Store.notifSmart ? AR.Store.notifSmart() : {
-      aiEnabled: true, mode: 'full', freedom: 'standard', proactiveLimit: 2,
+      aiEnabled: true, mode: 'full', freedom: 'standard',
       tone: 'natural', lastPreset: 'natural',
       prefText: '', soulMd: '', contextMd: '', refreshPolicy: 'onChange', thinkingLevel: 'auto',
       nearHours: 48, radarDays: 30, radarExam: true, radarLongTask: true, relayDays: 7,
@@ -7553,7 +7579,7 @@ function renderLongTaskList(host) {
       var aiAdvCard = el('<div class="ntf-card"></div>');
       aiAdvCard.appendChild(el('<div class="ntf-head"><span class="ntf-card-title">高级设置</span></div>'));
 
-      var docHead = el('<div class="ntf-head" style="margin-top:12px"><span class="field-label" style="margin:0">写法与作息</span></div>');
+      var docHead = el('<div class="ntf-head ntf-head-wrap" style="margin-top:12px"><span class="field-label" style="margin:0">写法与作息</span></div>');
       var docBtns = el('<div class="row gap" style="flex-wrap:nowrap"></div>');
       var importBtn = el('<button class="chip-btn" type="button">导入</button>');
       var exportBtn = el('<button class="chip-btn" type="button">导出</button>');
@@ -7584,9 +7610,7 @@ function renderLongTaskList(host) {
         var patch = {};
         if (activeDocTab === 'soul') {
           if (sm.tone !== 'custom') {
-            var baseDoc = (reminders && reminders.PRESET_DOCS && reminders.PRESET_DOCS[sm.lastPreset]) || reminders.PRESET_DOCS.natural;
             patch.tone = 'custom';
-            patch.soulMd = baseDoc.soul;
           }
           patch.soulMd = val;
           writeSmart(patch, true);
@@ -7700,19 +7724,6 @@ function renderLongTaskList(host) {
         { v: 'free', t: '自由' }
       ], sm.freedom === 'free' ? 'free' : 'standard', 'ntf-freedom', function (v) {
         writeSmart({ freedom: v });
-      }));
-
-      aiAdvCard.appendChild(el('<div class="field-label" style="margin-top:16px">主动新增上限</div>'));
-      aiAdvCard.appendChild(el('<p class="muted" style="margin:2px 0 6px;font-size:12px">仅自动安排模式生效，0 表示不主动新增</p>'));
-      var initPl = (sm.proactiveLimit === 0 || sm.proactiveLimit === '0') ? 0 : (Number(sm.proactiveLimit) || 2);
-      aiAdvCard.appendChild(makeSeg([
-        { v: 0, t: '0' },
-        { v: 1, t: '1' },
-        { v: 2, t: '2' },
-        { v: 3, t: '3' },
-        { v: 5, t: '5' }
-      ], initPl, 'ntf-proactive', function (v) {
-        writeSmart({ proactiveLimit: Number(v) });
       }));
 
       var ctxHead = el('<div class="ntf-head" style="margin-top:16px"><span class="field-label" style="margin:0">传给 AI 的上下文</span></div>');
@@ -10619,9 +10630,11 @@ function renderLongTaskList(host) {
     var box = el('<div></div>');
     var plat = AR.Bridge.platform();
     box.appendChild(el('<p class="muted">Allegro v' + AR.Const.APP_VERSION + ' · '
-      + (plat === 'android' ? 'Android' : (plat === 'windows' ? 'Windows' : '浏览器预览'))
+      + (plat === 'android' ? 'Android' : (plat === 'windows' ? 'Windows' : (plat === 'macos' ? 'macOS' : '浏览器预览')))
       + (AR.Bridge.deviceName() ? ' · ' + esc(AR.Bridge.deviceName()) : '')
       + (AR.Bridge.sdkInt() ? ' · API ' + AR.Bridge.sdkInt() : '') + '</p>'));
+    box.appendChild(el('<p class="muted">versionCode ' + esc(AR.Const.APP_VERSION_CODE || '-')
+      + ' · Build Time ' + esc(AR.Const.APP_BUILD_TIME || '-') + '</p>'));
     box.appendChild(el('<p class="muted">数据格式 v' + AR.Const.SCHEMA_VERSION
       + ' · 导入格式 ' + ((AR.MdParse && AR.MdParse.PARSE_VERSION) || 'v1') + ' · 提示词 ' + ((AR.Prompt && AR.Prompt.version) || '-') + '</p>'));
     var row = el('<div class="row gap">'

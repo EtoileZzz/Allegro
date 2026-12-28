@@ -36,7 +36,7 @@ $sdk       = Join-Path $buildRoot 'sdk'
 $platform  = Join-Path $sdk 'platforms\android-34\android.jar'
 $bt        = Join-Path $sdk 'build-tools\34.0.0'
 $version   = '0.6.0a'
-$versionCode = 97
+$versionCode = 98
 
 # ---------------------------------------------------------------------------
 # Version consistency: build.ps1 and AndroidManifest.xml both hard-code the

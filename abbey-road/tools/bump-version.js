@@ -44,8 +44,15 @@ function swapRe(rel, re, to) {
   console.log('已更新 ' + rel);
 }
 
+function pad2(n) { return n < 10 ? '0' + n : String(n); }
+const nowDt = new Date();
+const buildTime = nowDt.getFullYear() + '-' + pad2(nowDt.getMonth() + 1) + '-' + pad2(nowDt.getDate())
+  + ' ' + pad2(nowDt.getHours()) + ':' + pad2(nowDt.getMinutes());
+
 const cur = read(path.join(root, 'app/js/core.js')).text.match(/APP_VERSION = '([\d.a-z]+)'/)[1];
 swapRe('app/js/core.js', /APP_VERSION = '[\d.a-z]+'/, "APP_VERSION = '" + next + "'");
+swapRe('app/js/core.js', /APP_VERSION_CODE = \d+/, 'APP_VERSION_CODE = ' + code);
+swapRe('app/js/core.js', /APP_BUILD_TIME = '[^']+'/, "APP_BUILD_TIME = '" + buildTime + "'");
 swapRe('android/AndroidManifest.xml', /android:versionCode="\d+"/, 'android:versionCode="' + code + '"');
 swapRe('android/AndroidManifest.xml', /android:versionName="[\d.a-z]+"/, 'android:versionName="' + next + '"');
 swapRe('android/build.ps1', /\$version   = '[\d.a-z]+'/, "$version   = '" + next + "'");
@@ -60,6 +67,14 @@ if (fs.existsSync(path.join(root, '../macos/Info.plist'))) {
     /(<key>CFBundleShortVersionString<\/key>\s*<string>)[^<]+(<\/string>)/,
     '$1' + next + '$2');
   swapRe('../macos/Info.plist',
+    /(<key>CFBundleVersion<\/key>\s*<string>)[^<]+(<\/string>)/,
+    '$1' + next + '$2');
+}
+if (fs.existsSync(path.join(root, '../macos/widgets/Info.plist'))) {
+  swapRe('../macos/widgets/Info.plist',
+    /(<key>CFBundleShortVersionString<\/key>\s*<string>)[^<]+(<\/string>)/,
+    '$1' + next + '$2');
+  swapRe('../macos/widgets/Info.plist',
     /(<key>CFBundleVersion<\/key>\s*<string>)[^<]+(<\/string>)/,
     '$1' + next + '$2');
 }

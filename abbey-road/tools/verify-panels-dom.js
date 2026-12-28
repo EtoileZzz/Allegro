@@ -617,7 +617,7 @@ async function testCloudPanel() {
       JSON.stringify({ stats, toggle: adjToggle && textOf(adjToggle) }));
   }
 
-  /* ══ 7. 提醒「更多设置 → 高级设置」：自由度与主动新增上限（P23） ══ */
+  /* ══ 7. 提醒「更多设置 → 高级设置」：自由度分段与移除主动上限（P23） ══ */
   {
     const envAi = bootPanels({ platform: 'windows' });
     envAi.AR.Vision = Object.assign(envAi.AR.Vision || {}, {
@@ -639,15 +639,54 @@ async function testCloudPanel() {
     const frSeg = envAi.dom.grid.querySelector('[data-segkey="ntf-freedom"]');
     const plSeg = envAi.dom.grid.querySelector('[data-segkey="ntf-proactive"]');
     const freeBtn = frSeg && frSeg.querySelector('[data-val="free"]');
-    const lim3Btn = plSeg && plSeg.querySelector('[data-val="3"]');
     if (freeBtn) { freeBtn.click(); }
-    if (lim3Btn) { lim3Btn.click(); }
     const saved = envAi.AR.Store.notifSmart();
-    ok('P23 更多设置渲染「高级设置」卡片且自由度/主动新增上限分段回写配置',
+    ok('P23 更多设置渲染「高级设置」卡片且自由度分段回写配置（已移除主动新增上限）',
       txt.indexOf('高级设置') >= 0 && txt.indexOf('AI 进阶') < 0
-      && !!frSeg && !!plSeg
-      && saved.freedom === 'free' && saved.proactiveLimit === 3,
-      JSON.stringify({ hasTitle: txt.indexOf('高级设置') >= 0, saved: { freedom: saved.freedom, proactiveLimit: saved.proactiveLimit } }));
+      && !!frSeg && !plSeg
+      && saved.freedom === 'free',
+      JSON.stringify({ hasTitle: txt.indexOf('高级设置') >= 0, hasProactive: !!plSeg, saved: { freedom: saved.freedom } }));
+  }
+
+  /* ══ 8. 「接下来 N 天」真实总数与展开全部（P24） ══ */
+  {
+    const envUp = bootPanels({ platform: 'windows' });
+    const baseMs = Date.now() + 3600000;
+    const mockList = [];
+    for (let i = 0; i < 9; i++) {
+      mockList.push({ id: 'm' + i, sourceKey: 'm' + i, atMs: baseMs + i * 1800000, title: '提醒 ' + i, text: '内容 ' + i, channel: 'daily' });
+    }
+    envUp.AR.Reminders = Object.assign(envUp.AR.Reminders || {}, {
+      effectiveList: () => mockList,
+      preview: () => mockList
+    });
+    envUp.AR.Panels.renderSettings();
+    envUp.dom.document.querySelector('#set-notify .set-cat-head').click();
+    const txtUp = textOf(envUp.dom.grid);
+    const moreBtn = envUp.dom.grid.querySelector('[data-ntf-more]');
+    const btnTxtBefore = moreBtn ? textOf(moreBtn) : '';
+    const hasOpenBefore = moreBtn ? moreBtn.classList.contains('open') : null;
+    if (moreBtn) { moreBtn.click(); }
+    const btnTxtAfter = moreBtn ? textOf(moreBtn) : '';
+    const hasOpenAfter = moreBtn ? moreBtn.classList.contains('open') : null;
+    ok('P24 接下来 N 天显示真实总数（9 条）、默认折叠超出的项并提供展开全部按钮',
+      txtUp.indexOf('（9 条）') >= 0 && !!moreBtn && btnTxtBefore.indexOf('展开全部（共 9 条）') >= 0
+      && btnTxtAfter.indexOf('收起') >= 0
+      && hasOpenBefore === false && hasOpenAfter === true,
+      JSON.stringify({ btnTxtBefore, btnTxtAfter, hasOpenBefore, hasOpenAfter }));
+  }
+
+  /* ══ 9. 关于与帮助显示 macOS、versionCode 与 Build Time（P25） ══ */
+  {
+    const envAb = bootPanels({ platform: 'macos' });
+    envAb.AR.Panels.renderSettings();
+    envAb.dom.document.querySelector('#set-about .set-cat-head').click();
+    const txtAb = textOf(envAb.dom.grid);
+    ok('P25 关于与帮助显示 macOS、versionCode 与 Build Time',
+      txtAb.indexOf('macOS') >= 0 && txtAb.indexOf('浏览器预览') < 0
+      && txtAb.indexOf('versionCode ' + envAb.AR.Const.APP_VERSION_CODE) >= 0
+      && txtAb.indexOf('Build Time ' + envAb.AR.Const.APP_BUILD_TIME) >= 0,
+      JSON.stringify({ code: envAb.AR.Const.APP_VERSION_CODE, bt: envAb.AR.Const.APP_BUILD_TIME }));
   }
 }
 

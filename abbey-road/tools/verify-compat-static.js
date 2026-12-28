@@ -606,7 +606,7 @@ if (fs.existsSync(macPlistPath)) {
   ok('C172 作业按「布置日起每天提醒」而不是到期',
     remC.indexOf('assignmentsFor') >= 0 && remC.indexOf('due-') < 0);
   ok('C173 提醒有 preview()（设置页预览下一条）',
-    remC.indexOf('preview: function') >= 0 && panelsSync.indexOf('预览下一条通知') >= 0);
+    remC.indexOf('preview: function') >= 0 && (panelsSync.indexOf('>预览</button>') >= 0 || panelsSync.indexOf('预览下一条通知') >= 0));
   ok('C174 最近记录可「展开全部」',
     fs.readFileSync(path.join(appDir, 'js/ui.js'), 'utf8').indexOf('data-rec-all') >= 0);
   /* ── 0.5.1a：学期去重 + 通知自检 ── */

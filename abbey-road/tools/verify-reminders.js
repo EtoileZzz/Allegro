@@ -131,7 +131,7 @@ function newTask(env, text, goalTarget, unit) {
   ok('N8 汇总一条：每个时间点只 1 条', sum.length === 1, '实际 ' + sum.length);
   ok('N9 汇总正文含任务与明日课程预告', /背单词/.test(sum[0].text) && /1 节课/.test(sum[0].text), sum[0].text);
 
-  setDaily(env, { times: ['21:00'], form: 'byType', includeEvents: true });
+  setDaily(env, { times: ['08:00'], form: 'byType', includeEvents: true });
   const byType = todayOnly(env);
   ok('N10 按类型分条：任务 + 课程 + 日程 = 3 条', byType.length === 3, JSON.stringify(byType.map((x) => x.title)));
   ok('N11 不同类型标题不同', new Set(byType.map((x) => x.title)).size === 3);
@@ -683,57 +683,64 @@ runAsyncChecks().then(() => {
       ok('N56b 修改课程备注触发哈希变化并刷新', rNote.ok && !rNote.cached && hashes[0] !== hashes[1], JSON.stringify({ rNote, hashes }));
     }
 
-    // N57: 客户端硬拦截（丢弃静音课/已达标任务、主动上限默认 2 条并支持 0/3、撞上静音课的 daily 自动顺延 +5m）
+    // N57: 客户端硬拦截（丢弃静音课/已达标任务/伪造 class 假课；full 不设主动上限、撞课顺延 +5m；anchor 拦主动新增；force:true 合并当前缓存进 recentCopy）
     {
       const env = makeEnv({ noCourses: true });
+      const tomKey = dateKey(addDays(new Date(), 1));
       setDaily(env, { times: ['21:00'], quietEnabled: true, quietStart: '23:00', quietEnd: '07:30' });
       const st = env.S.get();
       st.settings.notifications.enabled = true;
-      st.settings.notifications.smart = Object.assign(env.S.notifSmart(), { mode: 'full' });
-      const defLimit = env.S.notifSmart().proactiveLimit;
+      st.settings.notifications.smart = Object.assign(env.S.notifSmart(), { mode: 'full', freedom: 'standard', tone: 'warm' });
       const defFreedom = env.S.notifSmart().freedom;
       env.AR.Schedule.dayItems = () => [{ blockId: 'bm', courseId: 'c_mute', start: '14:00', end: '15:30', displayName: '静音课', location: { raw: '操场' }, course: { id: 'c_mute', name: '静音课' } }];
       env.S.notifOverrides().courses['c_mute'] = { leadMin: -1 };
       const doneId = env.S.todoUpsert({ text: '已满任务', goal: { target: 2, unit: '次' }, cadence: { type: 'unlimited' } }).id;
       env.S.todoAddEntry(doneId, 2, '');
       env.S.save(true);
+      let seenTemps = [];
+      let seenPayloads = [];
       env.AR.Vision = {
         isTextConfigured: () => true,
         getConfig: () => ({ model: 'm' }),
-        completeText: () => Promise.resolve(JSON.stringify([
-          { sourceKey: 'course:c_mute:' + KEY_T + ':bm', at: KEY_T + ' 13:45', channel: 'class', title: '静音课', text: '不该出现', target: 'course:c_mute' },
-          { sourceKey: 'taskown:' + doneId + ':' + KEY_T + ':1000', at: KEY_T + ' 10:00', channel: 'daily', title: '已满', text: '不该出现', target: 'task:' + doneId },
-          { sourceKey: 'proactive-1', at: KEY_T + ' 14:30', channel: 'daily', title: '撞课主动1', text: '应顺延至15:35', target: 'view:today' },
-          { sourceKey: 'proactive-2', at: KEY_T + ' 16:00', channel: 'daily', title: '主动2', text: '默认上限2应放行', target: 'view:today' },
-          { sourceKey: 'proactive-3', at: KEY_T + ' 17:00', channel: 'daily', title: '主动3', text: '超默认上限2应丢弃', target: 'view:today' }
-        ]))
+        completeText: (_sys, userJson, _img, opts) => {
+          seenTemps.push(opts && opts.temperature);
+          seenPayloads.push(JSON.parse(userJson));
+          return Promise.resolve(JSON.stringify([
+            { sourceKey: 'course:c_mute:' + tomKey + ':bm', at: tomKey + ' 13:45', channel: 'class', title: '静音课', text: '不该出现', target: 'course:c_mute' },
+            { sourceKey: 'course:fake_halluc:' + tomKey + ':x', at: tomKey + ' 09:00', channel: 'class', title: '伪造假课', text: '不在nearItems中应拦截', target: 'course:fake_halluc' },
+            { sourceKey: 'taskown:' + doneId + ':' + tomKey + ':1000', at: tomKey + ' 10:00', channel: 'daily', title: '已满', text: '不该出现', target: 'task:' + doneId },
+            { sourceKey: 'proactive-1', at: tomKey + ' 14:30', channel: 'daily', title: '撞课主动1', text: '应顺延至15:35', target: 'view:today' },
+            { sourceKey: 'proactive-2', at: tomKey + ' 16:00', channel: 'daily', title: '主动2', text: '不设上限应放行', target: 'view:today' },
+            { sourceKey: 'proactive-3', at: tomKey + ' 17:00', channel: 'daily', title: '主动3', text: '不设上限也应放行', target: 'view:today' }
+          ]));
+        }
       };
       const res = await env.R.refreshAi({ force: true });
       const items = JSON.parse(env.store['allegro.reminders.aiCache.v1'] || '{"items":[]}').items;
       const p1 = items.filter((x) => x.sourceKey === 'proactive-1')[0];
-      const p2 = items.filter((x) => x.sourceKey === 'proactive-2')[0];
       const p1Date = p1 ? new Date(p1.atMs) : null;
-      ok('N57a 客户端硬拦截：默认 standard/上限2，丢弃静音/已达标/第3条主动，撞课顺延至 15:35',
-        defLimit === 2 && defFreedom === 'standard'
-        && res.ok && items.length === 2 && !!p1 && !!p2 && p1Date.getHours() === 15 && p1Date.getMinutes() === 35,
-        JSON.stringify({ defLimit, defFreedom, res, items }));
+      ok('N57a 客户端硬拦截：丢弃静音/已达标/伪造class、warm温度0.60、full不设主动上限且撞课顺延至 15:35',
+        defFreedom === 'standard' && seenTemps[0] === 0.60
+        && res.ok && items.length === 3 && !!p1 && p1Date.getHours() === 15 && p1Date.getMinutes() === 35
+        && !items.some((x) => x.sourceKey === 'course:fake_halluc:' + tomKey + ':x'),
+        JSON.stringify({ defFreedom, seenTemps, res, items }));
 
-      // 上限设为 0 → 全部主动新增被丢弃
-      st.settings.notifications.smart = Object.assign(env.S.notifSmart(), { proactiveLimit: 0 });
+      // 再次 force:true（「换种说法」）应把当前缓存前几条临时并入 recentCopy
       await env.R.refreshAi({ force: true });
-      const items0 = JSON.parse(env.store['allegro.reminders.aiCache.v1'] || '{"items":[]}').items;
-      // 上限设为 3 → 3 条主动新增全部放行
-      st.settings.notifications.smart = Object.assign(env.S.notifSmart(), { proactiveLimit: 3 });
+      const secondRecent = (seenPayloads[1] && seenPayloads[1].recentCopy) || [];
+      // anchor 模式仍拦截主动新增
+      st.settings.notifications.smart = Object.assign(env.S.notifSmart(), { mode: 'anchor' });
       await env.R.refreshAi({ force: true });
-      const items3 = JSON.parse(env.store['allegro.reminders.aiCache.v1'] || '{"items":[]}').items;
-      ok('N57b 主动新增上限自定义 0/3 生效',
-        items0.length === 0 && items3.length === 3,
-        JSON.stringify({ len0: items0.length, len3: items3.length }));
+      const itemsAnchor = JSON.parse(env.store['allegro.reminders.aiCache.v1'] || '{"items":[]}').items;
+      ok('N57b 换种说法临时注入当前文案至 recentCopy 且 anchor 模式仍拦截主动新增',
+        secondRecent.some((x) => x.title === '撞课主动1') && itemsAnchor.length === 0,
+        JSON.stringify({ secondRecent, anchorLen: itemsAnchor.length }));
     }
 
-    // N58: 4 处补传上下文（typeLabel+star、allDayEvents、courseName、periodProgress）与 freedom/proactiveLimit 反映在 prompt/payload/hash
+    // N58: 4 处补传上下文（typeLabel+star、allDayEvents过滤静音项、courseName、periodProgress）与 freedom 反映在 prompt/payload
     {
       const env = makeEnv({ noCourses: true });
+      setDaily(env, { times: ['18:00'], form: 'byType', includeEvents: true, eventReminders: true });
       const st = env.S.get();
       st.settings.notifications.enabled = true;
       st.types = st.types || [];
@@ -742,8 +749,10 @@ runAsyncChecks().then(() => {
       st.courses.push({ id: 'c_math', name: '高等数学', colorKey: 'blue', teacherIds: [] });
       st.events = [
         { id: 'ev_timed', title: '乐队排练', type: 'club_custom', date: KEY_T, start: '19:00', end: '20:30', star: true },
-        { id: 'ev_allday', title: '运动会报名截止', type: 'club_custom', date: KEY_T, star: true, note: '填表交团支书' }
+        { id: 'ev_allday', title: '运动会报名截止', type: 'club_custom', date: KEY_T, star: true, note: '填表交团支书' },
+        { id: 'ev_allday_mute', title: '静音全天项', type: 'club_custom', date: KEY_T, note: '绝不可传入' }
       ];
+      env.S.notifOverrides().events['ev_allday_mute'] = { leadMin: -1 };
       st.tasks = [
         { id: 'hw_due', text: '第三章习题', courseId: 'c_math', date: KEY_T, due: KEY_T, done: false },
         { id: 'hw_old', text: '第四章预习', courseId: 'c_math', date: '2026-12-01', due: '', done: false }
@@ -752,32 +761,376 @@ runAsyncChecks().then(() => {
       env.S.todoAddEntry(wkTodo.id, 1, '');
       env.S.save(true);
 
-      st.settings.notifications.smart = Object.assign(env.S.notifSmart(), { mode: 'full', freedom: 'standard', proactiveLimit: 2 });
+      st.settings.notifications.smart = Object.assign(env.S.notifSmart(), { mode: 'full', freedom: 'standard' });
       const prevStd = env.R.previewAiContext(BASE_T);
       const sch = prevStd.payload.context.schedule.today;
       const evTimed = (sch.busyBlocks || []).filter((x) => x.name === '乐队排练')[0];
       const evAll = (sch.allDayEvents || []).filter((x) => x.title === '运动会报名截止')[0];
+      const evAllMute = (sch.allDayEvents || []).filter((x) => x.title === '静音全天项')[0];
       const impEv = (prevStd.payload.importantItems || []).filter((x) => x.id === 'ev_timed')[0];
       const impHw = (prevStd.payload.importantItems || []).filter((x) => x.id === 'hw_due')[0];
       const backHw = (prevStd.payload.context.taskProfile.backlogHomework || []).filter((x) => x.id === 'hw_old')[0];
       const actTk = (prevStd.payload.context.taskProfile.activeTasks || []).filter((x) => x.id === wkTodo.id)[0];
 
-      st.settings.notifications.smart = Object.assign(env.S.notifSmart(), { mode: 'full', freedom: 'free', proactiveLimit: 5 });
+      st.settings.notifications.smart = Object.assign(env.S.notifSmart(), { mode: 'full', freedom: 'free' });
       const prevFree = env.R.previewAiContext(BASE_T);
 
-      ok('N58 补传 typeLabel+star/allDayEvents/courseName/periodProgress 且 freedom/上限 反映在 prompt 与 payload',
+      ok('N58 补传 typeLabel+star/allDayEvents(过滤静音)/courseName/periodProgress 且 freedom 反映在 prompt 与 payload',
         !!evTimed && evTimed.typeLabel === '社团' && evTimed.star === true
         && !!evAll && evAll.typeLabel === '社团' && evAll.star === true
+        && !evAllMute && prevStd.jsonText.indexOf('静音全天项') < 0
         && (sch.notes || []).some((n) => n.name === '运动会报名截止' && n.note === '填表交团支书')
         && !!impEv && impEv.typeLabel === '社团' && impEv.star === true
         && !!impHw && impHw.courseName === '高等数学'
         && !!backHw && backHw.courseName === '高等数学'
         && !!actTk && /本周 1\/3 次/.test(actTk.periodProgress)
-        && prevStd.payload.freedom === 'standard' && prevStd.payload.proactiveLimit === 2
-        && prevStd.systemPrompt.indexOf('标准档') >= 0 && prevStd.systemPrompt.indexOf('主动新增上限为 2') >= 0
-        && prevFree.payload.freedom === 'free' && prevFree.payload.proactiveLimit === 5
-        && prevFree.systemPrompt.indexOf('自由档') >= 0 && prevFree.systemPrompt.indexOf('主动新增上限为 5') >= 0,
-        JSON.stringify({ evTimed, evAll, impEv, impHw, backHw, actTk }));
+        && prevStd.payload.freedom === 'standard' && prevStd.payload.proactiveLimit === undefined
+        && prevStd.systemPrompt.indexOf('标准档') >= 0 && prevStd.systemPrompt.indexOf('不设固定主动新增上限') >= 0
+        && prevFree.payload.freedom === 'free'
+        && prevFree.systemPrompt.indexOf('自由档') >= 0 && prevFree.systemPrompt.indexOf('不设固定主动新增上限') >= 0,
+        JSON.stringify({ evTimed, evAll, evAllMute, impEv, impHw, backHw, actTk }));
+    }
+
+    // N59: 当天全天日程过 08:30 自动补入并避开正在上的课、byType 仅过滤已结束课表、ongoingNow 防幻觉
+    {
+      const env = makeEnv({ noCourses: true });
+      const midDay = new Date(BASE_T.getFullYear(), BASE_T.getMonth(), BASE_T.getDate(), 14, 51, 0);
+      setDaily(env, { times: ['18:00', '22:00'], form: 'byType', includeEvents: true, eventReminders: true, quietEnabled: true, quietStart: '00:00', quietEnd: '07:00' });
+      const st = env.S.get();
+      st.settings.notifications.enabled = true;
+      st.settings.notifications.smart = Object.assign(env.S.notifSmart(), { mode: 'full', freedom: 'standard' });
+      env.AR.Schedule.dayItems = (day) => {
+        if (day.getDate() !== midDay.getDate()) { return []; }
+        return [
+          { blockId: 'b1', courseId: 'c1', start: '08:00', end: '09:35', displayName: '英语口语', location: { raw: '210' }, course: { id: 'c1', name: '英语口语' } },
+          { blockId: 'b2', courseId: 'c2', start: '13:30', end: '15:55', displayName: '大学物理B1', location: { raw: '102' }, course: { id: 'c2', name: '大学物理B1' } }
+        ];
+      };
+      st.events = [
+        { id: 'ev_pen', title: '钢笔上墨', date: KEY_T, type: 'other' },
+        { id: 'ev_lib', title: '图书馆4-620', date: KEY_T, start: '19:00', end: '21:00', type: 'other' }
+      ];
+      env.S.save(true);
+      const list = env.R.build(midDay);
+      const pen = list.filter((x) => x.sourceKey === 'event:ev_pen:' + KEY_T)[0];
+      const penD = pen ? new Date(pen.atMs) : null;
+      const cls1800 = list.filter((x) => x.sourceKey === 'daily-' + KEY_T + '-1800-c');
+      const ev1800 = list.filter((x) => x.sourceKey === 'daily-' + KEY_T + '-1800-e');
+      const prev = env.R.previewAiContext(midDay);
+      const keys = Object.keys(prev.payload);
+      ok('N59 全天日程过 08:30 顺延避课补入、byType 18:00 仅过滤已结束课表、ongoingNow 置底且含防幻觉约束',
+        !!pen && penD.getHours() === 16 && penD.getMinutes() === 0
+        && cls1800.length === 0 && ev1800.length === 1
+        && Array.isArray(prev.payload.ongoingNow) && prev.payload.ongoingNow.length === 1 && prev.payload.ongoingNow[0].name === '大学物理B1'
+        && keys.indexOf('ongoingNow') > keys.indexOf('nearItems')
+        && prev.systemPrompt.indexOf('ongoingNow') >= 0
+        && prev.systemPrompt.indexOf('不可整批删光') >= 0,
+        JSON.stringify({ penAt: penD && (penD.getHours() + ':' + penD.getMinutes()), cls1800: cls1800.length, ev1800: ev1800.length, ongoingNow: prev.payload.ongoingNow }));
+    }
+
+    // N60: 子代理审计修复回归（upcomingImportant/daySnapshot/ongoingNow 过滤静音与 scope*、关闭总开关 effectiveList 为空、each 周目标文案）
+    {
+      const env = makeEnv({ noCourses: true });
+      const midDay = new Date(BASE_T.getFullYear(), BASE_T.getMonth(), BASE_T.getDate(), 14, 10, 0);
+      setDaily(env, { times: ['08:00', '18:00'], form: 'byType', includeEvents: true, eventReminders: true, quietEnabled: true, quietStart: '00:00', quietEnd: '07:00' });
+      const st = env.S.get();
+      st.settings.notifications.enabled = true;
+      st.courses = [
+        { id: 'c_ok', name: '高数', colorKey: 'blue', teacherIds: [] },
+        { id: 'c_m', name: '静音体育', colorKey: 'gray', teacherIds: [] }
+      ];
+      env.AR.Schedule.dayItems = (day) => {
+        if (day.getDate() !== midDay.getDate()) { return []; }
+        return [
+          { blockId: 'b_m', courseId: 'c_m', start: '14:00', end: '15:30', displayName: '静音体育', location: { raw: '操场' }, course: st.courses[1] },
+          { blockId: 'b_ok', courseId: 'c_ok', start: '19:00', end: '20:30', displayName: '高数', location: { raw: '101' }, course: st.courses[0] }
+        ];
+      };
+      env.S.notifOverrides().courses['c_m'] = { leadMin: -1 };
+      st.events = [
+        { id: 'ev_imp_m', title: '静音考试', type: 'exam', date: KEY_T, start: '14:00', end: '16:00', star: true },
+        { id: 'ev_imp_ok', title: '正常考试', type: 'exam', date: KEY_T, start: '19:00', end: '21:00', star: true }
+      ];
+      env.S.notifOverrides().events['ev_imp_m'] = { leadMin: -1 };
+      const tdMute = env.S.todoUpsert({ text: '静音目标任务', goal: { target: 10, unit: '次' }, cadence: { type: 'unlimited' } });
+      env.S.notifOverrides().tasks[tdMute.id] = { mute: true };
+      const tdWk = env.S.todoUpsert({ text: '每周阅读', cadence: { type: 'weekly', times: 3 } });
+      env.S.todoAddEntry(tdWk.id, 1, '');
+      env.S.save(true);
+
+      const imp = env.R.upcomingImportant(midDay);
+      const prev = env.R.previewAiContext(midDay);
+      const cls18 = env.R.build(midDay).filter((x) => x.sourceKey === 'daily-' + KEY_T + '-1800-c');
+      setDaily(env, { times: ['18:00'], form: 'each', includeEvents: false });
+      const wkItem = env.R.build(midDay).filter((x) => x.target === 'task:' + tdWk.id)[0];
+
+      // 关闭总开关后 effectiveList 返回空
+      st.settings.notifications.enabled = false;
+      st.settings.notifications.daily.enabled = false;
+      st.settings.notifications.smart = Object.assign(env.S.notifSmart(), { aiEnabled: true });
+      env.S.save(true);
+      env.store['allegro.reminders.aiCache.v1'] = JSON.stringify({ generatedAt: Date.now(), items: [{ id: 'stale', atMs: Date.now() + 60000, title: '旧缓存', text: '', channel: 'daily' }] });
+      const offList = env.R.effectiveList(midDay);
+
+      ok('N60 upcomingImportant/daySnapshot/ongoingNow 全量过滤静音项、each 周目标标「本周」、关闭总开关 effectiveList 返回空',
+        !imp.some((x) => x.id === 'ev_imp_m' || x.id === tdMute.id)
+        && imp.some((x) => x.id === 'ev_imp_ok')
+        && (prev.payload.ongoingNow || []).length === 0
+        && cls18.length === 1 && cls18[0].text.indexOf('静音体育') < 0
+        && !!wkItem && /本周 1\/3 次/.test(wkItem.text)
+        && offList.length === 0,
+        JSON.stringify({ impIds: imp.map((x) => x.id), ongoingNow: prev.payload.ongoingNow, cls18, wkText: wkItem && wkItem.text, offLen: offList.length }));
+    }
+
+    // N61: System Prompt 精简与按模式裁剪 + natural/warm soul.md 去冲突
+    {
+      const env = makeEnv({ noCourses: true });
+      setDaily(env, { times: ['18:00'], form: 'byType', includeEvents: true, eventReminders: true });
+      const st = env.S.get();
+      st.settings.notifications.enabled = true;
+      st.settings.notifications.smart = Object.assign(env.S.notifSmart(), { mode: 'anchor', freedom: 'standard', tone: 'natural', soulMd: '' });
+      env.S.save(true);
+      const pvAnchor = env.R.previewAiContext(BASE_T);
+
+      st.settings.notifications.smart = Object.assign(env.S.notifSmart(), { mode: 'full', freedom: 'standard', tone: 'natural', soulMd: '' });
+      env.S.save(true);
+      const pvStd = env.R.previewAiContext(BASE_T);
+
+      st.settings.notifications.smart = Object.assign(env.S.notifSmart(), { mode: 'full', freedom: 'free', tone: 'warm', soulMd: '' });
+      env.S.save(true);
+      const pvFree = env.R.previewAiContext(BASE_T);
+
+      ok('N61 Prompt 按模式裁剪、置顶 sourceKey 铁律、natural/warm soul.md 去除擅自跳过冲突',
+        pvAnchor.systemPrompt.indexOf('sourceKey 铁律') >= 0
+        && pvAnchor.systemPrompt.indexOf('自由档') < 0 && pvAnchor.systemPrompt.indexOf('标准档') < 0
+        && pvStd.systemPrompt.indexOf('标准档') >= 0 && pvStd.systemPrompt.indexOf('自由档') < 0
+        && pvStd.systemPrompt.indexOf('直接跳过') < 0
+        && pvFree.systemPrompt.indexOf('自由档') >= 0 && pvFree.systemPrompt.indexOf('标准档') < 0
+        && pvFree.systemPrompt.indexOf('最多挑一次') < 0,
+        JSON.stringify({
+          anchorHasKey: pvAnchor.systemPrompt.indexOf('sourceKey 铁律') >= 0,
+          stdLen: pvStd.systemPrompt.length,
+          freeLen: pvFree.systemPrompt.length
+        }));
+    }
+
+    // N62: 漏项检测 + 轻量补全（最多 3 轮）+ skipByPref:true 显式跳过 + 报错/超轮本地兜底
+    {
+      function makePatchEnv() {
+        const env = makeEnv({ noCourses: true });
+        const tomKey = dateKey(addDays(new Date(), 1));
+        setDaily(env, { times: ['18:00'], form: 'each', includeEvents: true, eventReminders: true, quietEnabled: true, quietStart: '00:00', quietEnd: '07:00' });
+        const st = env.S.get();
+        st.settings.notifications.enabled = true;
+        st.settings.notifications.smart = Object.assign(env.S.notifSmart(), { mode: 'full', freedom: 'standard', tone: 'natural', prefText: 'ev_skip 不要提醒' });
+        env.AR.Schedule.dayItems = (day) => {
+          if (dateKey(day) !== tomKey) { return []; }
+          return [{ blockId: 'b1', courseId: 'c_math', start: '10:00', end: '11:35', displayName: '高数', location: { raw: '101' }, course: { id: 'c_math', name: '高数' } }];
+        };
+        st.events = [
+          { id: 'ev_keep', title: '保留日程', date: tomKey, start: '14:00', end: '15:00', type: 'other' },
+          { id: 'ev_skip', title: '跳过日程', date: tomKey, start: '16:00', end: '17:00', type: 'other' }
+        ];
+        st.tasks = [
+          { id: 'hw_m', text: '高数作业', courseId: 'c_math', date: tomKey, due: tomKey, done: false }
+        ];
+        env.S.save(true);
+        return { env, tomKey };
+      }
+
+      // 场景 A：第 1 轮补全补回 ev_keep + 显式 skipByPref 跳过 ev_skip
+      const a = makePatchEnv();
+      let callsA = 0;
+      let patchPayloadA = null;
+      a.env.AR.Vision = {
+        isTextConfigured: () => true,
+        getConfig: () => ({ model: 'm' }),
+        completeText: (_sys, userJson) => {
+          callsA++;
+          if (callsA === 1) {
+            return Promise.resolve(JSON.stringify([
+              { sourceKey: 'course:c_math:' + a.tomKey + ':b1', at: a.tomKey + ' 09:30', channel: 'class', title: '高数', text: '10:00 101', target: 'course:c_math' },
+              { sourceKey: 'hw:hw_m:' + a.tomKey, at: a.tomKey + ' 18:00', channel: 'daily', title: '高数作业', text: '记得写', target: 'hw:hw_m' }
+            ]));
+          }
+          patchPayloadA = JSON.parse(userJson);
+          return Promise.resolve(JSON.stringify([
+            { sourceKey: 'event:ev_keep:' + a.tomKey, at: a.tomKey + ' 13:30', channel: 'daily', title: '保留日程', text: '14:00 开始', target: 'event:ev_keep' },
+            { sourceKey: 'event:ev_skip:' + a.tomKey, skipByPref: true }
+          ]));
+        }
+      };
+      const resA = await a.env.R.refreshAi({ force: true });
+      const itemsA = JSON.parse(a.env.store['allegro.reminders.aiCache.v1'] || '{"items":[]}').items;
+      const keepA = itemsA.filter((x) => x.sourceKey === 'event:ev_keep:' + a.tomKey)[0];
+      const skipA = itemsA.filter((x) => x.sourceKey === 'event:ev_skip:' + a.tomKey)[0];
+
+      // 场景 B：补全第 1 轮报错 → 立即停重试并本地兜底补回
+      const b = makePatchEnv();
+      let callsB = 0;
+      b.env.AR.Vision = {
+        isTextConfigured: () => true,
+        getConfig: () => ({ model: 'm' }),
+        completeText: () => {
+          callsB++;
+          if (callsB === 1) {
+            return Promise.resolve(JSON.stringify([
+              { sourceKey: 'course:c_math:' + b.tomKey + ':b1', at: b.tomKey + ' 09:30', channel: 'class', title: '高数', text: '10:00 101', target: 'course:c_math' }
+            ]));
+          }
+          return Promise.reject(new Error('network error'));
+        }
+      };
+      const resB = await b.env.R.refreshAi({ force: true });
+      const itemsB = JSON.parse(b.env.store['allegro.reminders.aiCache.v1'] || '{"items":[]}').items;
+      const keepB = itemsB.filter((x) => x.sourceKey === 'event:ev_keep:' + b.tomKey)[0];
+
+      // 场景 C：补全 3 轮均返回空数组 → 最多 3 轮后本地兜底补回
+      const c = makePatchEnv();
+      let callsC = 0;
+      c.env.AR.Vision = {
+        isTextConfigured: () => true,
+        getConfig: () => ({ model: 'm' }),
+        completeText: () => {
+          callsC++;
+          if (callsC === 1) {
+            return Promise.resolve(JSON.stringify([
+              { sourceKey: 'course:c_math:' + c.tomKey + ':b1', at: c.tomKey + ' 09:30', channel: 'class', title: '高数', text: '10:00 101', target: 'course:c_math' }
+            ]));
+          }
+          return Promise.resolve('[]');
+        }
+      };
+      const resC = await c.env.R.refreshAi({ force: true });
+      const itemsC = JSON.parse(c.env.store['allegro.reminders.aiCache.v1'] || '{"items":[]}').items;
+      const keepC = itemsC.filter((x) => x.sourceKey === 'event:ev_keep:' + c.tomKey)[0];
+
+      ok('N62 轻量补全 1 轮补回+skipByPref放行、报错立即停止重试转兜底、3 轮仍漏转本地兜底',
+        resA.ok && callsA === 2 && resA.patchRounds === 1 && resA.fallbackCount === 0
+        && !!patchPayloadA && patchPayloadA.missingItems.length === 2
+        && !!keepA && keepA._fromAi === true && !skipA
+        && resB.ok && callsB === 2 && resB.fallbackCount >= 2 && !!keepB && !keepB._fromAi
+        && resC.ok && callsC === 4 && resC.patchRounds === 3 && resC.fallbackCount >= 2 && !!keepC && !keepC._fromAi,
+        JSON.stringify({
+          A: { resA, callsA, missingLen: patchPayloadA && patchPayloadA.missingItems.length, hasKeep: !!keepA, hasSkip: !!skipA },
+          B: { resB, callsB, hasKeep: !!keepB },
+          C: { resC, callsC, hasKeep: !!keepC }
+        }));
+    }
+
+    // N63: 审计修复回归（同步抛错不锁死 aiInFlight、eventpre 改写不重复、空 prefText 拒收 skipByPref、全员跳过不回退本地、freeGaps 跨午夜边界、nearClassKeys 锁 class）
+    {
+      const tom = addDays(new Date(), 1);
+      const tomKey = dateKey(tom);
+      const dayAfterKey = dateKey(addDays(new Date(), 2));
+
+      // 1) completeText 同步抛错时 aiInFlight 必须复位
+      const eThrow = makeEnv({ noCourses: true });
+      setDaily(eThrow, { times: ['18:00'] });
+      eThrow.S.get().settings.notifications.enabled = true;
+      eThrow.S.get().settings.notifications.smart = Object.assign(eThrow.S.notifSmart(), { mode: 'full', freedom: 'standard' });
+      eThrow.S.save(true);
+      let throwOnce = true;
+      eThrow.AR.Vision = {
+        isTextConfigured: () => true,
+        getConfig: () => ({ model: 'm' }),
+        completeText: () => {
+          if (throwOnce) { throwOnce = false; throw new Error('sync boom'); }
+          return Promise.resolve(JSON.stringify([{ sourceKey: 'daily-' + tomKey + '-1800', at: tomKey + ' 18:00', channel: 'daily', title: '恢复', text: 'ok', target: 'view:today' }]));
+        }
+      };
+      const r1 = await eThrow.R.refreshAi({ force: true });
+      const r2 = await eThrow.R.refreshAi({ force: true });
+
+      // 2) eventpre 日期后缀被改写为前一天时判定已覆盖不重复补全 + nearClassKeys 强锁 class
+      const ePre = makeEnv({ noCourses: true });
+      setDaily(ePre, { times: [], eventReminders: true, quietEnabled: true, quietStart: '00:00', quietEnd: '07:00' });
+      ePre.S.get().settings.notifications.enabled = true;
+      ePre.S.get().settings.notifications.smart = Object.assign(ePre.S.notifSmart(), { mode: 'full', freedom: 'standard', prefText: '' });
+      ePre.AR.Schedule.dayItems = (day) => dateKey(day) === tomKey
+        ? [{ blockId: 'b1', courseId: 'c_cls', start: '10:00', end: '11:35', displayName: '高数', location: { raw: '101' }, course: { id: 'c_cls', name: '高数' } }]
+        : [];
+      ePre.S.get().events = [{ id: 'ev_ex', title: '线代考', type: 'exam', date: dayAfterKey, start: '23:00', end: '23:30', star: true }];
+      ePre.S.save(true);
+      let callsPre = 0;
+      ePre.AR.Vision = {
+        isTextConfigured: () => true,
+        getConfig: () => ({ model: 'm' }),
+        completeText: () => {
+          callsPre++;
+          return Promise.resolve(JSON.stringify([
+            { sourceKey: 'course:c_cls:' + tomKey + ':b1', at: tomKey + ' 09:30', channel: 'daily', title: '高数', text: '被误降级为daily', target: 'course:c_cls' },
+            { sourceKey: 'eventpre:ev_ex:' + tomKey, at: tomKey + ' 20:00', channel: 'urgent', title: '明早考试', text: '预热', target: 'event:ev_ex' }
+          ]));
+        }
+      };
+      const rPre = await ePre.R.refreshAi({ force: true });
+      const itemsPre = JSON.parse(ePre.store['allegro.reminders.aiCache.v1'] || '{"items":[]}').items;
+      const clsLocked = itemsPre.filter((x) => x.sourceKey === 'course:c_cls:' + tomKey + ':b1')[0];
+
+      // 3) prefText 为空时拒收 skipByPref:true
+      const eEmptyPref = makeEnv({ noCourses: true });
+      setDaily(eEmptyPref, { times: [], eventReminders: true, quietEnabled: true, quietStart: '00:00', quietEnd: '07:00' });
+      eEmptyPref.S.get().settings.notifications.enabled = true;
+      eEmptyPref.S.get().settings.notifications.smart = Object.assign(eEmptyPref.S.notifSmart(), { mode: 'full', freedom: 'standard', prefText: '' });
+      eEmptyPref.S.get().events = [{ id: 'ev_must', title: '必保日程', date: tomKey, start: '15:00', end: '16:00', type: 'other' }];
+      eEmptyPref.S.save(true);
+      let callsEP = 0;
+      eEmptyPref.AR.Vision = {
+        isTextConfigured: () => true,
+        getConfig: () => ({ model: 'm' }),
+        completeText: () => {
+          callsEP++;
+          if (callsEP === 1) { return Promise.resolve('[]'); }
+          return Promise.resolve(JSON.stringify([{ sourceKey: 'event:ev_must:' + tomKey, skipByPref: true }]));
+        }
+      };
+      const rEP = await eEmptyPref.R.refreshAi({ force: true });
+      const itemsEP = JSON.parse(eEmptyPref.store['allegro.reminders.aiCache.v1'] || '{"items":[]}').items;
+
+      // 4) 全员合法 skipByPref:true 时 effectiveList 不回退本地复活被跳过项
+      const eAllSkip = makeEnv({ noCourses: true });
+      setDaily(eAllSkip, { times: [], eventReminders: true, quietEnabled: true, quietStart: '00:00', quietEnd: '07:00' });
+      eAllSkip.S.get().settings.notifications.enabled = true;
+      eAllSkip.S.get().settings.notifications.smart = Object.assign(eAllSkip.S.notifSmart(), { mode: 'full', freedom: 'standard', prefText: '全部跳过' });
+      eAllSkip.S.get().events = [{ id: 'ev_only', title: '唯一日程', date: tomKey, start: '15:00', end: '16:00', type: 'other' }];
+      eAllSkip.S.save(true);
+      let callsAS = 0;
+      eAllSkip.AR.Vision = {
+        isTextConfigured: () => true,
+        getConfig: () => ({ model: 'm' }),
+        completeText: () => {
+          callsAS++;
+          if (callsAS === 1) { return Promise.resolve('[]'); }
+          return Promise.resolve(JSON.stringify([{ sourceKey: 'event:ev_only:' + tomKey, skipByPref: true }]));
+        }
+      };
+      const rAS = await eAllSkip.R.refreshAi({ force: true });
+      const effAS = eAllSkip.R.effectiveList(new Date());
+
+      // 5) freeGaps 跨午夜免打扰边界
+      const eGap = makeEnv({ noCourses: true });
+      setDaily(eGap, { times: [], quietEnabled: true, quietStart: '23:00', quietEnd: '07:30' });
+      eGap.S.get().settings.notifications.enabled = true;
+      eGap.S.save(true);
+      const pvGap1 = eGap.R.previewAiContext(BASE_T);
+      const fg1 = pvGap1.payload.context.schedule.today.freeGaps || [];
+      setDaily(eGap, { times: [], quietEnabled: true, quietStart: '07:00', quietEnd: '06:00' });
+      eGap.S.save(true);
+      const pvGap2 = eGap.R.previewAiContext(BASE_T);
+      const fg2 = pvGap2.payload.context.schedule.today.freeGaps || [];
+
+      ok('N63 同步抛错防死锁、eventpre不重复、空pref拒skipByPref、全员跳过不复活、freeGaps边界、class通道锁定',
+        !r1.ok && r2.ok && r2.reason !== 'busy'
+        && rPre.ok && callsPre === 1 && rPre.patchRounds === 0 && !!clsLocked && clsLocked.channel === 'class'
+        && rEP.ok && rEP.fallbackCount === 1 && itemsEP.some((x) => x.sourceKey === 'event:ev_must:' + tomKey)
+        && rAS.ok && rAS.allSkipped === true && !effAS.some((x) => x.sourceKey === 'event:ev_only:' + tomKey)
+        && fg1.length === 1 && fg1[0] === '08:00-22:30'
+        && fg2.length === 0,
+        JSON.stringify({
+          r1, r2, callsPre, clsCh: clsLocked && clsLocked.channel,
+          rEP, epLen: itemsEP.length, rAS, asEffLen: effAS.length, fg1, fg2
+        }));
     }
   })();
 

@@ -10,6 +10,8 @@ var AR = window.AR || (window.AR = {});
   'use strict';
 
 var APP_VERSION = '0.6.0a';
+  var APP_VERSION_CODE = 98;
+  var APP_BUILD_TIME = '2026-12-28 17:25';
   var SCHEMA_VERSION = 1;
   var STORAGE_KEY = 'abbeyroad.state.v1';
   var LAYOUT_KEY = 'abbeyroad.layout.v1';
@@ -1687,14 +1689,11 @@ function todoLongList() { return todoDailyList(); }
     if (mw !== 0 && mw !== 15 && mw !== 30) { mw = 15; }
     var ar = (m.antiRepeatKeep === 0 || m.antiRepeatKeep === '0') ? 0 : Number(m.antiRepeatKeep);
     if (ar !== 0 && ar !== 5 && ar !== 10) { ar = 5; }
-    var pl = (m.proactiveLimit === 0 || m.proactiveLimit === '0') ? 0 : Number(m.proactiveLimit);
-    if (pl !== 0 && pl !== 1 && pl !== 2 && pl !== 3 && pl !== 5) { pl = 2; }
     var fr = (m.freedom === 'free') ? 'free' : 'standard';
     return {
       aiEnabled: m.aiEnabled !== false,
       mode: m.mode === 'anchor' ? 'anchor' : 'full',
       freedom: fr,
-      proactiveLimit: pl,
       tone: tone,
       lastPreset: lastPreset,
       prefText: String(m.prefText || ''),
@@ -6327,7 +6326,8 @@ function todoLongList() { return todoDailyList(); }
   };
 
   AR.Const = {
-    APP_VERSION: APP_VERSION, SCHEMA_VERSION: SCHEMA_VERSION,
+    APP_VERSION: APP_VERSION, APP_VERSION_CODE: APP_VERSION_CODE, APP_BUILD_TIME: APP_BUILD_TIME,
+    SCHEMA_VERSION: SCHEMA_VERSION,
     STORAGE_KEY: STORAGE_KEY, LAYOUT_KEY: LAYOUT_KEY,
     FMT_SEP: FMT_SEP, FMT_HEADER: FMT_HEADER
   };
