@@ -9,7 +9,7 @@ var AR = window.AR || (window.AR = {});
 (function () {
   'use strict';
 
-var APP_VERSION = '0.6.0';
+var APP_VERSION = '0.6.0a';
   var SCHEMA_VERSION = 1;
   var STORAGE_KEY = 'abbeyroad.state.v1';
   var LAYOUT_KEY = 'abbeyroad.layout.v1';
@@ -1708,7 +1708,11 @@ function todoLongList() { return todoDailyList(); }
       scopeClass: m.scopeClass !== false,
       scopeEvent: m.scopeEvent !== false,
       scopeHw: m.scopeHw !== false,
-      scopeTask: m.scopeTask !== false
+      scopeTask: m.scopeTask !== false,
+      ctxSemester: m.ctxSemester !== false,
+      ctxSchedule: m.ctxSchedule !== false,
+      ctxTaskProfile: m.ctxTaskProfile !== false,
+      ctxSkipFeedback: m.ctxSkipFeedback !== false
     };
   }
 
@@ -1994,6 +1998,7 @@ function todoLongList() { return todoDailyList(); }
       rate: target > 0 ? Math.min(1, total / target) : 0,
       percent: target > 0 ? Math.round(Math.min(1, total / target) * 100) : 0,
       hasGoal: !!goal,
+      goalReached: !!(target > 0 && total >= target),
       done: pGoal > 0 && pDone >= pGoal
     };
   }
@@ -3327,17 +3332,30 @@ function todoLongList() { return todoDailyList(); }
   }
 
   /** 统计一门课还活着的常规时段 + 单次调课（不含 cancel） */
+  function isRealOverrideChange(o) {
+    if (!o || o.deletedAt) { return false; }
+    if (o.type === 'cancel' || o.type === 'move' || o.type === 'makeup' || o.type === 'add') { return true; }
+    if (o.newName || o.newColorKey || o.newPeriodStart || o.newPeriodEnd) { return true; }
+    if ((o.newLocationIds && o.newLocationIds.length) || o.newLocationCleared) { return true; }
+    if ((Array.isArray(o.newTeacherIds) && o.newTeacherIds.length) || o.newTeacherCleared) { return true; }
+    if (o.newDate && o.newDate !== o.date) { return true; }
+    return false;
+  }
+
   function courseSlotStats(courseId) {
-    var bCnt = 0, oCnt = 0, i;
+    var bCnt = 0, addCnt = 0, adjCnt = 0, i;
     var blks = (state && state.blocks) || [];
     for (i = 0; i < blks.length; i++) {
       if (blks[i] && !blks[i].deletedAt && blks[i].courseId === courseId) { bCnt++; }
     }
     var ovs = (state && state.overrides) || [];
     for (i = 0; i < ovs.length; i++) {
-      if (ovs[i] && !ovs[i].deletedAt && ovs[i].courseId === courseId && ovs[i].type !== 'cancel') { oCnt++; }
+      var o = ovs[i];
+      if (!o || o.deletedAt || o.courseId !== courseId) { continue; }
+      if (o.type === 'add' || o.type === 'makeup') { addCnt++; }
+      if (isRealOverrideChange(o)) { adjCnt++; }
     }
-    return { blocks: bCnt, overrides: oCnt, total: bCnt + oCnt };
+    return { blocks: bCnt, overrides: adjCnt, adds: addCnt, total: bCnt + addCnt };
   }
 
   function courseByIdAny(id) {

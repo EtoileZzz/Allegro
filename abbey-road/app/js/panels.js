@@ -1547,6 +1547,10 @@ var AR = window.AR || (window.AR = {});
   var whisperSettingsSub = null; // null = Whisper 设置总览；否则是子分组 key
   var syncdataSub = null;        // null = 数据与同步总览；'archive' = 归档二级页；'trash' = 回收站二级页；'conflicts' = 冲突项管理二级页；'history' = 操作回滚二级页
   var scheduleSub = null;        // null = 课程与课表总览；'courses' = 课程管理二级页
+  var notifySub = null;          // null = 提醒与通知总览；'more' = 更多设置二级页
+  var settingsNavStack = [];     // 统一设置导航返回栈：[{ cat, sub, semId, scrollTop }]
+  var settingsExternalOrigin = null; // 外部跳入设置来源：{ type: 'view'|'whisper'|'pocket', view, label }
+  var courseMgrAdjOpen = {};     // 课程管理页各课程真调停补课折叠态（默认全收起）
   var historyWinPreset = '30s';  // 操作回滚快捷时间窗：'30s' | '5m' | '1h' | '24h' | 'custom'
   var historyTabMode = 'ops';    // 操作回滚标签页：'ops'（操作记录） | 'snaps'（历史快照）
   var historyOpCat = 'all';      // 操作记录分类筛选
@@ -1560,7 +1564,6 @@ var AR = window.AR || (window.AR = {});
   var trashOpenMap = {};         // 回收站二级页各折叠分组开合记忆
   var courseMgrSearch = '';      // 课程管理页搜索过滤词
   var courseMgrSemId = null;     // 指定学期 id（null = 当前学期）
-  var courseMgrFromSemesters = false; // 从学期管理点「课程 ›」进来时返回退回学期管理
   var syncTab = 'sync';        // 「数据与同步」二级页的页内标签
   var settingsSearchQ = '';
   var pendingHighlight = '';
@@ -1580,6 +1583,16 @@ var AR = window.AR || (window.AR = {});
   var SCHEDULE_SUB_TITLES = {
     semesters: '学期管理',
     courses: '课程管理'
+  };
+  var NOTIFY_SUB_TITLES = {
+    more: '更多设置'
+  };
+  var VIEW_BACK_LABELS = {
+    today: '今日',
+    week: '周表',
+    custom: '我的',
+    import: '导入',
+    settings: '设置'
   };
   var WHISPER_SUB_TITLES = {
     appearance: '外观与配色',
@@ -1693,7 +1706,7 @@ var AR = window.AR || (window.AR = {});
 
   /** 直达「数据与同步 → 云同步」面板并高亮定位 */
   function openCloudSyncConfig() {
-    openSettingsCat('syncdata');
+    openSettingsCat('syncdata', { push: !!settingsCat });
     setTimeout(function () {
       var cloudEl = document.getElementById('set-cloud');
       if (cloudEl) {
@@ -2205,10 +2218,13 @@ var AR = window.AR || (window.AR = {});
         b.addEventListener('click', function () {
           pendingHighlight = hit.anchorId ? hit.anchorId : (hit.mode === 'item' ? (hit.matchText || hit.item) : '');
           settingsSearchQ = '';
+          settingsNavStack = [];
+          settingsExternalOrigin = null;
           settingsCat = hit.cat.key;
           whisperSettingsSub = (hit.cat.key === 'whisper' && hit.whSub) ? hit.whSub : null;
           syncdataSub = (hit.cat.key === 'syncdata' && hit.sdSub) ? hit.sdSub : null;
           scheduleSub = (hit.cat.key === 'course' && hit.scSub) ? hit.scSub : null;
+          notifySub = null;
           AR.Bridge.haptic('light', b);
           /**
            * 先把旧页面的滚动位置清零，再渲染 —— 顺序不能反。
@@ -2239,6 +2255,82 @@ var AR = window.AR || (window.AR = {});
     });
   }
 
+  function currentSubOf(catKey) {
+    if (catKey === 'whisper') { return whisperSettingsSub; }
+    if (catKey === 'syncdata') { return syncdataSub; }
+    if (catKey === 'course') { return scheduleSub; }
+    if (catKey === 'notify') { return notifySub; }
+    return null;
+  }
+
+  function catLabelOf(catKey) {
+    var cats = settingsCats();
+    for (var i = 0; i < cats.length; i++) {
+      if (cats[i].key === catKey) { return cats[i].label; }
+    }
+    return '设置';
+  }
+
+  function locLabel(loc) {
+    if (!loc || !loc.cat) { return '设置'; }
+    if (loc.cat === 'whisper' && loc.sub && WHISPER_SUB_TITLES[loc.sub]) { return WHISPER_SUB_TITLES[loc.sub]; }
+    if (loc.cat === 'syncdata' && loc.sub && SYNCDATA_SUB_TITLES[loc.sub]) { return SYNCDATA_SUB_TITLES[loc.sub]; }
+    if (loc.cat === 'course' && loc.sub && SCHEDULE_SUB_TITLES[loc.sub]) { return SCHEDULE_SUB_TITLES[loc.sub]; }
+    if (loc.cat === 'notify' && loc.sub && NOTIFY_SUB_TITLES[loc.sub]) { return NOTIFY_SUB_TITLES[loc.sub]; }
+    return catLabelOf(loc.cat);
+  }
+
+  function captureSettingsFrame() {
+    var b = $('settingsBody');
+    return {
+      cat: settingsCat,
+      sub: currentSubOf(settingsCat),
+      semId: courseMgrSemId || null,
+      scrollTop: b ? (b.scrollTop || 0) : 0
+    };
+  }
+
+  function pushSettingsFrame() {
+    if (!settingsCat) { return; }
+    var frame = captureSettingsFrame();
+    var top = settingsNavStack.length ? settingsNavStack[settingsNavStack.length - 1] : null;
+    if (top && top.cat === frame.cat && top.sub === frame.sub && top.semId === frame.semId) {
+      top.scrollTop = frame.scrollTop;
+      return;
+    }
+    settingsNavStack.push(frame);
+    if (settingsNavStack.length > 16) { settingsNavStack.shift(); }
+  }
+
+  function applyBackBtnLabel(backBtn) {
+    if (!backBtn) { return; }
+    var target = settingsNavStack.length
+      ? locLabel(settingsNavStack[settingsNavStack.length - 1])
+      : ((settingsExternalOrigin && settingsExternalOrigin.label) ? settingsExternalOrigin.label : '设置');
+    var txt = '‹ 返回' + target;
+    backBtn.textContent = txt;
+    backBtn.setAttribute('aria-label', '返回' + target);
+  }
+
+  function applySettingsLoc(loc, scrollTop) {
+    var nextCat = (loc && loc.cat) || null;
+    var nextSub = (loc && loc.sub) || null;
+    if (settingsCat === 'whisper' && nextCat !== 'whisper' && AR.Whisper && AR.Whisper.relock) {
+      try { AR.Whisper.relock(); } catch (e) { }
+    }
+    settingsCat = nextCat;
+    whisperSettingsSub = (nextCat === 'whisper') ? nextSub : null;
+    syncdataSub = (nextCat === 'syncdata') ? nextSub : null;
+    scheduleSub = (nextCat === 'course') ? nextSub : null;
+    notifySub = (nextCat === 'notify') ? nextSub : null;
+    courseMgrSemId = (loc && loc.semId) ? loc.semId : null;
+    renderSettings();
+    var b = $('settingsBody');
+    if (b) {
+      b.scrollTop = (typeof scrollTop === 'number' && isFinite(scrollTop)) ? scrollTop : 0;
+    }
+  }
+
   function syncSettingsHeader() {
     bindSettingsHeadBack();
     var head = $('settingsHead');
@@ -2252,7 +2344,7 @@ var AR = window.AR || (window.AR = {});
       for (var i = 0; i < cats.length; i++) {
         if (cats[i].key === settingsCat) { cat = cats[i]; break; }
       }
-      if (!cat) { settingsCat = null; whisperSettingsSub = null; syncdataSub = null; scheduleSub = null; }
+      if (!cat) { settingsCat = null; whisperSettingsSub = null; syncdataSub = null; scheduleSub = null; notifySub = null; }
     }
     if (!cat) {
       if (backBtn) { backBtn.hidden = true; }
@@ -2263,7 +2355,7 @@ var AR = window.AR || (window.AR = {});
     }
     if (cat.key === 'whisper' && whisperSettingsSub && WHISPER_SUB_TITLES[whisperSettingsSub]) {
       var subTitle = WHISPER_SUB_TITLES[whisperSettingsSub];
-      if (backBtn) { backBtn.hidden = false; }
+      if (backBtn) { backBtn.hidden = false; applyBackBtnLabel(backBtn); }
       if (head) { head.classList.add('is-sub'); }
       if (titleEl) { titleEl.textContent = subTitle; }
       if (subEl) { subEl.hidden = false; subEl.textContent = '设置 / Whisper / ' + subTitle; }
@@ -2276,7 +2368,7 @@ var AR = window.AR || (window.AR = {});
         var sdTargetSem = AR.Store.semesterById(courseMgrSemId);
         if (sdTargetSem && sdTargetSem.name) { sdSemSuffix = ' · ' + sdTargetSem.name; }
       }
-      if (backBtn) { backBtn.hidden = false; }
+      if (backBtn) { backBtn.hidden = false; applyBackBtnLabel(backBtn); }
       if (head) { head.classList.add('is-sub'); }
       if (titleEl) { titleEl.textContent = sdTitle; }
       if (subEl) { subEl.hidden = false; subEl.textContent = '设置 / 数据与同步 / ' + sdTitle + sdSemSuffix; }
@@ -2289,13 +2381,21 @@ var AR = window.AR || (window.AR = {});
         var scTargetSem = AR.Store.semesterById(courseMgrSemId);
         if (scTargetSem && scTargetSem.name) { scSemSuffix = ' · ' + scTargetSem.name; }
       }
-      if (backBtn) { backBtn.hidden = false; }
+      if (backBtn) { backBtn.hidden = false; applyBackBtnLabel(backBtn); }
       if (head) { head.classList.add('is-sub'); }
       if (titleEl) { titleEl.textContent = scTitle; }
       if (subEl) { subEl.hidden = false; subEl.textContent = '设置 / 课程与课表 / ' + scTitle + scSemSuffix; }
       return;
     }
-    if (backBtn) { backBtn.hidden = false; }
+    if (cat.key === 'notify' && notifySub && NOTIFY_SUB_TITLES[notifySub]) {
+      var nfTitle = NOTIFY_SUB_TITLES[notifySub];
+      if (backBtn) { backBtn.hidden = false; applyBackBtnLabel(backBtn); }
+      if (head) { head.classList.add('is-sub'); }
+      if (titleEl) { titleEl.textContent = nfTitle; }
+      if (subEl) { subEl.hidden = false; subEl.textContent = '设置 / 提醒与通知 / ' + nfTitle; }
+      return;
+    }
+    if (backBtn) { backBtn.hidden = false; applyBackBtnLabel(backBtn); }
     if (head) { head.classList.add('is-sub'); }
     if (titleEl) { titleEl.textContent = cat.label; }
     if (subEl) { subEl.hidden = false; subEl.textContent = '设置 / ' + cat.label; }
@@ -2370,15 +2470,22 @@ var AR = window.AR || (window.AR = {});
     else if (W.whenReady) { W.whenReady(trigger); }
   }
 
-  function openSettingsCat(key) {
+  function openSettingsCat(key, opts) {
+    opts = opts || {};
+    if (opts.push && settingsCat && (settingsCat !== key || currentSubOf(settingsCat))) {
+      pushSettingsFrame();
+    } else if (!opts.push) {
+      settingsNavStack = [];
+      settingsExternalOrigin = null;
+    }
     if (settingsCat === 'whisper' && key !== 'whisper' && AR.Whisper && AR.Whisper.relock) {
       try { AR.Whisper.relock(); } catch (e) { }
     }
     whisperSettingsSub = null;
     syncdataSub = null;
     scheduleSub = null;
+    notifySub = null;
     courseMgrSemId = null;
-    courseMgrFromSemesters = false;
     settingsCat = key;
     renderSettings();
     var b = $('settingsBody');
@@ -2387,26 +2494,81 @@ var AR = window.AR || (window.AR = {});
     if (key === 'whisper') { maybePromptWhisperUnlock(); }
   }
 
-  function openSyncdataSub(subKey) {
+  function openSyncdataSub(subKey, semId) {
+    if (settingsCat && (settingsCat !== 'syncdata' || syncdataSub !== (subKey || null))) {
+      pushSettingsFrame();
+    }
     settingsCat = 'syncdata';
     syncdataSub = subKey || null;
     scheduleSub = null;
-    if (subKey !== 'courses') { courseMgrSemId = null; courseMgrFromSemesters = false; }
+    notifySub = null;
+    whisperSettingsSub = null;
+    courseMgrSemId = (subKey === 'courses') ? (semId || null) : null;
     renderSettings();
     var b = $('settingsBody');
     if (b) { b.scrollTop = 0; }
     playSettingsEnter('in');
   }
 
-  function openScheduleSub(subKey) {
+  function openScheduleSub(subKey, semId) {
+    if (settingsCat && (settingsCat !== 'course' || scheduleSub !== (subKey || null))) {
+      pushSettingsFrame();
+    }
     settingsCat = 'course';
     scheduleSub = subKey || null;
     syncdataSub = null;
-    if (subKey !== 'courses') { courseMgrSemId = null; courseMgrFromSemesters = false; }
+    notifySub = null;
+    whisperSettingsSub = null;
+    courseMgrSemId = (subKey === 'courses') ? (semId || null) : null;
     renderSettings();
     var b = $('settingsBody');
     if (b) { b.scrollTop = 0; }
     playSettingsEnter('in');
+  }
+
+  function openNotifySub(subKey) {
+    if (settingsCat && (settingsCat !== 'notify' || notifySub !== (subKey || null))) {
+      pushSettingsFrame();
+    }
+    settingsCat = 'notify';
+    notifySub = subKey || null;
+    syncdataSub = null;
+    scheduleSub = null;
+    whisperSettingsSub = null;
+    courseMgrSemId = null;
+    renderSettings();
+    var b = $('settingsBody');
+    if (b) { b.scrollTop = 0; }
+    playSettingsEnter('in');
+  }
+
+  function openWhisperSub(subKey) {
+    if (settingsCat && (settingsCat !== 'whisper' || whisperSettingsSub !== (subKey || null))) {
+      pushSettingsFrame();
+    }
+    settingsCat = 'whisper';
+    whisperSettingsSub = subKey || null;
+    syncdataSub = null;
+    scheduleSub = null;
+    notifySub = null;
+    courseMgrSemId = null;
+    renderSettings();
+    var b = $('settingsBody');
+    if (b) { b.scrollTop = 0; }
+    playSettingsEnter('in');
+  }
+
+  function openSettingsFromExternal(target, origin) {
+    target = target || {};
+    origin = origin || null;
+    if (AR.UI && AR.UI.show && AR.UI.currentView && AR.UI.currentView() !== 'settings') {
+      AR.UI.show('settings');
+    }
+    settingsNavStack = [];
+    settingsExternalOrigin = origin;
+    applySettingsLoc({ cat: target.cat || null, sub: target.sub || null, semId: target.semId || null }, 0);
+    playSettingsEnter('in');
+    if (target.cat === 'whisper') { maybePromptWhisperUnlock(); }
   }
 
   /** 从二级页回设置首页（返回条 / 返回键 / 侧滑都用它） */
@@ -2417,8 +2579,10 @@ var AR = window.AR || (window.AR = {});
     whisperSettingsSub = null;
     syncdataSub = null;
     scheduleSub = null;
+    notifySub = null;
     courseMgrSemId = null;
-    courseMgrFromSemesters = false;
+    settingsNavStack = [];
+    settingsExternalOrigin = null;
     settingsCat = null;
     renderSettings();
     var b = $('settingsBody');
@@ -2427,52 +2591,36 @@ var AR = window.AR || (window.AR = {});
   }
 
   /**
-   * 返回键 / 侧滑：如果正停在设置的二级页，就回设置首页并"吃掉"这次返回
-   * （返回 true）。否则返回 false，交给上层逻辑（回今日页 / 退出）。
+   * 返回键 / 侧滑：严格按返回栈逐级回退并恢复滚动位置；
+   * 若为外部页面跳入且已退到底，则回到外部来源页面/外挂。
    */
   function settingsBackStep() {
     if (!settingsCat) { return false; }
-    if (settingsCat === 'whisper' && whisperSettingsSub) {
-      whisperSettingsSub = null;
-      renderSettings();
-      var b = $('settingsBody');
-      if (b) { b.scrollTop = 0; }
+    if (settingsNavStack.length) {
+      var prev = settingsNavStack.pop();
+      applySettingsLoc(prev, prev.scrollTop);
       playSettingsEnter('out');
       return true;
     }
-    if (settingsCat === 'syncdata' && syncdataSub) {
-      if (syncdataSub === 'courses' && courseMgrFromSemesters) {
-        syncdataSub = 'semesters';
-        courseMgrSemId = null;
-        courseMgrFromSemesters = false;
+    if (settingsExternalOrigin) {
+      var orig = settingsExternalOrigin;
+      resetSettingsHome();
+      if (orig.type === 'whisper' && AR.Whisper && AR.Whisper.open) {
+        try { AR.Whisper.open(); } catch (eW) { }
+      } else if (orig.type === 'pocket' && AR.Pocket && AR.Pocket.open) {
+        try { AR.Pocket.open(); } catch (eP) { }
+      } else if (orig.type === 'view' && orig.view && AR.UI && AR.UI.show) {
+        AR.UI.show(orig.view);
       } else {
-        syncdataSub = null;
+        renderSettings();
       }
-      renderSettings();
-      var b2 = $('settingsBody');
-      if (b2) { b2.scrollTop = 0; }
-      playSettingsEnter('out');
-      return true;
-    }
-    if (settingsCat === 'course' && scheduleSub) {
-      if (scheduleSub === 'courses' && courseMgrFromSemesters) {
-        scheduleSub = 'semesters';
-        courseMgrSemId = null;
-        courseMgrFromSemesters = false;
-      } else {
-        scheduleSub = null;
-      }
-      renderSettings();
-      var b3 = $('settingsBody');
-      if (b3) { b3.scrollTop = 0; }
-      playSettingsEnter('out');
       return true;
     }
     settingsGoHome();
     return true;
   }
 
-  /** 从别处进设置：回到分类首页（并清掉搜索框） */
+  /** 从别处进设置：回到分类首页（并清掉搜索框与返回栈） */
   function resetSettingsHome() {
     if (settingsCat === 'whisper' && AR.Whisper && AR.Whisper.relock) {
       try { AR.Whisper.relock(); } catch (e) { }
@@ -2480,8 +2628,10 @@ var AR = window.AR || (window.AR = {});
     whisperSettingsSub = null;
     syncdataSub = null;
     scheduleSub = null;
+    notifySub = null;
     courseMgrSemId = null;
-    courseMgrFromSemesters = false;
+    settingsNavStack = [];
+    settingsExternalOrigin = null;
     settingsCat = null;
     settingsSearchQ = '';
   }
@@ -2569,6 +2719,10 @@ var AR = window.AR || (window.AR = {});
       var hostCm = el('<div class="set-detail is-single" id="set-course-mgr"></div>');
       hostCm.appendChild(panelCourseManager(courseMgrSemId));
       grid.appendChild(hostCm);
+    } else if (cat.key === 'notify' && notifySub === 'more') {
+      var hostNm = el('<div class="set-detail is-single" id="set-notify-more"></div>');
+      hostNm.appendChild(panelNotifyMore());
+      grid.appendChild(hostNm);
     } else {
       var host = el('<div class="set-detail' + (cat.panels.length === 1 ? ' is-single' : '') + '" id="set-' + cat.key + '"></div>');
       for (var p = 0; p < cat.panels.length; p++) {
@@ -2844,11 +2998,7 @@ var AR = window.AR || (window.AR = {});
             + '<span class="set-cat-go">进入 ›</span></button>');
           head.addEventListener('click', function () {
             AR.Bridge.haptic('light', head);
-            whisperSettingsSub = sc.key;
-            renderSettings();
-            var bd = $('settingsBody');
-            if (bd) { bd.scrollTop = 0; }
-            playSettingsEnter('in');
+            openWhisperSub(sc.key);
           });
           card.appendChild(head);
           gridWrap.appendChild(card);
@@ -4030,7 +4180,7 @@ var AR = window.AR || (window.AR = {});
 
     wrap.appendChild(rowSwitch(
       '随云同步一起加密同步',
-      '仅存本机独立存储，本地导出配置不含 Key；开启后随 CF 云同步端到端加密同步',
+      '仅存本机独立存储，本地导出配置不含 Key；开启后随云同步端到端加密同步（不受「仅数据」限制）',
       !!cfg.syncEnabled,
       function (v) {
         cfg = AR.Vision.setConfig({ syncEnabled: !!v });
@@ -5083,10 +5233,8 @@ var AR = window.AR || (window.AR = {});
         var crsBtn = el('<button class="chip-btn" type="button">课程 ›</button>');
         crsBtn.addEventListener('click', function () {
           AR.Bridge.haptic('light', crsBtn);
-          courseMgrSemId = sem.id;
-          courseMgrFromSemesters = true;
-          if (originCat === 'syncdata') { openSyncdataSub('courses'); }
-          else { openScheduleSub('courses'); }
+          if (originCat === 'syncdata') { openSyncdataSub('courses', sem.id); }
+          else { openScheduleSub('courses', sem.id); }
         });
         acts.appendChild(crsBtn);
 
@@ -5164,9 +5312,7 @@ var AR = window.AR || (window.AR = {});
       + '<span class="set-cat-go">›</span></button>');
     cmBtn.addEventListener('click', function () {
       AR.Bridge.haptic('light', cmBtn);
-      courseMgrSemId = null;
-      courseMgrFromSemesters = false;
-      openScheduleSub('courses');
+      openScheduleSub('courses', null);
     });
     entryList.appendChild(cmBtn);
 
@@ -5517,16 +5663,41 @@ var AR = window.AR || (window.AR = {});
       box.appendChild(el('<p class="muted">还没有当前学期，导入课表或新建学期后再管理课程。</p>'));
       return panel('课程管理', box, 'course-mgr');
     }
-    var isCurrent = !!(curSemNow && curSemNow.id === sem.id);
     var allCourses = (AR.Store.courseList ? AR.Store.courseList() : []).filter(function (c) {
       return !c.semesterId || c.semesterId === sem.id;
     });
     var orphans = AR.Store.orphanCourses ? AR.Store.orphanCourses(sem.id) : [];
 
-    box.appendChild(el('<p class="muted">管理' + (isCurrent ? '当前' : '') + '学期「' + esc(sem.name || '未命名学期') + '」的所有课程。'
-      + '删掉课程某一周课表里的全部时段后，它会自动移入回收站；这里也可以手动清理历史残留的 0 节次空课程。</p>'));
+    /* 精简统计行（去掉大段说明） */
+    var totalBlocks = 0;
+    var totalAdjs = 0;
+    var courseMetaList = [];
+    var allBlocks = (AR.Store.liveOnly && S.blocks) ? AR.Store.liveOnly(S.blocks) : ((S.blocks || []).filter(function (b) { return b && !b.deletedAt; }));
+    var blockMap = {};
+    for (var bi = 0; bi < allBlocks.length; bi++) {
+      var bk = allBlocks[bi];
+      if (!bk || !bk.courseId) { continue; }
+      if (!blockMap[bk.courseId]) { blockMap[bk.courseId] = []; }
+      blockMap[bk.courseId].push(bk);
+    }
+    for (var ci = 0; ci < allCourses.length; ci++) {
+      var cc = allCourses[ci];
+      var cBlocks = (blockMap[cc.id] || []).slice().sort(function (a, b) {
+        if ((a.weekday || 0) !== (b.weekday || 0)) { return (a.weekday || 0) - (b.weekday || 0); }
+        return (a.periodStart || 0) - (b.periodStart || 0);
+      });
+      var cAdjs = (AR.CourseEdit && AR.CourseEdit.listCourseAdjustments)
+        ? AR.CourseEdit.listCourseAdjustments(cc.id) : [];
+      totalBlocks += cBlocks.length;
+      totalAdjs += cAdjs.length;
+      courseMetaList.push({ course: cc, blocks: cBlocks, adjs: cAdjs });
+    }
 
-    var bar = el('<div class="row gap wrap" style="margin-top:10px">'
+    var sumText = '共 ' + allCourses.length + ' 门课 · ' + totalBlocks + ' 个每周时段'
+      + (totalAdjs ? (' · ' + totalAdjs + ' 条调停补课') : '');
+    box.appendChild(el('<div class="cm-mgr-summary">' + esc(sumText) + '</div>'));
+
+    var bar = el('<div class="row gap wrap" style="margin-top:8px">'
       + '<button class="btn primary" type="button" id="cmAddCourse">＋ 新建课程</button>'
       + (orphans.length ? ('<button class="btn danger" type="button" id="cmPurgeOrphans">清理 ' + orphans.length + ' 门空课程</button>') : '')
       + '</div>');
@@ -5564,12 +5735,50 @@ var AR = window.AR || (window.AR = {});
     var listHost = el('<div class="cm-mgr-list" style="margin-top:10px"></div>');
     box.appendChild(listHost);
 
+    function formatSlotText(b) {
+      var parts = [];
+      var wdName = (U.WEEKDAY_NAMES && U.WEEKDAY_NAMES[b.weekday]) ? U.WEEKDAY_NAMES[b.weekday] : ('周' + (b.weekday || ''));
+      var pStart = b.periodStart || 1;
+      var pEnd = b.periodEnd || pStart;
+      parts.push(wdName + ' 第' + pStart + (pEnd !== pStart ? ('-' + pEnd) : '') + '节');
+      if (Array.isArray(b.locationIds) && b.locationIds.length && AR.Store.locationById) {
+        var locs = b.locationIds.map(function (lid) {
+          var lObj = AR.Store.locationById(lid);
+          return lObj ? (lObj.raw || lObj.name || '') : '';
+        }).filter(Boolean).join(' / ');
+        if (locs) { parts.push(locs); }
+      }
+      var wkLbl = '';
+      if (AR.Schedule && AR.Schedule.weeksLabel) {
+        try { wkLbl = AR.Schedule.weeksLabel(b, sem); } catch (eWk) { wkLbl = ''; }
+      }
+      if (!wkLbl && Array.isArray(b.weeks) && b.weeks.length) {
+        wkLbl = b.weeks[0] + (b.weeks.length > 1 ? ('-' + b.weeks[b.weeks.length - 1]) : '') + '周';
+      }
+      if (wkLbl) { parts.push(wkLbl); }
+      return parts.join(' · ');
+    }
+
+    function formatAdjDate(dateKeyStr) {
+      var s = String(dateKeyStr || '');
+      if (!s) { return ''; }
+      var dt = (U.parseDateKey) ? U.parseDateKey(s) : null;
+      if (dt && U.WEEKDAY_NAMES) {
+        var wd = dt.getDay() === 0 ? 7 : dt.getDay();
+        return s + '（' + U.WEEKDAY_NAMES[wd] + '）';
+      }
+      return s;
+    }
+
     function paintCourseList() {
       listHost.innerHTML = '';
       var q = String(courseMgrSearch || '').trim().toLowerCase();
       var shown = 0;
-      for (var i = 0; i < allCourses.length; i++) {
-        (function (c) {
+      for (var i = 0; i < courseMetaList.length; i++) {
+        (function (meta) {
+          var c = meta.course;
+          var cBlocks = meta.blocks;
+          var adjs = meta.adjs;
           var tText = '';
           if (Array.isArray(c.teacherIds) && c.teacherIds.length && AR.Store.teacherById) {
             tText = c.teacherIds.map(function (tid) {
@@ -5579,49 +5788,71 @@ var AR = window.AR || (window.AR = {});
           }
           if (q && (String(c.name || '') + ' ' + tText).toLowerCase().indexOf(q) < 0) { return; }
           shown++;
-          var stats = AR.Store.courseSlotStats ? AR.Store.courseSlotStats(c.id) : { blocks: 0, overrides: 0, total: 0 };
+          var stats = AR.Store.courseSlotStats ? AR.Store.courseSlotStats(c.id) : { blocks: cBlocks.length, overrides: adjs.length, adds: 0, total: cBlocks.length };
           var colHex = U.colorHex ? U.colorHex(c.colorKey) : '#5B8DEF';
           var trLabel = c.track && AR.Palette ? AR.Palette.trackLabel(c.track) : '';
-          var slotText = stats.blocks > 0
-            ? ('每周 ' + stats.blocks + ' 个时段' + (stats.overrides > 0 ? (' · ' + stats.overrides + ' 次调课') : ''))
-            : (stats.overrides > 0 ? ('单次排课 ' + stats.overrides + ' 节') : '无排课');
-          var subParts = [];
-          if (tText) { subParts.push(tText); }
-          if (trLabel) { subParts.push(trLabel); }
-          subParts.push(slotText);
-          var row = el('<div class="cm-line">'
+          var metaParts = [];
+          if (tText) { metaParts.push(tText); }
+          if (trLabel) { metaParts.push(trLabel); }
+
+          var card = el('<div class="cm-course-card"></div>');
+          var head = el('<div class="cm-course-head">'
             + '<span class="cf-dot" style="background:' + esc(colHex) + ';width:11px;height:11px;flex:0 0 auto"></span>'
-            + '<span class="cm-name">' + esc(c.name || '未命名课程')
+            + '<span class="cm-course-title">' + esc(c.name || '未命名课程')
             + (stats.total === 0 ? ' <span class="cm-orphan-badge">无排课</span>' : '')
-            + '<span class="cm-sub">' + esc(subParts.join(' · ')) + '</span></span>'
+            + '</span>'
             + '<div class="row gap" style="flex:0 0 auto">'
             + '<button class="chip-btn" type="button" data-cm-edit="1">编辑</button>'
             + '<button class="chip-btn cm-type-act cm-type-del" type="button" data-cm-del="1" title="删除整门课" aria-label="删除整门课">'
             + '<svg class="ar-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/></svg>'
             + '</button></div></div>');
-          row.querySelector('[data-cm-edit]').addEventListener('click', function () {
-            AR.Bridge.haptic('light', row);
+          head.querySelector('[data-cm-edit]').addEventListener('click', function () {
+            AR.Bridge.haptic('light', head);
             openCourseManageModal(c, sem.id);
           });
-          row.querySelector('[data-cm-del]').addEventListener('click', function () {
+          head.querySelector('[data-cm-del]').addEventListener('click', function () {
             AR.UI.deleteCourse(c.id, {
               onDone: function () { renderSettings(); }
             });
           });
-          listHost.appendChild(row);
-          var adjs = (AR.CourseEdit && AR.CourseEdit.listCourseAdjustments)
-            ? AR.CourseEdit.listCourseAdjustments(c.id) : [];
+          card.appendChild(head);
+
+          if (metaParts.length) {
+            card.appendChild(el('<div class="cm-course-meta">' + esc(metaParts.join(' · ')) + '</div>'));
+          }
+
+          /* 固定排课时段直接展示 */
+          if (cBlocks.length) {
+            var slotList = el('<div class="cm-slot-list"></div>');
+            for (var si = 0; si < cBlocks.length; si++) {
+              slotList.appendChild(el('<div class="cm-slot-item">' + esc(formatSlotText(cBlocks[si])) + '</div>'));
+            }
+            card.appendChild(slotList);
+          } else if (stats.adds > 0) {
+            card.appendChild(el('<div class="cm-slot-list"><div class="cm-slot-item is-muted">仅单次排课（' + stats.adds + ' 节）</div></div>'));
+          }
+
+          /* 真调停补课默认折叠（统一 .tk-exp-btn + wrapAccordion / animateAccordion） */
           if (adjs.length) {
-            var adjBox = el('<div class="cm-adj-list"></div>');
+            var adjOpen = !!courseMgrAdjOpen[c.id];
+            var adjWrap = el('<div class="cm-adj-wrap"></div>');
+            var adjToggle = el('<button class="tk-exp-btn' + (adjOpen ? ' open' : '') + '" type="button" data-cm-adj-toggle="1">'
+              + '<em>调停补课 · ' + adjs.length + ' 条</em><i>›</i></button>');
+            var adjInner = el('<div class="cm-adj-cards"></div>');
             for (var ai = 0; ai < adjs.length; ai++) {
               (function (adj) {
-                var adjRow = el('<div class="cm-adj-row' + (adj.isCancel ? ' is-cancel' : '') + '">'
-                  + '<span class="cm-adj-txt"><b>' + esc(adj.date || '') + '</b> · ' + esc(adj.summary || '单次调整') + '</span>'
-                  + '<div class="row gap" style="flex:0 0 auto">'
+                var kindCls = adj.kind ? ('is-' + adj.kind) : 'is-modify';
+                var adjCard = el('<div class="cm-adj-card ' + kindCls + '">'
+                  + '<div class="cm-adj-top">'
+                  + '<span class="cm-adj-badge ' + kindCls + '">' + esc(adj.badge || '调课') + '</span>'
+                  + '<span class="cm-adj-date">' + esc(formatAdjDate(adj.date)) + '</span>'
+                  + '<div class="row gap" style="flex:0 0 auto;margin-left:auto">'
                   + (!adj.isCancel ? '<button class="chip-btn" type="button" data-adj-edit="1">编辑</button>' : '')
-                  + '<button class="chip-btn" type="button" data-adj-revert="1">' + (adj.isCancel ? '恢复上课' : '恢复原样') + '</button>'
-                  + '</div></div>');
-                var eBtn = adjRow.querySelector('[data-adj-edit]');
+                  + '<button class="chip-btn" type="button" data-adj-revert="1">' + (adj.isCancel ? '恢复上课' : '恢复') + '</button>'
+                  + '</div></div>'
+                  + '<div class="cm-adj-desc">' + esc(adj.summary || '单次调整') + '</div>'
+                  + '</div>');
+                var eBtn = adjCard.querySelector('[data-adj-edit]');
                 if (eBtn) {
                   eBtn.addEventListener('click', function () {
                     var dt = U.parseDateKey(adj.date);
@@ -5635,7 +5866,7 @@ var AR = window.AR || (window.AR = {});
                     else { AR.UI.toast('当天未找到对应课次'); }
                   });
                 }
-                adjRow.querySelector('[data-adj-revert]').addEventListener('click', function () {
+                adjCard.querySelector('[data-adj-revert]').addEventListener('click', function () {
                   if (adj.isCancel) {
                     AR.CourseEdit.restoreCanceledSession(adj.id);
                     AR.UI.toast('已恢复 ' + (adj.date || '') + ' 上课');
@@ -5643,16 +5874,33 @@ var AR = window.AR || (window.AR = {});
                     AR.CourseEdit.revertAdjustment(adj.id);
                     AR.UI.toast('已恢复默认排课');
                   }
-                  AR.Bridge.haptic('medium', adjRow);
+                  AR.Bridge.haptic('medium', adjCard);
                   refreshAll();
                   renderSettings();
                 });
-                adjBox.appendChild(adjRow);
+                adjInner.appendChild(adjCard);
               })(adjs[ai]);
             }
-            listHost.appendChild(adjBox);
+            var adjAcc = (AR.UI && AR.UI.wrapAccordion) ? AR.UI.wrapAccordion(adjInner, adjOpen) : adjInner;
+            if (!AR.UI || !AR.UI.wrapAccordion) { adjInner.hidden = !adjOpen; }
+            adjToggle.addEventListener('click', function () {
+              var next = !courseMgrAdjOpen[c.id];
+              courseMgrAdjOpen[c.id] = next;
+              adjToggle.classList.toggle('open', next);
+              AR.Bridge.haptic('light', adjToggle);
+              if (AR.UI && AR.UI.animateAccordion && adjAcc !== adjInner) {
+                AR.UI.animateAccordion(adjAcc, next, { reveal: true });
+              } else {
+                adjInner.hidden = !next;
+              }
+            });
+            adjWrap.appendChild(adjToggle);
+            adjWrap.appendChild(adjAcc);
+            card.appendChild(adjWrap);
           }
-        })(allCourses[i]);
+
+          listHost.appendChild(card);
+        })(courseMetaList[i]);
       }
       if (!shown) {
         listHost.appendChild(el('<p class="muted">' + (q ? '没有匹配的课程。' : '当前学期还没有课程。') + '</p>'));
@@ -5960,7 +6208,7 @@ var AR = window.AR || (window.AR = {});
       }));
       box.appendChild(el('<div class="row gap" style="margin-top:8px"></div>')).appendChild(
         mineMakeLink('管理任务列表', function () {
-          openSettingsCat('work');
+          openSettingsCat('work', { push: true });
           setTimeout(function () {
             var tk = document.getElementById('set-tasks');
             if (tk) { try { tk.scrollIntoView({ block: 'start' }); } catch (e) { } tk.classList.add('set-hit-flash'); }
@@ -5979,7 +6227,7 @@ var AR = window.AR || (window.AR = {});
         setMc({ showStats: v });
       }));
       box.appendChild(el('<div class="row gap" style="margin-top:8px"></div>')).appendChild(
-        mineMakeLink('作业识别与截止日设置', function () { openSettingsCat('work'); })
+        mineMakeLink('作业识别与截止日设置', function () { openSettingsCat('work', { push: true }); })
       );
     } else if (key === 'todaycourses') {
       box.appendChild(mineMakeSeg('显示范围', [
@@ -6019,7 +6267,7 @@ var AR = window.AR || (window.AR = {});
       }));
       box.appendChild(el('<div class="row gap" style="margin-top:8px"></div>')).appendChild(
         mineMakeLink('管理关键时间点', function () {
-          openSettingsCat('course');
+          openSettingsCat('course', { push: true });
           setTimeout(function () {
             var kd = document.getElementById('set-keydates');
             if (kd) { try { kd.scrollIntoView({ block: 'start' }); } catch (e) { } kd.classList.add('set-hit-flash'); }
@@ -6779,7 +7027,8 @@ function renderLongTaskList(host) {
       prefText: '', soulMd: '', contextMd: '', refreshPolicy: 'onChange',
       nearHours: 48, radarDays: 30, radarExam: true, radarLongTask: true, relayDays: 7,
       mergeConsec: true, mergeWinMin: 15, antiRepeatKeep: 5,
-      scopeClass: true, scopeEvent: true, scopeHw: true, scopeTask: true
+      scopeClass: true, scopeEvent: true, scopeHw: true, scopeTask: true,
+      ctxSemester: true, ctxSchedule: true, ctxTaskProfile: true, ctxSkipFeedback: true
     };
     var aiAvailable = !!(AR.Vision && AR.Vision.isEnabled && AR.Vision.isEnabled());
     var aiConfigured = !!(AR.Vision && AR.Vision.isTextConfigured && AR.Vision.isTextConfigured());
@@ -6919,7 +7168,7 @@ function renderLongTaskList(host) {
       var modelChip = el('<button class="chip-btn ntf-model-chip" type="button">' + esc((presetObj && presetObj.name ? presetObj.name : 'AI') + ' · ' + modelLabel) + ' ›</button>');
       modelChip.addEventListener('click', function () {
         AR.Bridge.haptic('light', modelChip);
-        openSettingsCat('dev');
+        openSettingsCat('dev', { push: true });
       });
       aiTitleGrp.appendChild(modelChip);
       var aiSw = el('<label class="switch sm"><input type="checkbox"' + (sm.aiEnabled ? ' checked' : '') + '><span class="track"></span><span class="knob"></span></label>');
@@ -7193,17 +7442,116 @@ function renderLongTaskList(host) {
     previewCard.appendChild(impWrap);
     box.appendChild(previewCard);
 
-    /* ── 更多设置（默认折叠抽屉，统一 wrapAccordion / animateAccordion） ── */
-    var moreCard = el('<div class="ntf-card"></div>');
-    var moreHead = el('<div class="ntf-head"><span class="ntf-card-title">更多设置</span></div>');
-    var moreBtn = el('<button class="tk-exp-btn" type="button"><em>展开</em><i>›</i></button>');
-    moreHead.appendChild(moreBtn);
-    moreCard.appendChild(moreHead);
+    /* ── 更多设置（独立二级页入口） ── */
+    var moreCard = el('<div class="ntf-card ntf-entry-card"></div>');
+    var moreEntryBtn = el('<button class="ntf-entry-btn" id="notifMoreEntry" type="button">'
+      + '<span class="ntf-entry-main"><b>更多设置</b>'
+      + '<i>' + (aiAvailable ? '写法与作息、提前与去重、提醒内容与每日定时' : '提前与去重、提醒内容与每日定时、单独设置') + '</i></span>'
+      + '<span class="set-cat-go">›</span></button>');
+    moreEntryBtn.addEventListener('click', function () {
+      AR.Bridge.haptic('light', moreEntryBtn);
+      openNotifySub('more');
+    });
+    moreCard.appendChild(moreEntryBtn);
+    box.appendChild(moreCard);
 
-    var moreInner = el('<div class="ntf-more-body"></div>');
+    var diagJump = el('<button class="btn" type="button" id="notifDiagJump" style="margin-top:10px">通知不响？去自检 ›</button>');
+    diagJump.addEventListener('click', function () {
+      AR.Bridge.haptic('light', diagJump);
+      pendingHighlight = '#notifDiagAnchor';
+      openSettingsCat('about', { push: true });
+    });
+    box.appendChild(diagJump);
 
-    /* A. 写法与作息（soul.md / context.md） */
+    if (AR.Pickers && AR.Pickers.enhance) {
+      try { AR.Pickers.enhance(box); } catch (ePk) { }
+    }
+    if (AR.UI && AR.UI.syncSegments) {
+      setTimeout(function () { try { AR.UI.syncSegments(box); } catch (eSg) { } }, 0);
+    }
+
+    return panel('提醒与通知', box, 'notify');
+  }
+
+  /** 提醒与通知 → 更多设置（独立二级页：4 张平层分组卡，无折叠） */
+  function panelNotifyMore() {
+    var box = el('<div></div>');
+    var n = S.settings.notifications;
+    if (!n.smart || typeof n.smart !== 'object') { n.smart = {}; }
+    var reminders = AR.Reminders || null;
+    var maxTimes = (reminders && reminders.MAX_DAILY_TIMES) || 4;
+    var dl = AR.Store.notifDaily();
+    var sm = AR.Store.notifSmart ? AR.Store.notifSmart() : {
+      aiEnabled: true, mode: 'full', tone: 'natural', lastPreset: 'natural',
+      prefText: '', soulMd: '', contextMd: '', refreshPolicy: 'onChange', thinkingLevel: 'auto',
+      nearHours: 48, radarDays: 30, radarExam: true, radarLongTask: true, relayDays: 7,
+      mergeConsec: true, mergeWinMin: 15, antiRepeatKeep: 5,
+      scopeClass: true, scopeEvent: true, scopeHw: true, scopeTask: true,
+      ctxSemester: true, ctxSchedule: true, ctxTaskProfile: true, ctxSkipFeedback: true
+    };
+    var aiAvailable = !!(AR.Vision && AR.Vision.isEnabled && AR.Vision.isEnabled());
+    var activeDocTab = 'soul';
+    var docEditor = null;
+    var docStatusEl = null;
+    var resetPresetBtn = null;
+
+    function writeDaily(patch) {
+      if (!n.daily || typeof n.daily !== 'object') { n.daily = {}; }
+      for (var k in patch) {
+        if (Object.prototype.hasOwnProperty.call(patch, k)) { n.daily[k] = patch[k]; }
+      }
+      dl = AR.Store.notifDaily();
+      AR.Store.save(true);
+      if (reminders && reminders.sync) { reminders.sync(); }
+    }
+
+    function writeSmart(patch, skipSync) {
+      if (!n.smart || typeof n.smart !== 'object') { n.smart = {}; }
+      for (var k in patch) {
+        if (Object.prototype.hasOwnProperty.call(patch, k)) { n.smart[k] = patch[k]; }
+      }
+      sm = AR.Store.notifSmart ? AR.Store.notifSmart() : n.smart;
+      AR.Store.save(true);
+      if (!skipSync && reminders && reminders.sync) { reminders.sync(); }
+    }
+
+    function makeSeg(items, activeVal, segKey, onPick) {
+      var seg = el('<div class="segmented ntf-seg-full" data-segkey="' + esc(segKey) + '"></div>');
+      for (var i = 0; i < items.length; i++) {
+        (function (it) {
+          var b = el('<button class="seg' + (String(it.v) === String(activeVal) ? ' active' : '') + '" type="button" data-val="' + esc(String(it.v)) + '">' + esc(it.t) + '</button>');
+          b.addEventListener('click', function () {
+            var all = seg.querySelectorAll('.seg');
+            for (var j = 0; j < all.length; j++) { all[j].classList.toggle('active', all[j] === b); }
+            if (AR.UI && AR.UI.syncSegPill) { AR.UI.syncSegPill(seg, true); }
+            AR.Bridge.haptic('light', b);
+            onPick(it.v);
+          });
+          seg.appendChild(b);
+        })(items[i]);
+      }
+      return seg;
+    }
+
+    function refreshDocEditor(preserveFocus) {
+      if (!docEditor || !reminders) { return; }
+      var val = (activeDocTab === 'soul') ? reminders.getActiveSoulMd() : reminders.getActiveContextMd();
+      if (!(preserveFocus && document.activeElement === docEditor)) {
+        docEditor.value = val;
+      }
+      docEditor.placeholder = (activeDocTab === 'context')
+        ? '可填写通勤时间、作息习惯等个人背景，留空也可以'
+        : '';
+      var showCustom = (activeDocTab === 'soul' && sm.tone === 'custom');
+      if (docStatusEl) { docStatusEl.hidden = !showCustom; }
+      if (resetPresetBtn) { resetPresetBtn.hidden = !showCustom; }
+    }
+
+    /* ── 卡片 1：AI 进阶（仅开启 AI 接口时显示） ── */
     if (aiAvailable) {
+      var aiAdvCard = el('<div class="ntf-card"></div>');
+      aiAdvCard.appendChild(el('<div class="ntf-head"><span class="ntf-card-title">AI 进阶</span></div>'));
+
       var docHead = el('<div class="ntf-head" style="margin-top:12px"><span class="field-label" style="margin:0">写法与作息</span></div>');
       var docBtns = el('<div class="row gap" style="flex-wrap:nowrap"></div>');
       var importBtn = el('<button class="chip-btn" type="button">导入</button>');
@@ -7214,10 +7562,10 @@ function renderLongTaskList(host) {
       docBtns.appendChild(exportBtn);
       docBtns.appendChild(resetPresetBtn);
       docHead.appendChild(docBtns);
-      moreInner.appendChild(docHead);
-      moreInner.appendChild(fileInp);
+      aiAdvCard.appendChild(docHead);
+      aiAdvCard.appendChild(fileInp);
 
-      moreInner.appendChild(makeSeg([
+      aiAdvCard.appendChild(makeSeg([
         { v: 'soul', t: 'soul.md' },
         { v: 'context', t: 'context.md' }
       ], activeDocTab, 'ntf-doc', function (v) {
@@ -7238,7 +7586,6 @@ function renderLongTaskList(host) {
             var baseDoc = (reminders && reminders.PRESET_DOCS && reminders.PRESET_DOCS[sm.lastPreset]) || reminders.PRESET_DOCS.natural;
             patch.tone = 'custom';
             patch.soulMd = baseDoc.soul;
-            if (toneSeg) { setSegVal(toneSeg, 'custom'); }
           }
           patch.soulMd = val;
           writeSmart(patch, true);
@@ -7252,13 +7599,12 @@ function renderLongTaskList(host) {
       docEditor.addEventListener('change', function () {
         if (reminders && reminders.sync) { reminders.sync(); }
       });
-      moreInner.appendChild(docEditor);
+      aiAdvCard.appendChild(docEditor);
       docStatusEl = el('<p class="muted" style="margin:6px 0 0;font-size:12px"' + (sm.tone === 'custom' ? '' : ' hidden') + '>已改为「我的设定」</p>');
-      moreInner.appendChild(docStatusEl);
+      aiAdvCard.appendChild(docStatusEl);
 
       resetPresetBtn.addEventListener('click', function () {
         writeSmart({ tone: sm.lastPreset });
-        if (toneSeg) { setSegVal(toneSeg, sm.lastPreset); }
         refreshDocEditor(false);
         AR.UI.toast('已恢复预设');
       });
@@ -7278,7 +7624,6 @@ function renderLongTaskList(host) {
             patch.tone = 'custom';
             patch.soulMd = txt;
             writeSmart(patch);
-            if (toneSeg) { setSegVal(toneSeg, 'custom'); }
           } else {
             patch.contextMd = txt;
             writeSmart(patch);
@@ -7326,9 +7671,8 @@ function renderLongTaskList(host) {
         } catch (e) { copyFallback(); }
       });
 
-      /* B. 更新时机 */
-      moreInner.appendChild(el('<div class="field-label" style="margin-top:16px">更新时机</div>'));
-      moreInner.appendChild(makeSeg([
+      aiAdvCard.appendChild(el('<div class="field-label" style="margin-top:16px">更新时机</div>'));
+      aiAdvCard.appendChild(makeSeg([
         { v: 'onChange', t: '改动后自动' },
         { v: 'daily', t: '每天一次' },
         { v: '6h', t: '每 6 小时' },
@@ -7337,10 +7681,9 @@ function renderLongTaskList(host) {
         writeSmart({ refreshPolicy: v });
       }));
 
-      /* B2. 思考深度 */
-      moreInner.appendChild(el('<div class="field-label" style="margin-top:16px">思考深度</div>'));
-      moreInner.appendChild(el('<p class="muted" style="margin:2px 0 6px;font-size:12px">自动：按原时间关闭，自动安排用低档</p>'));
-      moreInner.appendChild(makeSeg([
+      aiAdvCard.appendChild(el('<div class="field-label" style="margin-top:16px">思考深度</div>'));
+      aiAdvCard.appendChild(el('<p class="muted" style="margin:2px 0 6px;font-size:12px">自动：默认关闭以保证速度，可按需调高</p>'));
+      aiAdvCard.appendChild(makeSeg([
         { v: 'auto', t: '自动' },
         { v: 'off', t: '关闭' },
         { v: 'low', t: '低' },
@@ -7348,30 +7691,116 @@ function renderLongTaskList(host) {
       ], sm.thinkingLevel || 'auto', 'ntf-think', function (v) {
         writeSmart({ thinkingLevel: v });
       }));
+
+      var ctxHead = el('<div class="ntf-head" style="margin-top:16px"><span class="field-label" style="margin:0">传给 AI 的上下文</span></div>');
+      var ctxPreviewBtn = el('<button class="chip-btn" type="button">查看实际内容</button>');
+      ctxPreviewBtn.addEventListener('click', function () {
+        if (!reminders || !reminders.previewAiContext) { return; }
+        AR.Bridge.haptic('light', ctxPreviewBtn);
+        var info = reminders.previewAiContext(new Date());
+        var activeTab = 'payload';
+        var wrap = el('<div class="ntf-ctx-modal"></div>');
+        var preEl = el('<pre class="ntf-ctx-pre ntf-mono"></pre>');
+        preEl.textContent = info.jsonText || '{}';
+        var tabSeg = makeSeg([
+          { v: 'payload', t: '发送数据' },
+          { v: 'system', t: '系统指令' }
+        ], activeTab, 'ntf-ctx-tab', function (v) {
+          activeTab = v;
+          preEl.textContent = (v === 'system') ? (info.systemPrompt || '') : (info.jsonText || '{}');
+        });
+        wrap.appendChild(tabSeg);
+        wrap.appendChild(preEl);
+        AR.UI.openModal({
+          title: '发给 AI 的上下文',
+          sub: '约 ' + info.charCount + ' 字 · 不含加密日记与私人记录',
+          body: wrap,
+          fixed: true,
+          wide: true,
+          actions: [{
+            label: '复制内容',
+            kind: 'primary',
+            onClick: function () {
+              var txt = (activeTab === 'system') ? (info.systemPrompt || '') : (info.jsonText || '{}');
+              var okMsg = (activeTab === 'system') ? '已复制系统指令' : '已复制发送数据';
+              if (navigator.clipboard && navigator.clipboard.writeText) {
+                navigator.clipboard.writeText(txt).then(function () {
+                  AR.UI.toast(okMsg);
+                }, function () {
+                  AR.UI.toast('复制失败，请长按手动选择');
+                });
+                return;
+              }
+              try {
+                var ta = document.createElement('textarea');
+                ta.value = txt;
+                ta.style.position = 'fixed';
+                ta.style.opacity = '0';
+                document.body.appendChild(ta);
+                ta.select();
+                document.execCommand('copy');
+                document.body.removeChild(ta);
+                AR.UI.toast(okMsg);
+              } catch (eCp) {
+                AR.UI.toast('复制失败，请长按手动选择');
+              }
+            }
+          }]
+        });
+        if (AR.UI && AR.UI.syncSegPill) {
+          setTimeout(function () { AR.UI.syncSegPill(tabSeg, false); }, 20);
+        }
+      });
+      ctxHead.appendChild(ctxPreviewBtn);
+      aiAdvCard.appendChild(ctxHead);
+
+      var ctxRow = el('<div class="row gap wrap" style="margin-top:8px"></div>');
+      var ctxOpts = [
+        { k: 'ctxSemester', t: '学期与周次' },
+        { k: 'ctxSchedule', t: '行程与备注' },
+        { k: 'ctxTaskProfile', t: '任务习惯与积压作业' },
+        { k: 'ctxSkipFeedback', t: '跳过偏好' }
+      ];
+      for (var cxi = 0; cxi < ctxOpts.length; cxi++) {
+        (function (co) {
+          var cb = el('<button class="chip-btn' + (sm[co.k] !== false ? ' active' : '') + '" type="button">' + esc(co.t) + '</button>');
+          cb.addEventListener('click', function () {
+            var next = !(sm[co.k] !== false);
+            cb.classList.toggle('active', next);
+            var patch = {}; patch[co.k] = next;
+            writeSmart(patch);
+            AR.Bridge.haptic('light', cb);
+          });
+          ctxRow.appendChild(cb);
+        })(ctxOpts[cxi]);
+      }
+      aiAdvCard.appendChild(ctxRow);
+      box.appendChild(aiAdvCard);
     }
 
-    /* C. 提前看多久 */
-    moreInner.appendChild(el('<div class="field-label" style="margin-top:16px">提前看多久</div>'));
+    /* ── 卡片 2：提前与去重 ── */
+    var timingCard = el('<div class="ntf-card"></div>');
+    timingCard.appendChild(el('<div class="ntf-head"><span class="ntf-card-title">提前与去重</span></div>'));
+
+    timingCard.appendChild(el('<div class="field-label" style="margin-top:12px">提前看多久</div>'));
     if (aiAvailable) {
-      moreInner.appendChild(el('<p class="muted" style="margin:2px 0 6px;font-size:12px">生成范围</p>'));
-      moreInner.appendChild(makeSeg([
+      timingCard.appendChild(el('<p class="muted" style="margin:2px 0 6px;font-size:12px">生成范围</p>'));
+      timingCard.appendChild(makeSeg([
         { v: 24, t: '1 天' },
         { v: 48, t: '2 天' },
         { v: 72, t: '3 天' }
       ], sm.nearHours, 'ntf-near', function (v) {
         writeSmart({ nearHours: Number(v) });
-        paintUpcoming();
       }));
     }
-    moreInner.appendChild(el('<p class="muted" style="margin:8px 0 6px;font-size:12px">提前关注大事</p>'));
-    moreInner.appendChild(makeSeg([
+    timingCard.appendChild(el('<p class="muted" style="margin:8px 0 6px;font-size:12px">提前关注大事</p>'));
+    timingCard.appendChild(makeSeg([
       { v: 0, t: '关' },
       { v: 14, t: '14 天' },
       { v: 30, t: '30 天' },
       { v: 60, t: '60 天' }
     ], sm.radarDays, 'ntf-radar', function (v) {
       writeSmart({ radarDays: Number(v) });
-      paintImportant();
     }));
     var rScopeRow = el('<div class="row gap wrap" style="margin-top:8px"></div>');
     var rOpts = [{ k: 'radarExam', t: '考试和星标' }, { k: 'radarLongTask', t: '长期任务和作业' }];
@@ -7383,16 +7812,15 @@ function renderLongTaskList(host) {
           b.classList.toggle('active', next);
           var patch = {}; patch[ro.k] = next;
           writeSmart(patch);
-          paintImportant();
           AR.Bridge.haptic('light', b);
         });
         rScopeRow.appendChild(b);
       })(rOpts[ri]);
     }
-    moreInner.appendChild(rScopeRow);
+    timingCard.appendChild(rScopeRow);
 
-    moreInner.appendChild(el('<p class="muted" style="margin:8px 0 6px;font-size:12px">离线提前排好</p>'));
-    moreInner.appendChild(makeSeg([
+    timingCard.appendChild(el('<p class="muted" style="margin:8px 0 6px;font-size:12px">离线提前排好</p>'));
+    timingCard.appendChild(makeSeg([
       { v: 3, t: '3 天' },
       { v: 7, t: '7 天' },
       { v: 14, t: '14 天' }
@@ -7400,35 +7828,31 @@ function renderLongTaskList(host) {
       writeSmart({ relayDays: Number(v) });
     }));
 
-    /* D. 减少重复 */
     var dupHead = el('<div class="ntf-head" style="margin-top:16px"><span class="field-label" style="margin:0">减少重复</span></div>');
     var clearSkipBtn = el('<button class="chip-btn" type="button">重置已跳过</button>');
     clearSkipBtn.addEventListener('click', function () {
       if (reminders && reminders.clearSkipLedger) { reminders.clearSkipLedger(); }
       else if (reminders && reminders.clearLedger) { reminders.clearLedger(); }
       if (reminders && reminders.sync) { reminders.sync(true); }
-      paintUpcoming();
       AR.UI.toast('已重置跳过记录');
     });
     dupHead.appendChild(clearSkipBtn);
-    moreInner.appendChild(dupHead);
+    timingCard.appendChild(dupHead);
 
-    moreInner.appendChild(rowSwitch('同教室连堂只响一次', '连续两节同教室不重复提醒', sm.mergeConsec !== false, function (v) {
+    timingCard.appendChild(rowSwitch('同教室连堂只响一次', '连续两节同教室不重复提醒', sm.mergeConsec !== false, function (v) {
       writeSmart({ mergeConsec: v });
-      paintUpcoming();
     }));
-    moreInner.appendChild(el('<p class="muted" style="margin:8px 0 6px;font-size:12px">相近提醒合并</p>'));
-    moreInner.appendChild(makeSeg([
+    timingCard.appendChild(el('<p class="muted" style="margin:8px 0 6px;font-size:12px">相近提醒合并</p>'));
+    timingCard.appendChild(makeSeg([
       { v: 0, t: '关' },
       { v: 15, t: '15 分' },
       { v: 30, t: '30 分' }
     ], sm.mergeWinMin, 'ntf-mergew', function (v) {
       writeSmart({ mergeWinMin: Number(v) });
-      paintUpcoming();
     }));
     if (aiAvailable) {
-      moreInner.appendChild(el('<p class="muted" style="margin:8px 0 6px;font-size:12px">避免重复措辞</p>'));
-      moreInner.appendChild(makeSeg([
+      timingCard.appendChild(el('<p class="muted" style="margin:8px 0 6px;font-size:12px">避免重复措辞</p>'));
+      timingCard.appendChild(makeSeg([
         { v: 0, t: '关' },
         { v: 5, t: '记 5 条' },
         { v: 10, t: '记 10 条' }
@@ -7437,16 +7861,19 @@ function renderLongTaskList(host) {
       }));
     }
 
-    /* E. 默认与兜底（保留每日提醒时间点与通知形式契约） */
-    moreInner.appendChild(el('<div class="field-label" style="margin-top:16px">默认提前</div>'));
-    moreInner.appendChild(slider('提前分钟', 5, 60, n.defaultOffset || 15, ' 分', function (v) {
+    timingCard.appendChild(el('<div class="field-label" style="margin-top:16px">默认提前</div>'));
+    timingCard.appendChild(slider('提前分钟', 5, 60, n.defaultOffset || 15, ' 分', function (v) {
       n.defaultOffset = v;
       AR.Store.save();
       if (reminders && reminders.sync) { reminders.sync(); }
-      paintUpcoming();
     }));
+    box.appendChild(timingCard);
 
-    moreInner.appendChild(el('<div class="field-label" style="margin-top:12px">提醒内容</div>'));
+    /* ── 卡片 3：提醒内容与每日定时 ── */
+    var dailyCard = el('<div class="ntf-card"></div>');
+    dailyCard.appendChild(el('<div class="ntf-head"><span class="ntf-card-title">提醒内容与每日定时</span></div>'));
+
+    dailyCard.appendChild(el('<div class="field-label" style="margin-top:12px">提醒内容</div>'));
     var scRow = el('<div class="row gap wrap" style="margin-top:4px"></div>');
     var scOpts = [
       { k: 'scopeClass', t: '课程' },
@@ -7462,18 +7889,15 @@ function renderLongTaskList(host) {
           b.classList.toggle('active', next);
           var patch = {}; patch[so.k] = next;
           writeSmart(patch);
-          paintUpcoming();
         });
         scRow.appendChild(b);
       })(scOpts[sci]);
     }
-    moreInner.appendChild(scRow);
+    dailyCard.appendChild(scRow);
 
-    /* 每日定时汇总（兜底与无 AI 模式下使用） */
     var times = dl.times;
-    moreInner.appendChild(rowSwitch('每日提醒', '在固定时间点汇总今天待办', dl.enabled, function (v) {
+    dailyCard.appendChild(rowSwitch('每日提醒', '在固定时间点汇总今天待办', dl.enabled, function (v) {
       writeDaily({ enabled: v });
-      paintUpcoming();
     }));
     for (var ti = 0; ti < times.length; ti++) {
       (function (hm) {
@@ -7488,7 +7912,7 @@ function renderLongTaskList(host) {
           renderSettings();
         });
         row.appendChild(del);
-        moreInner.appendChild(row);
+        dailyCard.appendChild(row);
       })(times[ti]);
     }
     if (times.length < maxTimes) {
@@ -7497,7 +7921,7 @@ function renderLongTaskList(host) {
       var addBtn = el('<button class="btn sm" type="button">＋ 添加时间</button>');
       addRow.appendChild(addInput);
       addRow.appendChild(addBtn);
-      moreInner.appendChild(addRow);
+      dailyCard.appendChild(addRow);
       addBtn.addEventListener('click', function () {
         var raw = String(addInput.value || '').trim();
         var m = /^(\d{1,2}):(\d{2})(?::\d{2})?$/.exec(raw);
@@ -7510,30 +7934,27 @@ function renderLongTaskList(host) {
       });
     }
 
-    moreInner.appendChild(el('<div class="field-label" style="margin-top:12px">通知形式</div>'));
-    moreInner.appendChild(makeSeg([
+    dailyCard.appendChild(el('<div class="field-label" style="margin-top:12px">通知形式</div>'));
+    dailyCard.appendChild(makeSeg([
       { v: 'summary', t: '汇总一条' },
       { v: 'byType', t: '按类型分条' },
       { v: 'each', t: '每条单独' }
     ], dl.form || 'summary', 'ntf-form', function (v) {
       writeDaily({ form: v });
-      paintUpcoming();
     }));
 
-    moreInner.appendChild(rowSwitch('没有计划的任务也通知', '随手记类任务默认不进通知', dl.includeUnplanned, function (v) {
+    dailyCard.appendChild(rowSwitch('没有计划的任务也通知', '随手记类任务默认不进通知', dl.includeUnplanned, function (v) {
       writeDaily({ includeUnplanned: v });
-      paintUpcoming();
     }));
-    moreInner.appendChild(rowSwitch('全部完成就不提醒', '今天做完了就不再打扰', dl.skipWhenDone, function (v) {
+    dailyCard.appendChild(rowSwitch('全部完成就不提醒', '今天做完了就不再打扰', dl.skipWhenDone, function (v) {
       writeDaily({ skipWhenDone: v });
-      paintUpcoming();
     }));
-    moreInner.appendChild(rowSwitch('只在周一到周五', '周末不发每日汇总', dl.weekdaysOnly, function (v) {
+    dailyCard.appendChild(rowSwitch('只在周一到周五', '周末不发每日汇总', dl.weekdaysOnly, function (v) {
       writeDaily({ weekdaysOnly: v });
-      paintUpcoming();
     }));
+    box.appendChild(dailyCard);
 
-    /* 单独设置列表（仅展示已覆盖的课程/日程/任务） */
+    /* ── 卡片 4：单独设置（仅在存在覆盖项时展示） ── */
     var ov = AR.Store.notifOverrides ? AR.Store.notifOverrides() : {};
     var ovRows = [];
     var cMap = ov.courses || {}, eMap = ov.events || {};
@@ -7557,10 +7978,11 @@ function renderLongTaskList(host) {
       }
     }
     if (ovRows.length) {
-      moreInner.appendChild(el('<div class="field-label" style="margin-top:14px">单独设置</div>'));
+      var ovCard = el('<div class="ntf-card"></div>');
+      ovCard.appendChild(el('<div class="ntf-head"><span class="ntf-card-title">单独设置</span></div>'));
       for (var oi = 0; oi < ovRows.length; oi++) {
         (function (rec) {
-          var orow = el('<div class="row gap" style="align-items:center;justify-content:space-between;padding:4px 0">'
+          var orow = el('<div class="row gap" style="align-items:center;justify-content:space-between;padding:6px 0">'
             + '<span style="font-size:13px">' + esc(rec.name) + ' · <span class="muted">' + esc(rec.label) + '</span></span>'
             + '<button class="chip-btn" type="button">恢复默认</button></div>');
           orow.querySelector('button').addEventListener('click', function () {
@@ -7569,44 +7991,13 @@ function renderLongTaskList(host) {
             AR.Store.save(true);
             if (reminders && reminders.sync) { reminders.sync(); }
             orow.remove();
-            paintUpcoming();
+            if (!ovCard.querySelectorAll('.row').length) { ovCard.remove(); }
           });
-          moreInner.appendChild(orow);
+          ovCard.appendChild(orow);
         })(ovRows[oi]);
       }
+      box.appendChild(ovCard);
     }
-
-    var moreAcc = AR.UI.wrapAccordion ? AR.UI.wrapAccordion(moreInner, moreOpen) : moreInner;
-    moreBtn.addEventListener('click', function () {
-      moreOpen = !moreOpen;
-      moreBtn.classList.toggle('open', moreOpen);
-      moreBtn.querySelector('em').textContent = moreOpen ? '收起' : '展开';
-      AR.Bridge.haptic('light', moreBtn);
-      if (AR.UI.animateAccordion && moreAcc !== moreInner) {
-        AR.UI.animateAccordion(moreAcc, moreOpen, { reveal: true });
-      } else {
-        moreInner.hidden = !moreOpen;
-      }
-      if (moreOpen && AR.UI && AR.UI.syncSegments) {
-        setTimeout(function () { AR.UI.syncSegments(moreInner); }, 280);
-      }
-    });
-    moreCard.appendChild(moreAcc);
-    box.appendChild(moreCard);
-
-    var diagJump = el('<button class="btn" type="button" id="notifDiagJump" style="margin-top:10px">通知不响？去自检 ›</button>');
-    diagJump.addEventListener('click', function () {
-      AR.Bridge.haptic('light', diagJump);
-      openSettingsCat('about');
-      var anchor = document.getElementById('notifDiagAnchor');
-      if (anchor) {
-        try { anchor.scrollIntoView({ block: 'start' }); } catch (e) {
-          try { anchor.scrollIntoView(true); } catch (e2) { }
-        }
-        anchor.classList.add('set-hit-flash');
-      }
-    });
-    box.appendChild(diagJump);
 
     if (AR.Pickers && AR.Pickers.enhance) {
       try { AR.Pickers.enhance(box); } catch (ePk) { }
@@ -7615,7 +8006,7 @@ function renderLongTaskList(host) {
       setTimeout(function () { try { AR.UI.syncSegments(box); } catch (eSg) { } }, 0);
     }
 
-    return panel('提醒与通知', box, 'notify');
+    return panel('更多设置', box, 'notify-more');
   }
 
   /* ── v0.5.2：通知自检 / 后台保护 ─────────────────────────── */
@@ -8719,9 +9110,7 @@ function renderLongTaskList(host) {
       + '<span class="set-cat-go">›</span></button>');
     cmEntryBtn.addEventListener('click', function () {
       AR.Bridge.haptic('light', cmEntryBtn);
-      courseMgrSemId = null;
-      courseMgrFromSemesters = false;
-      openSyncdataSub('courses');
+      openSyncdataSub('courses', null);
     });
     box.appendChild(cmEntryBtn);
 
@@ -10575,6 +10964,7 @@ function renderLongTaskList(host) {
     renderImport: renderImport,
     renderSettings: renderSettings,
     openSettingsCat: openSettingsCat,
+    openSettingsFromExternal: openSettingsFromExternal,
     resetSettingsHome: resetSettingsHome,
     backStep: settingsBackStep,
     settingsBackStep: settingsBackStep,
@@ -10588,8 +10978,15 @@ function renderLongTaskList(host) {
     startOnboarding: startOnboarding,
     openSemesterSetup: openSemesterSetup,
     openSemesterManager: function () {
-      if (AR.UI && AR.UI.show) { AR.UI.show('settings'); }
-      openScheduleSub('semesters');
+      var prev = (AR.UI && AR.UI.currentView) ? AR.UI.currentView() : '';
+      if (prev && prev !== 'settings') {
+        openSettingsFromExternal(
+          { cat: 'course', sub: 'semesters' },
+          { type: 'view', view: prev, label: VIEW_BACK_LABELS[prev] || '上一页' }
+        );
+      } else {
+        openScheduleSub('semesters');
+      }
     },
     openNewSemesterModal: function (onDone) { openSemesterFormModal('new', null, onDone); },
     openSemesterEditModal: function (sem, onDone) { openSemesterFormModal('edit', sem, onDone); },

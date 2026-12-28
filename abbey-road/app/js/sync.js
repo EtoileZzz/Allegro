@@ -240,13 +240,12 @@
    * 那就没必要发请求（以前每改一个设置都会 GET+PUT、rev+1、还弹 toast）。
    */
   function visionSyncSig() {
-    if (cfg.scope === 'data') { return ''; }
     try { return (AR.Vision && AR.Vision.syncSig) ? AR.Vision.syncSig() : ''; } catch (e) { return ''; }
   }
   function stripAndMergeVision(remoteState) {
     if (!remoteState || typeof remoteState !== 'object') { return remoteState; }
     var vCfg = remoteState._visionCfg;
-    if (cfg.scope !== 'data' && vCfg && AR.Vision && AR.Vision.mergeFromSync) {
+    if (vCfg && AR.Vision && AR.Vision.mergeFromSync) {
       try { AR.Vision.mergeFromSync(vCfg); } catch (eV) { }
     }
     var copy = {};
@@ -630,9 +629,7 @@
           run.cloudSettingsMeta = cloneJSON(payload.settingsMeta || {});
         }
         var clearCloudVision = false;
-        if (cfg.scope === 'data') {
-          if (run.cloudVisionCfg) { payload._visionCfg = cloneJSON(run.cloudVisionCfg); }
-        } else if (AR.Vision && AR.Vision.exportForSync) {
+        if (AR.Vision && AR.Vision.exportForSync) {
           var vEx = AR.Vision.exportForSync();
           if (vEx) {
             payload._visionCfg = vEx;
@@ -794,9 +791,8 @@
     scheduleDebouncedPush();
   }
 
-  /** 识图接口配置改动（勾选了随云同步加密同步或主动关闭同步时触发） */
+  /** 识图接口配置改动（勾选了随云同步加密同步或主动关闭同步时触发；不受「仅数据」限制） */
   function onVisionChange() {
-    if (cfg.scope === 'data') { return; }
     saveGen++;
     if (!isConfigured() || cfg.syncConfigEnabled === false) { return; }
     var mode = cfg.autoMode || 'open';

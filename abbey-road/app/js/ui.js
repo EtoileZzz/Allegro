@@ -1725,18 +1725,23 @@ var AR = window.AR || (window.AR = {});
       }
     }
 
-    /* 4. 任务：有计划或含临近/逾期 DDL 的任务 vs 无计划「其他」（排除已归档） */
+    /* 4. 任务：有计划或含临近/逾期 DDL 的任务 vs 无计划「其他」（排除已归档与总目标已达标） */
     var plannedItems = [], otherItems = [], tkOverN = 0;
+    function pushPlanned(item, isOverdue) {
+      plannedItems.push(item);
+      if (isOverdue) { tkOverN++; }
+    }
     if (showTasks) {
       var todoAll = (AR.Store.todoList ? AR.Store.todoList() : []).filter(function (x) { return x && !x.archived; });
       for (var ti = 0; ti < todoAll.length; ti++) {
         var tk = todoAll[ti];
         var p = AR.Store.todoProgress ? AR.Store.todoProgress(tk, now) : null;
-        if (!p) { continue; }
+        if (!p || p.goalReached) { continue; }
         var dueInfo = (AR.Store.todoDueInfo && tk.due) ? AR.Store.todoDueInfo(tk, todayK) : null;
         var dueRank = 99;
+        var isTkOverdue = false;
         if (dueInfo) {
-          if (dueInfo.isOverdue) { dueRank = 0; tkOverN++; }
+          if (dueInfo.isOverdue) { dueRank = 0; isTkOverdue = true; }
           else if (dueInfo.isToday) { dueRank = 1; }
           else if (dueInfo.diffDays <= 1) { dueRank = 2; }
           else if (dueInfo.diffDays <= 7) { dueRank = 3; }
@@ -1745,7 +1750,7 @@ var AR = window.AR || (window.AR = {});
         var cad = tk.cadence || {};
         if (!cad.type || cad.type === 'unlimited') {
           if (dueInfo && dueRank <= 3 && !p.done) {
-            plannedItems.push({ task: tk, tier: 1, today: p.today, dueRank: dueRank, due: tk.due || '' });
+            pushPlanned({ task: tk, tier: 1, today: p.today, dueRank: dueRank, due: tk.due || '' }, isTkOverdue);
           } else {
             otherItems.push({ task: tk, today: p.today, dueRank: dueRank, due: tk.due || '' });
           }
@@ -1753,17 +1758,17 @@ var AR = window.AR || (window.AR = {});
         }
         if (p.periodGoal <= 0) {
           if (dueInfo && dueRank <= 3 && !p.done) {
-            plannedItems.push({ task: tk, tier: 1, today: p.today, dueRank: dueRank, due: tk.due || '' });
+            pushPlanned({ task: tk, tier: 1, today: p.today, dueRank: dueRank, due: tk.due || '' }, isTkOverdue);
           }
           continue;
         }
         if (p.periodDone >= p.periodGoal) { continue; }
         if (cad.type === 'weekly') {
-          plannedItems.push({ task: tk, tier: 2, today: p.today, dueRank: dueRank, due: tk.due || '' });
+          pushPlanned({ task: tk, tier: 2, today: p.today, dueRank: dueRank, due: tk.due || '' }, isTkOverdue);
           continue;
         }
         if (p.required > 0 && p.required !== Infinity && p.today < p.required) {
-          plannedItems.push({ task: tk, tier: (p.today === 0 ? 0 : 1), today: p.today, dueRank: dueRank, due: tk.due || '' });
+          pushPlanned({ task: tk, tier: (p.today === 0 ? 0 : 1), today: p.today, dueRank: dueRank, due: tk.due || '' }, isTkOverdue);
         }
       }
       plannedItems.sort(function (a, b) {
@@ -14835,9 +14840,27 @@ var AR = window.AR || (window.AR = {});
         if (currentView !== 'today') { show('today'); }
         setExpanded(Layout.expanded ? null : 'today');
       } },
-      { id: 'p-data', title: '设置 → 数据与同步（存储明细）', sub: '查看各模块占用体积、清理缓存与云同步', kbd: '', kw: 'data sync storage cc', act: function () { show('settings'); if (AR.Panels && AR.Panels.openSettingsCat) { AR.Panels.openSettingsCat('syncdata'); } } },
-      { id: 'p-app', title: '设置 → 外观与动效', sub: '调整毛玻璃、震动与动画风格', kbd: '', kw: 'appearance anim haptic wg', act: function () { show('settings'); if (AR.Panels && AR.Panels.openSettingsCat) { AR.Panels.openSettingsCat('appearance'); } } },
-      { id: 'p-not', title: '设置 → 提醒与通知', sub: '配置课前/日程/作业智能简报提醒', kbd: '', kw: 'notif tx', act: function () { show('settings'); if (AR.Panels && AR.Panels.openSettingsCat) { AR.Panels.openSettingsCat('notif'); } } }
+      { id: 'p-data', title: '设置 → 数据与同步（存储明细）', sub: '查看各模块占用体积、清理缓存与云同步', kbd: '', kw: 'data sync storage cc', act: function () {
+        var prev = currentView;
+        if (AR.Panels && AR.Panels.openSettingsFromExternal && prev && prev !== 'settings') {
+          var lb = prev === 'today' ? '今日' : (prev === 'week' ? '周表' : (prev === 'custom' ? '我的' : (prev === 'import' ? '导入' : '上一页')));
+          AR.Panels.openSettingsFromExternal({ cat: 'syncdata' }, { type: 'view', view: prev, label: lb });
+        } else { show('settings'); if (AR.Panels && AR.Panels.openSettingsCat) { AR.Panels.openSettingsCat('syncdata'); } }
+      } },
+      { id: 'p-app', title: '设置 → 外观与动效', sub: '调整毛玻璃、震动与动画风格', kbd: '', kw: 'appearance anim haptic wg', act: function () {
+        var prev = currentView;
+        if (AR.Panels && AR.Panels.openSettingsFromExternal && prev && prev !== 'settings') {
+          var lb = prev === 'today' ? '今日' : (prev === 'week' ? '周表' : (prev === 'custom' ? '我的' : (prev === 'import' ? '导入' : '上一页')));
+          AR.Panels.openSettingsFromExternal({ cat: 'appearance' }, { type: 'view', view: prev, label: lb });
+        } else { show('settings'); if (AR.Panels && AR.Panels.openSettingsCat) { AR.Panels.openSettingsCat('appearance'); } }
+      } },
+      { id: 'p-not', title: '设置 → 提醒与通知', sub: '配置课前/日程/作业智能简报提醒', kbd: '', kw: 'notif tx', act: function () {
+        var prev = currentView;
+        if (AR.Panels && AR.Panels.openSettingsFromExternal && prev && prev !== 'settings') {
+          var lb = prev === 'today' ? '今日' : (prev === 'week' ? '周表' : (prev === 'custom' ? '我的' : (prev === 'import' ? '导入' : '上一页')));
+          AR.Panels.openSettingsFromExternal({ cat: 'notify' }, { type: 'view', view: prev, label: lb });
+        } else { show('settings'); if (AR.Panels && AR.Panels.openSettingsCat) { AR.Panels.openSettingsCat('notify'); } }
+      } }
     ];
     var cs = AR.Store.courseList ? AR.Store.courseList() : [];
     for (var i = 0; i < cs.length; i++) {
@@ -16591,7 +16614,9 @@ var AR = window.AR || (window.AR = {});
     var dueLineCls = (dueLineInfo && dueLineInfo.isOverdue) ? ' is-over' : ((dueLineInfo && dueLineInfo.isSoon) ? ' is-soon' : '');
     var dueLineBadge = (dueLineInfo && dueLineInfo.label)
       ? '<span class="tk-ddl' + dueLineCls + '">' + U.escapeHtml(dueLineInfo.label) + '</span>' : '';
-    var doneLineBadge = p.done ? '<span class="tk-badge">本期已达成</span>' : '';
+    var doneLineBadge = p.goalReached ? '<span class="tk-badge is-goal">已达标</span>'
+      : (p.done ? '<span class="tk-badge">本期已达成</span>' : '');
+    var archBtnHtml = p.goalReached ? '<button class="tk-arch-btn" type="button">归档</button>' : '';
     var headTagsHtml = (dueLineBadge || doneLineBadge)
       ? ('<span class="tk-t2inline-tags">' + dueLineBadge + doneLineBadge + '</span>') : '';
     var html = '<div class="tk-line" style="position:relative">'
@@ -16600,6 +16625,7 @@ var AR = window.AR || (window.AR = {});
       + '<span class="tk-t2name">' + U.escapeHtml(t.text) + '</span>'
       + headTagsHtml
       + '<span class="tk-t2right">'
+      + archBtnHtml
       + '<button class="tk-edit-btn" type="button"><i>✎</i>编辑</button>'
       + '<button class="tk-exp-btn" type="button">'
       + '<em>详情</em><i>›</i></button></span></div>';
@@ -16649,10 +16675,25 @@ var AR = window.AR || (window.AR = {});
         line.__lpFired = false; headEl.__lpFired = false;
         return;
       }
-      if (ev.target.closest && ev.target.closest('.tk-edit-btn')) { return; }
+      if (ev.target.closest && (ev.target.closest('.tk-edit-btn') || ev.target.closest('.tk-arch-btn'))) { return; }
       AR.Bridge.haptic('light', ev.currentTarget);
       openTaskDetail(t);
     });
+    var archBtn = line.querySelector('.tk-arch-btn');
+    if (archBtn) {
+      archBtn.addEventListener('click', function (ev) {
+        ev.stopPropagation();
+        AR.Bridge.haptic('medium', archBtn);
+        AR.Store.todoUpsert({ id: t.id, archived: true });
+        if (AR.Reminders && AR.Reminders.sync) { AR.Reminders.sync(); }
+        AR.UI.refreshTasks();
+        toastUndo('已归档：' + (t.text || ''), '撤销', function () {
+          AR.Store.todoUpsert({ id: t.id, archived: false });
+          if (AR.Reminders && AR.Reminders.sync) { AR.Reminders.sync(); }
+          AR.UI.refreshTasks();
+        }, 6000);
+      });
+    }
     var expBtn = line.querySelector('.tk-exp-btn');
     if (expBtn) {
       expBtn.addEventListener('click', function (ev) {

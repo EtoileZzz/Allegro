@@ -14,7 +14,7 @@ var AR = window.AR || (window.AR = {});
   var MAX_RAW_BYTES = 8 * 1024 * 1024;
   var STANDARD_MIME = /^image\/(jpeg|png|webp|gif)$/i;
   var LIST_TIMEOUT_MS = 15000;
-  var TEXT_TIMEOUT_MS = 45000;
+  var TEXT_TIMEOUT_MS = 75000;
   var RECOGNIZE_TIMEOUT_MS = 90000;
 
   var PRESETS = [

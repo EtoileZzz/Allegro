@@ -2280,8 +2280,12 @@
   function openAppSettings() {
     closeRoot();
     try {
-      if (window.AR && AR.UI && AR.UI.show) { AR.UI.show('settings'); }
-      if (window.AR && AR.Panels && AR.Panels.openSettingsCat) { AR.Panels.openSettingsCat('whisper'); }
+      if (window.AR && AR.Panels && AR.Panels.openSettingsFromExternal) {
+        AR.Panels.openSettingsFromExternal({ cat: 'whisper' }, { type: 'whisper', label: 'Whisper' });
+      } else {
+        if (window.AR && AR.UI && AR.UI.show) { AR.UI.show('settings'); }
+        if (window.AR && AR.Panels && AR.Panels.openSettingsCat) { AR.Panels.openSettingsCat('whisper'); }
+      }
     } catch (e0) { }
   }
   /* 取色统一走 app 的取色器（不要再实现第二套） */

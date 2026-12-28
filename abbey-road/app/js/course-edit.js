@@ -1019,32 +1019,66 @@
   /**
    * 汇总某门课所有生效中的单次调整与已取消日期（供「课程管理」展示/逐条编辑/恢复）
    */
+  function hasRealScheduleChange(o) {
+    if (!o || o.deletedAt) { return false; }
+    if (o.type === 'cancel' || o.type === 'move' || o.type === 'makeup' || o.type === 'add') { return true; }
+    if (o.newName || o.newColorKey || o.newPeriodStart || o.newPeriodEnd) { return true; }
+    if ((o.newLocationIds && o.newLocationIds.length) || o.newLocationCleared) { return true; }
+    if ((Array.isArray(o.newTeacherIds) && o.newTeacherIds.length) || o.newTeacherCleared) { return true; }
+    if (o.newDate && o.newDate !== o.date) { return true; }
+    return false;
+  }
+
   function listCourseAdjustments(courseId) {
     var ovs = S().overridesOfCourse ? S().overridesOfCourse(courseId) : [];
     var out = [];
     for (var i = 0; i < ovs.length; i++) {
       var o = ovs[i];
-      if (!o || o.deletedAt) { continue; }
+      if (!hasRealScheduleChange(o)) { continue; }
+      var kind = 'modify';
+      var badge = '改课';
       var tags = [];
-      if (o.type === 'cancel') { tags.push('已取消'); }
-      else if (o.type === 'move') { tags.push('调课至 ' + shortDate(o.newDate || o.date)); }
-      else if (o.type === 'makeup') { tags.push('补课/复制'); }
-      else if (o.type === 'add') { tags.push('单次加课'); }
+      if (o.type === 'cancel') {
+        kind = 'cancel';
+        badge = '停课';
+        tags.push('原定课次已取消');
+      } else if (o.type === 'move') {
+        kind = 'move';
+        badge = '调课';
+        if (o.date && o.newDate && o.date !== o.newDate) {
+          tags.push('原 ' + shortDate(o.date) + ' → 调至 ' + shortDate(o.newDate));
+        } else {
+          tags.push('调至 ' + shortDate(o.newDate || o.date));
+        }
+      } else if (o.type === 'makeup') {
+        kind = 'makeup';
+        badge = '补课';
+        tags.push('补课/复制');
+      } else if (o.type === 'add') {
+        kind = 'add';
+        badge = '加课';
+        tags.push('单次加课');
+      }
       if (o.newName) { tags.push('改名「' + o.newName + '」'); }
       if (o.newColorKey) { tags.push('换色'); }
-      if (o.newPeriodStart) { tags.push('第' + o.newPeriodStart + '-' + (o.newPeriodEnd || o.newPeriodStart) + '节'); }
+      if (o.newPeriodStart || o.newPeriodEnd) {
+        var ps = o.newPeriodStart || o.newPeriodEnd;
+        var pe = o.newPeriodEnd || o.newPeriodStart;
+        tags.push('第' + ps + (pe !== ps ? ('-' + pe) : '') + '节');
+      }
       if (o.newLocationIds && o.newLocationIds.length) {
         var loc = S().locationById(o.newLocationIds[0]);
         if (loc && loc.raw) { tags.push(loc.raw); }
       } else if (o.newLocationCleared) { tags.push('清空地点'); }
       if (o.newTeacherCleared) { tags.push('清空老师'); }
       else if (Array.isArray(o.newTeacherIds) && o.newTeacherIds.length) { tags.push('换老师'); }
-      if (o.newNote) { tags.push('有备注'); }
       out.push({
         id: o.id,
         courseId: o.courseId,
         blockId: o.blockId,
         type: o.type,
+        kind: kind,
+        badge: badge,
         date: o.type === 'move' ? (o.newDate || o.date) : o.date,
         origDate: o.date,
         isCancel: o.type === 'cancel',

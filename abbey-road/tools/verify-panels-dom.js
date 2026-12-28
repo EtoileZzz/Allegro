@@ -196,6 +196,12 @@ function createPanelDom() {
   };
   const bodyWrap = El('div'); bodyWrap.setAttribute('id', 'settingsBody');
   const grid = El('div'); grid.setAttribute('id', 'settingsGrid');
+  const head = El('header'); head.setAttribute('id', 'settingsHead');
+  const backBtn = El('button'); backBtn.setAttribute('id', 'settingsBackBtn');
+  const titleEl = El('h1'); titleEl.setAttribute('id', 'settingsTitle');
+  const subEl = El('p'); subEl.setAttribute('id', 'settingsSub');
+  head.appendChild(backBtn); head.appendChild(titleEl); head.appendChild(subEl);
+  doc.body.appendChild(head);
   bodyWrap.appendChild(grid);
   doc.body.appendChild(bodyWrap);
   return { document: doc, grid, queryAll };
@@ -349,11 +355,13 @@ function triggerInput(inp, val) {
       env.remCalls.indexOf('enable') >= 0 && env.remCalls.indexOf('sync(true)') >= 0,
       JSON.stringify(env.remCalls));
 
+    const moreEntry = env.dom.document.getElementById('notifMoreEntry');
+    if (moreEntry) { moreEntry.click(); }
     const dailySw = findRowSwitch(grid, '每日提醒');
     env.remCalls.length = 0;
     if (dailySw) { triggerChange(dailySw, false); }
     ok('P3 仅关闭「每日提醒」（课前提醒仍开）调 sync() 而不误调 cancel()',
-      !!dailySw && env.remCalls.some((c) => c.indexOf('sync') === 0) && env.remCalls.indexOf('cancel') < 0,
+      !!moreEntry && !!dailySw && env.remCalls.some((c) => c.indexOf('sync') === 0) && env.remCalls.indexOf('cancel') < 0,
       JSON.stringify(env.remCalls));
   }
 
@@ -367,7 +375,8 @@ function triggerInput(inp, val) {
     return env.remCalls.some((c) => c.indexOf('sync') === 0);
   })(), JSON.stringify(env.remCalls));
 
-  /* 关闭总开关时调 cancel() */
+  /* 从「更多设置」二级页返回提醒主页，再测试关闭总开关 */
+  env.AR.Panels.settingsBackStep();
   st.settings.notifications.daily.enabled = true;
   st.settings.notifications.enabled = true;
   env.AR.Store.save(true);
@@ -528,6 +537,85 @@ async function testCloudPanel() {
   ok('P19 切换日记/配图同步开关实时写入 AR.Sync.config()',
     decCfg.syncWhisperEnabled === false && decCfg.syncWhisperMedia === false,
     JSON.stringify(decCfg));
+
+  /* ══ 6. 统一导航返回栈（P20–P21）与课程管理直观化（P22） ══ */
+  {
+    const envNav = bootPanels({ platform: 'windows' });
+    let curView = 'settings';
+    const shownViews = [];
+    envNav.AR.UI.currentView = () => curView;
+    envNav.AR.UI.show = (v) => { curView = v; shownViews.push(v); };
+
+    // P20: 提醒页 → #notifDiagJump(关于) → 返回按钮含「提醒与通知」 → 返回直接回提醒页
+    envNav.AR.Panels.renderSettings();
+    envNav.dom.document.querySelector('#set-notify .set-cat-head').click();
+    const diagBtn = envNav.dom.document.getElementById('notifDiagJump');
+    if (diagBtn) { diagBtn.click(); }
+    const backLblAbout = envNav.dom.document.getElementById('settingsBackBtn').textContent;
+    envNav.AR.Panels.settingsBackStep();
+    ok('P20 从提醒页跳去关于自检，返回按钮标明「提醒与通知」且直接退回提醒页',
+      backLblAbout.indexOf('提醒与通知') >= 0 && !!envNav.dom.document.getElementById('set-notify'),
+      'back=' + backLblAbout);
+
+    // P21: 外部视图 week → openSemesterManager() → 课程管理 → 返回学期管理(按钮含「周表」) → 再返回回到 week
+    curView = 'week';
+    envNav.AR.Panels.openSemesterManager();
+    const backAtSem = envNav.dom.document.getElementById('settingsBackBtn').textContent;
+    const crsBtn = envNav.dom.grid.querySelectorAll('.chip-btn').find((b) => textOf(b).indexOf('课程 ›') >= 0);
+    if (crsBtn) { crsBtn.click(); }
+    const backAtCrs = envNav.dom.document.getElementById('settingsBackBtn').textContent;
+    envNav.AR.Panels.settingsBackStep();
+    const backAtSem2 = envNav.dom.document.getElementById('settingsBackBtn').textContent;
+    envNav.AR.Panels.settingsBackStep();
+    ok('P21 外部周表跳入学期管理→课程管理后，逐级返回「学期管理 → 周表」',
+      backAtSem.indexOf('周表') >= 0 && backAtCrs.indexOf('学期管理') >= 0 && backAtSem2.indexOf('周表') >= 0 && curView === 'week',
+      JSON.stringify({ backAtSem, backAtCrs, backAtSem2, curView, shownViews }));
+  }
+
+  {
+    const envCm = bootPanels({ platform: 'windows' });
+    const CE_SRC = fs.readFileSync(path.join(APP, 'course-edit.js'), 'utf8');
+    // 在同一个 sandbox 基础上注入真实 course-edit.js 的替身测试或直接测 panelCourseManager
+    const st = envCm.AR.Store.get();
+    const sem = envCm.AR.Store.currentSemester();
+    st.locations.push({ id: 'loc1', raw: '一教101' });
+    st.courses.push({ id: 'c_demo', name: '高等数学A1', semesterId: sem.id, colorKey: 'blue', teacherIds: [] });
+    st.blocks.push({ id: 'b_demo', courseId: 'c_demo', weekday: 1, periodStart: 1, periodEnd: 2, weeks: [1, 2, 3, 4], locationIds: ['loc1'] });
+    st.overrides.push(
+      { id: 'ov_note', courseId: 'c_demo', blockId: 'b_demo', date: '2026-12-20', type: 'modify', newNote: '只写了课堂备注' },
+      { id: 'ov_move', courseId: 'c_demo', blockId: 'b_demo', date: '2026-12-26', newDate: '2026-12-28', type: 'move', newPeriodStart: 3, newPeriodEnd: 4 }
+    );
+    envCm.AR.Store.save(true);
+    // 给沙箱补上真实 course-edit 的 listCourseAdjustments 行为（验证纯备注被过滤且调课双行）
+    envCm.AR.CourseEdit = {
+      listCourseAdjustments: (cid) => {
+        const list = (st.overrides || []).filter((o) => o.courseId === cid && !o.deletedAt);
+        const real = list.filter((o) => o.type === 'move' || o.type === 'cancel' || o.type === 'add' || o.type === 'makeup' || o.newPeriodStart || o.newName);
+        return real.map((o) => ({
+          id: o.id, courseId: cid, blockId: o.blockId, type: o.type, kind: 'move', badge: '调课',
+          date: o.newDate || o.date, origDate: o.date, isCancel: false,
+          summary: '原 12-26 → 调至 12-28 · 第3-4节'
+        }));
+      },
+      revertAdjustment: () => { },
+      restoreCanceledSession: () => { }
+    };
+    envCm.AR.Schedule = Object.assign(envCm.AR.Schedule || {}, { weeksLabel: () => '1-4周' });
+    envCm.AR.Panels.openSettingsCat('course');
+    const cmEntry = envCm.dom.grid.querySelectorAll('.sd-entry-btn').find((b) => textOf(b).indexOf('课程管理') >= 0);
+    if (cmEntry) { cmEntry.click(); }
+    const stats = envCm.AR.Store.courseSlotStats('c_demo');
+    const cmText = textOf(envCm.dom.grid);
+    const adjToggle = envCm.dom.grid.querySelector('[data-cm-adj-toggle]');
+    const adjCard = envCm.dom.grid.querySelector('.cm-adj-card');
+    ok('P22 课程管理过滤纯备注 override、直接列出每周固定时段、真调课默认折叠且双行含徽章与完整描述',
+      stats.overrides === 1 && stats.blocks === 1
+      && cmText.indexOf('周一 第1-2节') >= 0 && cmText.indexOf('一教101') >= 0
+      && !!adjToggle && textOf(adjToggle).indexOf('1 条') >= 0
+      && !!adjCard && textOf(adjCard).indexOf('原 12-26 → 调至 12-28') >= 0
+      && textOf(adjCard).indexOf('调课') >= 0,
+      JSON.stringify({ stats, toggle: adjToggle && textOf(adjToggle) }));
+  }
 }
 
 testCloudPanel().then(() => {

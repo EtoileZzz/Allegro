@@ -4004,9 +4004,15 @@
         } else if (k === 'settings') {
           ui.moreMenuModal = false;
           close();
-          if (window.AR && AR.UI && AR.UI.show) { AR.UI.show('settings'); }
-          if (window.AR && AR.Panels && AR.Panels.openSettingsCat) {
-            setTimeout(function () { AR.Panels.openSettingsCat('pocket'); }, 60);
+          if (window.AR && AR.Panels && AR.Panels.openSettingsFromExternal) {
+            setTimeout(function () {
+              AR.Panels.openSettingsFromExternal({ cat: 'pocket' }, { type: 'pocket', label: 'Pocket' });
+            }, 60);
+          } else {
+            if (window.AR && AR.UI && AR.UI.show) { AR.UI.show('settings'); }
+            if (window.AR && AR.Panels && AR.Panels.openSettingsCat) {
+              setTimeout(function () { AR.Panels.openSettingsCat('pocket'); }, 60);
+            }
           }
         }
       });

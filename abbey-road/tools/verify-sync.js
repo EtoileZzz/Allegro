@@ -742,6 +742,66 @@ function configure(dev, opts) {
       JSON.stringify({ getDelta: getsDeltaData, bTheme: devB.Store.get().settings.appearance.theme, aTheme: devA.Store.get().settings.appearance.theme }));
   }
 
+  /* ── S54: 「仅数据」模式下 AI 接口配置仍可独立双向加密同步 ── */
+  {
+    const VISION_SRC = fs.readFileSync(path.join(APP, 'vision.js'), 'utf8');
+    function makeVisionDevice(name, store, server) {
+      const d = makeDevice(name, store, server);
+      const sb = {
+        console, Date, JSON, Math, Number, String, Object, Array, Promise, Error, encodeURIComponent,
+        setTimeout: sbSetTimeout, clearTimeout: sbClearTimeout, btoa, atob,
+        localStorage: {
+          getItem: k => (Object.prototype.hasOwnProperty.call(d.ls, k) ? d.ls[k] : null),
+          setItem: (k, v) => { d.ls[k] = String(v); },
+          removeItem: k => { delete d.ls[k]; }
+        },
+        window: { AR: d.AR }
+      };
+      sb.globalThis = sb;
+      vm.createContext(sb);
+      vm.runInContext(VISION_SRC, sb, { filename: 'vision.js' });
+      return d;
+    }
+
+    const srvV = makeServer();
+    const storeVA = makeStore({ settings: { appearance: { theme: 'light' } } });
+    const storeVB = makeStore({ settings: { appearance: { theme: 'dark' } } });
+    const devVA = makeVisionDevice('VA', storeVA, srvV);
+    const devVB = makeVisionDevice('VB', storeVB, srvV);
+    configure(devVA);
+    configure(devVB);
+    devVA.Sync.setConfig({ scope: 'data', silent: true });
+    devVB.Sync.setConfig({ scope: 'data', silent: true });
+
+    devVA.AR.Vision.setConfig({
+      enabled: true,
+      presetId: 'deepseek',
+      protocol: 'openai',
+      baseUrl: 'https://api.deepseek.com/v1',
+      model: 'deepseek-flash',
+      apiKey: 'sk-sync-data-scope-test',
+      syncEnabled: true
+    });
+    await devVA.Sync.syncNow();
+    await devVB.Sync.pullOnly();
+    const bCfg = devVB.AR.Vision.getConfig();
+    ok('S54a 仅数据模式下 AI 接口配置可双向加密同步且不泄露本机 settings',
+      bCfg.apiKey === 'sk-sync-data-scope-test'
+      && bCfg.model === 'deepseek-flash'
+      && bCfg.syncEnabled === true
+      && storeVB.data.settings.appearance.theme === 'dark',
+      JSON.stringify({ bCfg, bTheme: storeVB.data.settings.appearance.theme }));
+
+    // B 显式关闭同步（syncOptOut）后再推送，云端 _visionCfg 应被清除且不再回写
+    devVB.AR.Vision.setConfig({ syncEnabled: false });
+    await devVB.Sync.syncNow();
+    await devVB.Sync.pullOnly();
+    ok('S54b 仅数据模式下显式关闭 AI 同步后可清除云端 _visionCfg 且不回写',
+      !(storeVB.meta.lastPayload && storeVB.meta.lastPayload._visionCfg)
+      && devVB.AR.Vision.getConfig().syncEnabled === false,
+      JSON.stringify({ lastVision: storeVB.meta.lastPayload && storeVB.meta.lastPayload._visionCfg }));
+  }
+
   clearSandboxTimers();
   console.log('');
   console.log('合计：' + pass + ' 通过 / ' + fail + ' 失败');

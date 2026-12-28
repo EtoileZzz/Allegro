@@ -84,18 +84,18 @@ function newTask(env, text, goalTarget, unit) {
   return (t && t.id) || env.S.todoList()[0].id;
 }
 
-/* ══ 1. 目标量口径（以前分母是「次数」）══ */
+/* ══ 1. 总目标口径：无计划按累计量达标，有计划按当期次数 + 累计达标停止 ══ */
 {
   const env = makeEnv({ noCourses: true });
   setDaily(env);
-  const id = newTask(env, '背单词', 30, '页');
+  const id = env.S.todoUpsert({ text: '背单词', goal: { target: 30, unit: '页' }, cadence: { type: 'unlimited' } }).id;
   env.S.todoAddEntry(id, 12, '');
   const list = todayOnly(env);
-  ok('N1 正文分母是目标量：12/30 页', list[0] && /12\/30 页/.test(list[0].text), list[0] && list[0].text);
-  ok('N2 未达目标仍算未完成', list[0] && (list[0].title.indexOf('还有 1 项') >= 0 || list[0].title.indexOf('还差 1 项') >= 0), list[0] && list[0].title);
+  ok('N1 无计划总目标正文分母是目标量：12/30 页', list[0] && /12\/30 页/.test(list[0].text), list[0] && list[0].text);
+  ok('N2 未达总目标仍算未完成', list[0] && (list[0].title.indexOf('还有 1 项') >= 0 || list[0].title.indexOf('还差 1 项') >= 0), list[0] && list[0].title);
   env.S.todoAddEntry(id, 18, '');
   const list2 = todayOnly(env);
-  ok('N3 累计到 30 后判为完成', !list2.some((x) => String(x.title).indexOf('还有') >= 0),
+  ok('N3 累计到 30 后判为彻底达标并停止提醒', list2.length === 0,
     JSON.stringify(list2.map((x) => x.title)));
 }
 
@@ -192,10 +192,10 @@ function newTask(env, text, goalTarget, unit) {
 {
   const env = makeEnv({ noCourses: true });
   setDaily(env, { times: ['21:00'], mode: 'always', skipWhenDone: true });
-  const id = newTask(env, '唯一任务', 1);
+  const id = newTask(env, '唯一任务', 0);
   env.S.todoAddEntry(id, 1, '');
   ok('N21 mode=always：完成也提醒', todayOnly(env).length === 1);
-  ok('N22 标题变「今日待办已全部完成」', /全部完成|都完成了/.test(todayOnly(env)[0].title), todayOnly(env)[0].title);
+  ok('N22 标题变「今日待办已全部完成」', todayOnly(env)[0] && /全部完成|都完成了/.test(todayOnly(env)[0].title), todayOnly(env)[0] && todayOnly(env)[0].title);
 
   setDaily(env, { times: ['21:00'], mode: 'pending', skipWhenDone: true });
   ok('N23 mode=pending + skipWhenDone：完成就不发', todayOnly(env).length === 0);
@@ -464,8 +464,8 @@ runAsyncChecks().then(() => {
     env.S.save(true);
     const paperLine = env.R.taskLine(env.S.todoById(paper.id), BASE_T);
     const runLine = env.R.taskLine(env.S.todoById(run.id), BASE_T);
-    ok('N46 长期量化任务保留累计进度且 weekly 使用「次」',
-      /1000\/5000 字/.test(paperLine) && /累计/.test(paperLine) && /1\/3 次/.test(runLine) && !/公里/.test(runLine),
+    ok('N46 长期量化任务保留累计进度且 weekly 当期使用「次」并附带累计目标',
+      /1000\/5000 字/.test(paperLine) && /累计/.test(paperLine) && /本周 1\/3 次/.test(runLine) && /累计 1\/3 公里/.test(runLine),
       paperLine + ' || ' + runLine);
   }
 
@@ -531,10 +531,199 @@ runAsyncChecks().then(() => {
       JSON.stringify({ evList, sentKeys: sentArr[0] && Object.keys(sentArr[0]) }));
   }
 
-  console.log('');
-  console.log('合计：' + pass + ' 通过 / ' + fail + ' 失败');
-  bad.forEach((b) => console.log('  ✗ ' + b));
-  if (fail) { process.exitCode = 1; }
+  /* ══ 17. Q1–Q5 回归：总目标达标停止、AI 缓存实时剔除、新上下文、分层哈希与硬拦截 ══ */
+  const n51To57 = (async () => {
+    // N51: daily + goal 任务今天打卡 1 次（量 < 总目标）→ 当天停止提醒
+    {
+      const env = makeEnv({ noCourses: true });
+      setDaily(env, { times: ['21:00'], form: 'summary' });
+      const id = env.S.todoUpsert({ text: '精读论文', goal: { target: 500, unit: '页' }, cadence: { type: 'daily', times: 1 } }).id;
+      ok('N51a 未打卡时 daily+goal 按当期次数提示 0/1 次', todayOnly(env).length === 1 && /0\/1 次/.test(todayOnly(env)[0].text), JSON.stringify(todayOnly(env)));
+      env.S.todoAddEntry(id, 10, '');
+      ok('N51b daily+goal 打卡 1 次（10/500 页）当天即停止提醒', todayOnly(env).length === 0, JSON.stringify(todayOnly(env)));
+    }
+
+    // N52: daily / weekly / unlimited + goal 累计达标后，次日/下周/onlyWhenPending=false/30天雷达全部无条件停止
+    {
+      const env = makeEnv({ noCourses: true });
+      setDaily(env, { times: ['21:00'], mode: 'always', skipWhenDone: false });
+      const st = env.S.get();
+      st.settings.notifications.smart = Object.assign(env.S.notifSmart(), { radarDays: 30 });
+      const futureDue = dateKey(addDays(BASE_T, 5));
+      const dId = env.S.todoUpsert({ text: '每日达标项', due: futureDue, goal: { target: 10, unit: '页' }, cadence: { type: 'daily', times: 1 } }).id;
+      const wId = env.S.todoUpsert({ text: '每周达标项', due: futureDue, goal: { target: 10, unit: '次' }, cadence: { type: 'weekly', times: 3 } }).id;
+      const uId = env.S.todoUpsert({ text: '累计达标项', due: futureDue, goal: { target: 10, unit: '小时' }, cadence: { type: 'unlimited' } }).id;
+      env.S.todoAddEntry(dId, 10, '');
+      env.S.todoAddEntry(wId, 10, '');
+      env.S.todoAddEntry(uId, 10, '');
+      env.S.notifOverrides().tasks[dId] = { times: ['10:00'], mute: false, onlyWhenPending: false };
+      env.S.notifOverrides().tasks[wId] = { times: ['11:00'], mute: false, onlyWhenPending: false };
+      env.S.notifOverrides().tasks[uId] = { times: ['12:00'], mute: false, onlyWhenPending: false };
+      env.S.save(true);
+      const tmr = new Date(BASE_T.getFullYear(), BASE_T.getMonth(), BASE_T.getDate() + 1, 0, 5, 0);
+      const builtTmr = env.R.build(tmr);
+      const imp = env.R.upcomingImportant(BASE_T);
+      ok('N52 总目标达标任务在次日/下周/onlyWhenPending=false/mode=always/雷达中全部无条件停止',
+        builtTmr.length === 0 && imp.length === 0,
+        JSON.stringify({ builtTmr, imp }));
+    }
+
+    // N53: effectiveList() 读 AI 缓存时实时剔除刚达标任务、刚勾选作业与刚静音课程
+    {
+      const env = makeEnv();
+      setDaily(env, { times: ['21:00'] });
+      const st = env.S.get();
+      st.settings.notifications.enabled = true;
+      const tId = env.S.todoUpsert({ text: '缓存任务', goal: { target: 5, unit: '页' }, cadence: { type: 'unlimited' } }).id;
+      st.tasks.push({ id: 'hw_c', text: '缓存作业', date: KEY_T, done: false });
+      env.S.save(true);
+      env.AR.Vision = { isTextConfigured: () => true, getConfig: () => ({ model: 'm' }), completeText: () => Promise.resolve('[]') };
+      const soon = BASE_T.getTime() + 2 * 3600000;
+      env.store['allegro.reminders.aiCache.v1'] = JSON.stringify({
+        hash: 'h1',
+        generatedAt: BASE_T.getTime(),
+        horizonMs: BASE_T.getTime() + 48 * 3600000,
+        items: [
+          { id: 'ai-t', sourceKey: 'taskown:' + tId + ':' + KEY_T + ':1000', atMs: soon, title: '任务', text: '做任务', channel: 'daily', target: 'task:' + tId },
+          { id: 'ai-h', sourceKey: 'hw:hw_c:' + KEY_T, atMs: soon + 60000, title: '作业', text: '做作业', channel: 'daily', target: 'hw:hw_c' },
+          { id: 'ai-c', sourceKey: 'course:c1:' + KEY_T + ':b1', atMs: soon + 120000, title: '课程', text: '上课', channel: 'class', target: 'course:c1' },
+          { id: 'ai-ok', sourceKey: 'daily-ok', atMs: soon + 180000, title: '保留项', text: '保留', channel: 'daily', target: 'view:today' }
+        ]
+      });
+      // 现在让任务达标、作业勾选、课程静音
+      env.S.todoAddEntry(tId, 5, '');
+      st.tasks.filter((x) => x.id === 'hw_c')[0].done = true;
+      env.S.notifOverrides().courses['c1'] = { leadMin: -1 };
+      env.S.save(true);
+      const eff = env.R.effectiveList(BASE_T);
+      ok('N53 effectiveList 实时剔除刚达标任务/已勾作业/静音课程的 AI 缓存项',
+        !eff.some((x) => x.id === 'ai-t' || x.id === 'ai-h' || x.id === 'ai-c') && eff.some((x) => x.id === 'ai-ok'),
+        JSON.stringify(eff.map((x) => x.id)));
+    }
+
+    // N54 & N55: previewAiContext 内容完整（含静音课占位无备注、跨楼、空档、streak、积压作业、跳过偏好）且 4 个开关可关
+    {
+      const env = makeEnv({ noCourses: true });
+      setDaily(env, { times: ['21:00'], quietEnabled: true, quietStart: '23:00', quietEnd: '07:30' });
+      const st = env.S.get();
+      st.settings.notifications.enabled = true;
+      const sem = env.S.currentSemester();
+      sem.name = '春季学期';
+      sem.weekCount = 16;
+      sem.holidays = [{ date: dateKey(addDays(BASE_T, 2)), name: '校庆放假' }];
+      sem.keyDates = [{ id: 'kd1', title: '期中答辩', type: 'midterm', date: dateKey(addDays(BASE_T, 7)) }];
+      env.AR.Schedule.weekNumber = () => 6;
+      env.AR.Schedule.dayItems = () => [
+        { blockId: 'b1', courseId: 'c_loud', start: '08:00', end: '09:35', displayName: '高等数学', location: { raw: '一教101' }, course: { id: 'c_loud', name: '高等数学', note: '带练习册' }, note: '讲第四章' },
+        { blockId: 'b2', courseId: 'c_mute', start: '09:50', end: '11:25', displayName: '体育选修', location: { raw: '南操场' }, course: { id: 'c_mute', name: '体育选修', note: '机密体育备注' }, note: '静音课备注' }
+      ];
+      env.S.notifOverrides().courses['c_mute'] = { leadMin: -1 };
+      const tDone = env.S.todoUpsert({ text: '已打卡任务', cadence: { type: 'daily', times: 1 } }).id;
+      env.S.todoAddEntry(tDone, 1, '');
+      const tStall = env.S.todoUpsert({ text: '断档任务', cadence: { type: 'daily', times: 1 } }).id;
+      const oldDay = addDays(BASE_T, -4);
+      env.S.todoAddEntry(tStall, 1, '', { k: dateKey(oldDay), at: new Date(oldDay.getTime() + 9 * 3600000) });
+      st.tasks.push({ id: 'hw_back', text: '无DDL积压实验', date: dateKey(addDays(BASE_T, -5)), done: false });
+      env.R.skipSource('ev:s1', BASE_T.getTime(), '已跳过', '社团例会');
+      env.S.save(true);
+
+      const pv = env.R.previewAiContext(BASE_T);
+      const p = pv.payload;
+      const todaySch = p.context && p.context.schedule && p.context.schedule.today;
+      const muteBlock = todaySch && todaySch.busyBlocks.filter((b) => b.muted)[0];
+      const hasMuteNote = pv.jsonText.indexOf('机密体育备注') >= 0 || pv.jsonText.indexOf('静音课备注') >= 0;
+      const hasLoudNote = pv.jsonText.indexOf('带练习册') >= 0;
+      ok('N54 previewAiContext 含学期/全课表(静音占位无备注)/换楼/空档/任务画像/积压作业/跳过偏好',
+        p.weekday && p.context.semester.week === 6 && p.context.semester.upcomingHolidays.length === 1 && p.context.semester.upcomingKeyDates.length === 1
+        && !!muteBlock && !hasMuteNote && hasLoudNote
+        && todaySch.transitions.length === 1 && todaySch.freeGaps.length >= 1
+        && p.context.taskProfile.completedToday.some((x) => x.text === '已打卡任务')
+        && p.context.taskProfile.activeTasks.some((x) => x.text === '断档任务' && x.stalled === true)
+        && p.context.taskProfile.backlogHomework.some((x) => x.id === 'hw_back')
+        && p.context.skipFeedback.some((x) => x.title === '社团例会'),
+        JSON.stringify({ sem: p.context.semester, todaySch, tp: p.context.taskProfile, sf: p.context.skipFeedback }));
+
+      // N55: 关闭 4 个 ctx* 开关后字段消失
+      st.settings.notifications.smart = Object.assign(env.S.notifSmart(), {
+        ctxSemester: false, ctxSchedule: false, ctxTaskProfile: false, ctxSkipFeedback: false
+      });
+      env.S.save(true);
+      const pvOff = env.R.previewAiContext(BASE_T);
+      ok('N55 关闭全部 ctx* 开关后 context 为空且保留基础 weekday',
+        !!pvOff.payload.weekday && Object.keys(pvOff.payload.context || {}).length === 0,
+        JSON.stringify(pvOff.payload.context));
+    }
+
+    // N56: 分层哈希：skipItem 不变哈希；改备注或开关 ctx* 必变哈希
+    {
+      const env = makeEnv({ noCourses: true });
+      setDaily(env, { times: ['21:00'] });
+      const st = env.S.get();
+      let curNote = '原备注';
+      st.settings.notifications.enabled = true;
+      env.AR.Schedule.dayItems = () => [{ blockId: 'b1', courseId: 'c1', start: '08:00', end: '09:35', displayName: '线代', location: { raw: 'A101' }, course: { id: 'c1', name: '线代', note: curNote } }];
+      const hashes = [];
+      env.AR.Vision = {
+        isTextConfigured: () => true,
+        getConfig: () => ({ model: 'm' }),
+        completeText: () => Promise.resolve(JSON.stringify([{ sourceKey: 'daily-' + KEY_T + '-2100', at: KEY_T + ' 21:00', channel: 'daily', title: '晚间', text: '测试', target: 'view:today' }]))
+      };
+      await env.R.refreshAi({ force: true });
+      hashes.push(JSON.parse(env.store['allegro.reminders.aiCache.v1']).hash);
+
+      // 跳过反馈变化不应使哈希失效（缓存命中 cached:true）
+      env.R.skipSource('skip:test', BASE_T.getTime(), '已跳过', '测试项');
+      const rSkip = await env.R.refreshAi({ force: false });
+      ok('N56a 调用 skipSource 不触发哈希失效（命中缓存）', rSkip.ok && rSkip.cached === true, JSON.stringify(rSkip));
+
+      // 修改课程备注应触发哈希变化
+      curNote = '带计算器';
+      const rNote = await env.R.refreshAi({ force: false });
+      hashes.push(JSON.parse(env.store['allegro.reminders.aiCache.v1']).hash);
+      ok('N56b 修改课程备注触发哈希变化并刷新', rNote.ok && !rNote.cached && hashes[0] !== hashes[1], JSON.stringify({ rNote, hashes }));
+    }
+
+    // N57: 客户端硬拦截（丢弃静音课/已达标任务、主动新增上限 1 条、撞上静音课的 daily 自动顺延 +5m）
+    {
+      const env = makeEnv({ noCourses: true });
+      setDaily(env, { times: ['21:00'], quietEnabled: true, quietStart: '23:00', quietEnd: '07:30' });
+      const st = env.S.get();
+      st.settings.notifications.enabled = true;
+      st.settings.notifications.smart = Object.assign(env.S.notifSmart(), { mode: 'full' });
+      env.AR.Schedule.dayItems = () => [{ blockId: 'bm', courseId: 'c_mute', start: '14:00', end: '15:30', displayName: '静音课', location: { raw: '操场' }, course: { id: 'c_mute', name: '静音课' } }];
+      env.S.notifOverrides().courses['c_mute'] = { leadMin: -1 };
+      const doneId = env.S.todoUpsert({ text: '已满任务', goal: { target: 2, unit: '次' }, cadence: { type: 'unlimited' } }).id;
+      env.S.todoAddEntry(doneId, 2, '');
+      env.S.save(true);
+      env.AR.Vision = {
+        isTextConfigured: () => true,
+        getConfig: () => ({ model: 'm' }),
+        completeText: () => Promise.resolve(JSON.stringify([
+          { sourceKey: 'course:c_mute:' + KEY_T + ':bm', at: KEY_T + ' 13:45', channel: 'class', title: '静音课', text: '不该出现', target: 'course:c_mute' },
+          { sourceKey: 'taskown:' + doneId + ':' + KEY_T + ':1000', at: KEY_T + ' 10:00', channel: 'daily', title: '已满', text: '不该出现', target: 'task:' + doneId },
+          { sourceKey: 'proactive-1', at: KEY_T + ' 14:30', channel: 'daily', title: '撞课主动1', text: '应顺延至15:35', target: 'view:today' },
+          { sourceKey: 'proactive-2', at: KEY_T + ' 16:00', channel: 'daily', title: '主动2', text: '超上限应丢弃', target: 'view:today' }
+        ]))
+      };
+      const res = await env.R.refreshAi({ force: true });
+      const items = JSON.parse(env.store['allegro.reminders.aiCache.v1'] || '{"items":[]}').items;
+      const p1 = items.filter((x) => x.sourceKey === 'proactive-1')[0];
+      const p1Date = p1 ? new Date(p1.atMs) : null;
+      ok('N57 客户端硬拦截：丢弃静音/已达标、主动上限 1 条、撞上静音课顺延至 15:35',
+        res.ok && items.length === 1 && !!p1 && p1Date.getHours() === 15 && p1Date.getMinutes() === 35,
+        JSON.stringify({ res, items }));
+    }
+  })();
+
+  n51To57.then(() => {
+    console.log('');
+    console.log('合计：' + pass + ' 通过 / ' + fail + ' 失败');
+    bad.forEach((b) => console.log('  ✗ ' + b));
+    if (fail) { process.exitCode = 1; }
+  }, (err) => {
+    console.error(err);
+    process.exitCode = 1;
+  });
 }, (err) => {
   console.error(err);
   process.exitCode = 1;

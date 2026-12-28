@@ -331,33 +331,53 @@
       var hwTotalCount = fHw.length;
       fHw = fHw.slice(0, 5);
 
-      /* 今日任务打卡进度 */
+      /* 今日任务打卡进度（与聚焦卡片口径一致：跳过总目标已达标、当期已达成及非临期休息日） */
       var rawTodos = AR.Store.todoList ? (AR.Store.todoList() || []) : [];
       var fTasks = [], doneCnt = 0, totalCnt = 0;
       for (var ti = 0; ti < rawTodos.length; ti++) {
         var tk = rawTodos[ti];
         if (!tk || tk.archived) { continue; }
         var pr = AR.Store.todoProgress ? AR.Store.todoProgress(tk, now) : null;
-        var doneV = 0, targetV = 1, unitStr = (tk.goal && tk.goal.unit) || '';
-        if (pr && pr.periodUnit === '本周') {
-          doneV = Number(pr.periodDone) || 0;
-          targetV = Number(pr.periodGoal) || (tk.goal && Number(tk.goal.target)) || 1;
-        } else {
-          doneV = AR.Store.todoDaySum ? AR.Store.todoDaySum(tk, todayKey) : 0;
-          targetV = (tk.goal && Number(tk.goal.target) > 0) ? Number(tk.goal.target)
-            : ((pr && isFinite(pr.required) && Number(pr.required) > 0) ? Number(pr.required) : 1);
-        }
-        var isDone = doneV >= targetV;
+        if (pr && pr.goalReached) { continue; }
         var dueInfo = AR.Store.todoDueInfo ? AR.Store.todoDueInfo(tk, todayKey) : { due: '', label: '', isOverdue: false, isToday: false, isSoon: false, diffDays: 9999 };
+        var hasUrgentDue = !!(dueInfo.isOverdue || dueInfo.isToday || dueInfo.isSoon);
+        var cad = tk.cadence || {};
+        var hasCad = !!(cad.type && cad.type !== 'unlimited');
+        var doneV = 0, targetV = 1, unitStr = (tk.goal && tk.goal.unit) || '', isDone = false;
+        if (hasCad) {
+          if (pr && pr.periodGoal <= 0 && !hasUrgentDue) { continue; }
+          if (pr && pr.periodGoal > 0) {
+            doneV = Number(pr.periodDone) || 0;
+            targetV = Number(pr.periodGoal) || 1;
+            unitStr = '次';
+            isDone = doneV >= targetV;
+          } else {
+            doneV = pr ? (Number(pr.today) || 0) : 0;
+            targetV = 1;
+            unitStr = '次';
+            isDone = !!(pr && pr.done);
+          }
+        } else if (pr && pr.hasGoal && pr.target > 0) {
+          doneV = Number(pr.total) || 0;
+          targetV = Number(pr.target) || 1;
+          isDone = !!pr.goalReached;
+        } else {
+          doneV = pr ? (Number(pr.today) || 0) : (AR.Store.todoDaySum ? AR.Store.todoDaySum(tk, todayKey) : 0);
+          targetV = 1;
+          isDone = doneV >= 1;
+        }
         totalCnt++;
-        if (isDone) { doneCnt++; }
+        if (isDone) {
+          doneCnt++;
+          continue;
+        }
         fTasks.push({
           text: tk.text || '任务',
           done: doneV,
           target: targetV,
           unit: unitStr,
           pct: Math.min(100, Math.round((doneV / Math.max(1, targetV)) * 100)),
-          pending: !isDone,
+          pending: true,
           due: dueInfo.due || '',
           dueLabel: dueInfo.label || '',
           overdue: !!dueInfo.isOverdue,
@@ -366,7 +386,6 @@
         });
       }
       fTasks.sort(function (a, b) {
-        if (a.pending !== b.pending) { return a.pending ? -1 : 1; }
         if (a.dueRank !== b.dueRank) { return a.dueRank - b.dueRank; }
         return a.pct - b.pct;
       });
