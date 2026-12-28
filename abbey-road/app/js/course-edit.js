@@ -29,10 +29,6 @@
     return U().parseDateKey(normKey(k));
   }
 
-  function sameKey(a, b) {
-    return normKey(a) === normKey(b) && !!normKey(a);
-  }
-
   function shortDate(dateKey) {
     var d = parseKey(dateKey);
     return d ? ((d.getMonth() + 1) + '/' + d.getDate()) : String(dateKey || '');

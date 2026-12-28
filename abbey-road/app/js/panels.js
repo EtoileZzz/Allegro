@@ -1111,7 +1111,7 @@ var AR = window.AR || (window.AR = {});
     var shown = 0;
     for (var i = 0; i < p.issues.length && shown < 40; i++) {
       (function (iss) {
-        var isConflict = (iss.code === 'C200' || iss.code === 'C220' || iss.code === 'C230');
+        var isConflict = (iss.code === 'C200' || iss.code === 'C220' || iss.code === 'C221' || iss.code === 'C230');
         var cls = iss.level === 'error' ? 'error' : (iss.level === 'conflict' ? 'error' : (iss.level === 'info' ? 'info' : ''));
         if (!isConflict) {
           issues.appendChild(el('<div class="issue ' + cls + '"><span class="code-badge">' + esc(iss.code)
@@ -1299,13 +1299,6 @@ var AR = window.AR || (window.AR = {});
       }
     }
     return lines.join('\n');
-  }
-
-  function defaultPeriodRows() {
-    var times = AR.Store.defaultPeriodTimes();
-    var out = [];
-    for (var i = 0; i < times.length; i++) { out.push({ index: i + 1, start: times[i][0], end: times[i][1] }); }
-    return out;
   }
 
   function typeLabel(t) {
@@ -1560,6 +1553,8 @@ var AR = window.AR || (window.AR = {});
   var archiveFilterCat = 'all';  // 归档二级页分类筛选：all | events | homework | tasks | todos
   var trashFilterCat = 'all';    // 回收站二级页分类筛选：all | <entity>
   var conflictFilterCat = 'all'; // 冲突项管理筛选：all | types | events | schedule | work | other
+  var conflictTab = null;        // 冲突项管理标签页：'schedule' | 'sync'
+  var conflictSchedSem = 'all';  // 课程时间冲突学期筛选：all | <semesterId>
   var archiveOpenMap = {};       // 归档二级页各折叠分组开合记忆
   var trashOpenMap = {};         // 回收站二级页各折叠分组开合记忆
   var courseMgrSearch = '';      // 课程管理页搜索过滤词
@@ -5139,16 +5134,36 @@ var AR = window.AR || (window.AR = {});
     var isCur = !!(cur && cur.id === sem.id);
     var courses = AR.Store.courseCountOfSemester ? AR.Store.courseCountOfSemester(sem.id) : 0;
     var blocks = AR.Store.blockCountOfSemester ? AR.Store.blockCountOfSemester(sem.id) : 0;
-    var evCnt = AR.Store.eventCountOfSemesterRange ? AR.Store.eventCountOfSemesterRange(sem.id) : 0;
+    var counts = AR.Store.semesterScopedCounts
+      ? AR.Store.semesterScopedCounts(sem.id)
+      : { tasks: 0, tasks2: 0, quickTodos: 0, events: (AR.Store.eventCountOfSemesterRange ? AR.Store.eventCountOfSemesterRange(sem.id) : 0) };
+    var iso = AR.Store.semesterIsolationSettings
+      ? AR.Store.semesterIsolationSettings()
+      : { tasks: true, tasks2: false, quickTodos: false, events: false };
 
     var body = el('<div></div>');
     body.appendChild(el('<p class="muted" style="margin-top:0">确认删除「<b>' + esc(sem.name || '未命名学期') + '</b>」吗？</p>'));
-    body.appendChild(el('<p class="muted">将一并移入回收站：<b>' + courses + '</b> 门课、<b>' + blocks + '</b> 条排课（含调课记录与关联作业）。删除前会自动保留本地回滚快照。'
+    body.appendChild(el('<p class="muted">将一并移入回收站：<b>' + courses + '</b> 门课、<b>' + blocks + '</b> 条排课（含调课记录）'
+      + (counts.tasks ? ('与 <b>' + counts.tasks + '</b> 条关联作业') : '')
+      + '。删除前会自动保留本地回滚快照，从回收站恢复学期时可同批次还原。'
       + (last ? '<br>这是唯一一个学期，不能删除。' : (isCur ? '<br>删除后会自动切换到剩下的第一个学期。' : ''))
       + '</p>'));
-    var chkDelEv = null;
-    if (!last && evCnt > 0) {
-      var evLab = el('<label class="mine-chk" style="margin-top:10px"><input type="checkbox"><span>同时清理该学期日期范围内的 ' + evCnt + ' 条日程事件</span></label>');
+    var chkDelT2 = null, chkDelQt = null, chkDelEv = null;
+    if (!last && iso.tasks2 && counts.tasks2 > 0) {
+      var t2Lab = el('<label class="mine-chk" style="margin-top:10px"><input type="checkbox"><span>同时移入回收站：该学期的 ' + counts.tasks2 + ' 条任务</span></label>');
+      chkDelT2 = t2Lab.querySelector('input');
+      body.appendChild(t2Lab);
+    }
+    if (!last && iso.quickTodos && counts.quickTodos > 0) {
+      var qtLab = el('<label class="mine-chk" style="margin-top:8px"><input type="checkbox"><span>同时移入回收站：该学期的 ' + counts.quickTodos + ' 条待办速记</span></label>');
+      chkDelQt = qtLab.querySelector('input');
+      body.appendChild(qtLab);
+    }
+    if (!last && counts.events > 0) {
+      var evLabelTxt = iso.events
+        ? ('同时移入回收站：该学期的 ' + counts.events + ' 条日程')
+        : ('同时移入回收站：该学期日期范围内的 ' + counts.events + ' 条日程');
+      var evLab = el('<label class="mine-chk" style="margin-top:8px"><input type="checkbox"><span>' + evLabelTxt + '</span></label>');
       chkDelEv = evLab.querySelector('input');
       body.appendChild(evLab);
     }
@@ -5162,7 +5177,11 @@ var AR = window.AR || (window.AR = {});
         kind: last ? '' : 'danger',
         onClick: function (close) {
           if (last) { close(); return; }
-          var res = AR.Store.removeSemester(sem.id, { deleteEvents: !!(chkDelEv && chkDelEv.checked) });
+          var res = AR.Store.removeSemester(sem.id, {
+            deleteEvents: !!(chkDelEv && chkDelEv.checked),
+            deleteTasks2: !!(chkDelT2 && chkDelT2.checked),
+            deleteQuickTodos: !!(chkDelQt && chkDelQt.checked)
+          });
           if (!res || !res.ok) {
             AR.UI.toast((res && res.message) || '删除失败');
             return;
@@ -5264,6 +5283,77 @@ var AR = window.AR || (window.AR = {});
       })(list[i]);
     }
     box.appendChild(host);
+
+    // 跨学期数据隔离自定义开关（默认仅作业按学期隔离）
+    if (AR.Store.semesterIsolationSettings && AR.Store.setSemesterIsolation) {
+      var isoCfg = AR.Store.semesterIsolationSettings();
+      var isoBox = el('<div class="sem-iso-box"></div>');
+      isoBox.appendChild(el('<div class="field-label" style="margin-top:0">跨学期数据隔离</div>'));
+      isoBox.appendChild(el('<p class="muted" style="margin:2px 0 8px">课程、排课、调课与作息始终按学期隔离；以下数据可按需分开显示。</p>'));
+      var isoDefs = [
+        { k: 'tasks', label: '作业', desc: '切换学期时只显示当前学期的作业' },
+        { k: 'tasks2', label: '任务', desc: '每日/每周及目标任务按学期分开' },
+        { k: 'quickTodos', label: '待办速记', desc: '速记清单按学期分开' },
+        { k: 'events', label: '日程', desc: '考试、讲座、活动等按学期分开' }
+      ];
+      for (var ii = 0; ii < isoDefs.length; ii++) {
+        (function (def) {
+          var rowEl = rowSwitch(def.label, def.desc, !!isoCfg[def.k], function (next) {
+            var inp = rowEl.querySelector('input');
+            if (!next) {
+              AR.Store.setSemesterIsolation(def.k, false, false);
+              syncAfterSemesterChange();
+              AR.UI.toast(def.label + '已改为跨学期共用');
+              return;
+            }
+            var un = AR.Store.unassignedCountOf ? AR.Store.unassignedCountOf(def.k) : 0;
+            if (un > 0) {
+              var curName = (cur && cur.name) || '当前学期';
+              var decided = false;
+              var mBody = el('<p class="muted" style="margin:0">现有 <b>' + un + '</b> 条历史' + esc(def.label)
+                + '尚未归属学期。请选择它们的归属方式：</p>');
+              AR.UI.openModal({
+                title: '开启' + def.label + '按学期隔离',
+                body: mBody,
+                actions: [
+                  {
+                    label: '保留为跨学期通用',
+                    onClick: function (close) {
+                      decided = true;
+                      AR.Store.setSemesterIsolation(def.k, true, false);
+                      close();
+                      syncAfterSemesterChange();
+                      AR.UI.toast('已开启' + def.label + '按学期隔离（历史项保持通用）');
+                    }
+                  },
+                  {
+                    label: '归入「' + curName + '」',
+                    kind: 'primary',
+                    onClick: function (close) {
+                      decided = true;
+                      var rIso = AR.Store.setSemesterIsolation(def.k, true, true);
+                      close();
+                      syncAfterSemesterChange();
+                      AR.UI.toast('已开启隔离，并将 ' + (rIso.assigned || 0) + ' 条历史' + def.label + '归入「' + curName + '」');
+                    }
+                  }
+                ],
+                onClose: function () {
+                  if (!decided && inp) { inp.checked = false; }
+                }
+              });
+              return;
+            }
+            AR.Store.setSemesterIsolation(def.k, true, false);
+            syncAfterSemesterChange();
+            AR.UI.toast('已开启' + def.label + '按学期隔离');
+          });
+          isoBox.appendChild(rowEl);
+        })(isoDefs[ii]);
+      }
+      box.appendChild(isoBox);
+    }
+
     return panel('学期管理', box, 'semester-mgr');
   }
 
@@ -5700,9 +5790,17 @@ var AR = window.AR || (window.AR = {});
       });
       var cAdjs = (AR.CourseEdit && AR.CourseEdit.listCourseAdjustments)
         ? AR.CourseEdit.listCourseAdjustments(cc.id) : [];
+      var tTextPre = '';
+      if (Array.isArray(cc.teacherIds) && cc.teacherIds.length && AR.Store.teacherById) {
+        tTextPre = cc.teacherIds.map(function (tid) {
+          var tr = AR.Store.teacherById(tid);
+          return tr ? tr.name : '';
+        }).filter(Boolean).join('、');
+      }
+      var statsPre = AR.Store.courseSlotStats ? AR.Store.courseSlotStats(cc.id) : { blocks: cBlocks.length, overrides: cAdjs.length, adds: 0, total: cBlocks.length };
       totalBlocks += cBlocks.length;
       totalAdjs += cAdjs.length;
-      courseMetaList.push({ course: cc, blocks: cBlocks, adjs: cAdjs });
+      courseMetaList.push({ course: cc, blocks: cBlocks, adjs: cAdjs, tText: tTextPre, stats: statsPre });
     }
 
     var sumText = '共 ' + allCourses.length + ' 门课 · ' + totalBlocks + ' 个每周时段'
@@ -5791,16 +5889,10 @@ var AR = window.AR || (window.AR = {});
           var c = meta.course;
           var cBlocks = meta.blocks;
           var adjs = meta.adjs;
-          var tText = '';
-          if (Array.isArray(c.teacherIds) && c.teacherIds.length && AR.Store.teacherById) {
-            tText = c.teacherIds.map(function (tid) {
-              var tr = AR.Store.teacherById(tid);
-              return tr ? tr.name : '';
-            }).filter(Boolean).join('、');
-          }
+          var tText = meta.tText || '';
           if (q && (String(c.name || '') + ' ' + tText).toLowerCase().indexOf(q) < 0) { return; }
           shown++;
-          var stats = AR.Store.courseSlotStats ? AR.Store.courseSlotStats(c.id) : { blocks: cBlocks.length, overrides: adjs.length, adds: 0, total: cBlocks.length };
+          var stats = meta.stats;
           var colHex = U.colorHex ? U.colorHex(c.colorKey) : '#5B8DEF';
           var trLabel = c.track && AR.Palette ? AR.Palette.trackLabel(c.track) : '';
           var metaParts = [];
@@ -5931,8 +6023,7 @@ var AR = window.AR || (window.AR = {});
   }
 
   /**
-   * 作业与日程（v0.4.0 新分类）：之前挤在「课程与课表」里的作业开关搬到这里，
-   * 再挂上长期任务和日程类型管理 —— "跟学习任务有关的"都在这一页。
+   * 作业与日程：统一管理作业识别与日程类型。
    */
   function panelWork() {
     var box = el('<div></div>');
@@ -6934,25 +7025,8 @@ function openKeyDateEdit(item) {
   });
 }
 
-function panelLongTasks() {
-    var box = el('<div></div>');
-    box.appendChild(el('<p class="muted" style="margin:6px 0 0">'
-      + '志愿时长、阅读量这种要一点点攒的目标：进度各自算，'
-      + '每条单独决定要不要显示在今日页（独立的「长期任务」卡片，和作业分开统计）。</p>'));
-    var ltHost = el('<div class="lt-list" id="hwLongTasks"></div>');
-    box.appendChild(ltHost);
-    renderLongTaskList(ltHost);
-    var ltAdd = el('<button class="btn" type="button" style="margin-top:10px">＋ 新建长期任务</button>');
-    ltAdd.addEventListener('click', function () {
-      AR.Bridge.haptic('light', ltAdd);
-      if (AR.UI.openLongTaskEdit) { AR.UI.openLongTaskEdit(null); }
-    });
-    box.appendChild(ltAdd);
-    return panel('长期任务', box, 'longtasks');
-  }
-
   /**
-   * 设置页里的长期任务清单。
+   * 设置页里的长期任务清单（供老数据迁移展示与局部刷新复用）。
    * 每条一行：色点 + 名称 + 进度条 + 「x / y 单位 · 完成率」+ 今日页开关 + 快捷记一笔 / 编辑。
    * 传 host 时渲染到指定容器，不传就找页面上的 #hwLongTasks（保存后局部刷新用，不整页重建）。
    */
@@ -7027,12 +7101,53 @@ function renderLongTaskList(host) {
   }
 
   /* 4 · 提醒与通知 */
+  function makeNotifSeg(items, activeVal, segKey, onPick) {
+    var seg = el('<div class="segmented ntf-seg-full" data-segkey="' + esc(segKey) + '"></div>');
+    for (var i = 0; i < items.length; i++) {
+      (function (it) {
+        var b = el('<button class="seg' + (String(it.v) === String(activeVal) ? ' active' : '') + '" type="button" data-val="' + esc(String(it.v)) + '">' + esc(it.t) + '</button>');
+        b.addEventListener('click', function () {
+          var all = seg.querySelectorAll('.seg');
+          for (var j = 0; j < all.length; j++) { all[j].classList.toggle('active', all[j] === b); }
+          if (AR.UI && AR.UI.syncSegPill) { AR.UI.syncSegPill(seg, true); }
+          AR.Bridge.haptic('light', b);
+          onPick(it.v);
+        });
+        seg.appendChild(b);
+      })(items[i]);
+    }
+    return seg;
+  }
+
+  function copyTextWithFallback(txt, okMsg, failMsg) {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(txt).then(function () {
+        AR.UI.toast(okMsg);
+      }, function () {
+        AR.UI.toast(failMsg);
+      });
+      return;
+    }
+    try {
+      var ta = document.createElement('textarea');
+      ta.value = txt;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      document.body.removeChild(ta);
+      AR.UI.toast(okMsg);
+    } catch (eC) {
+      AR.UI.toast(failMsg);
+    }
+  }
+
   function panelNotify() {
     var box = el('<div></div>');
     var n = S.settings.notifications;
     if (!n.smart || typeof n.smart !== 'object') { n.smart = {}; }
     var reminders = AR.Reminders || null;
-    var maxTimes = (reminders && reminders.MAX_DAILY_TIMES) || 4;
     var dl = AR.Store.notifDaily();
     var sm = AR.Store.notifSmart ? AR.Store.notifSmart() : {
       aiEnabled: true, mode: 'full', tone: 'natural', lastPreset: 'natural',
@@ -7044,8 +7159,6 @@ function renderLongTaskList(host) {
     };
     var aiAvailable = !!(AR.Vision && AR.Vision.isEnabled && AR.Vision.isEnabled());
     var aiConfigured = !!(AR.Vision && AR.Vision.isTextConfigured && AR.Vision.isTextConfigured());
-    var activeDocTab = 'soul';
-    var moreOpen = false;
 
     function writeDaily(patch) {
       if (!n.daily || typeof n.daily !== 'object') { n.daily = {}; }
@@ -7067,32 +7180,7 @@ function renderLongTaskList(host) {
       if (!skipSync && reminders && reminders.sync) { reminders.sync(); }
     }
 
-    function makeSeg(items, activeVal, segKey, onPick) {
-      var seg = el('<div class="segmented ntf-seg-full" data-segkey="' + esc(segKey) + '"></div>');
-      for (var i = 0; i < items.length; i++) {
-        (function (it) {
-          var b = el('<button class="seg' + (String(it.v) === String(activeVal) ? ' active' : '') + '" type="button" data-val="' + esc(String(it.v)) + '">' + esc(it.t) + '</button>');
-          b.addEventListener('click', function () {
-            var all = seg.querySelectorAll('.seg');
-            for (var j = 0; j < all.length; j++) { all[j].classList.toggle('active', all[j] === b); }
-            if (AR.UI && AR.UI.syncSegPill) { AR.UI.syncSegPill(seg, true); }
-            AR.Bridge.haptic('light', b);
-            onPick(it.v);
-          });
-          seg.appendChild(b);
-        })(items[i]);
-      }
-      return seg;
-    }
-
-    function setSegVal(seg, val) {
-      if (!seg) { return; }
-      var all = seg.querySelectorAll('.seg');
-      for (var j = 0; j < all.length; j++) {
-        all[j].classList.toggle('active', all[j].getAttribute('data-val') === String(val));
-      }
-      if (AR.UI && AR.UI.syncSegPill) { AR.UI.syncSegPill(seg, true); }
-    }
+    var makeSeg = makeNotifSeg;
 
     /* ── 顶层：总开关 ── */
     var anyOn = !!(n.enabled || dl.enabled);
@@ -7117,9 +7205,6 @@ function renderLongTaskList(host) {
 
     /* ── AI 提醒卡片（仅开发者模式开启 AI 接口后可见） ── */
     var toneSeg = null;
-    var docEditor = null;
-    var docStatusEl = null;
-    var resetPresetBtn = null;
     var prefArea = null;
     var aiStatusEl = null;
     var refreshCopyBtn = null;
@@ -7154,20 +7239,6 @@ function renderLongTaskList(host) {
       aiStatusEl.hidden = false;
       aiStatusEl.textContent = msg;
       aiStatusEl.classList.toggle('is-warn', isWarn);
-    }
-
-    function refreshDocEditor(preserveFocus) {
-      if (!docEditor || !reminders) { return; }
-      var val = (activeDocTab === 'soul') ? reminders.getActiveSoulMd() : reminders.getActiveContextMd();
-      if (!(preserveFocus && document.activeElement === docEditor)) {
-        docEditor.value = val;
-      }
-      docEditor.placeholder = (activeDocTab === 'context')
-        ? '可填写通勤时间、作息习惯等个人背景，留空也可以'
-        : '';
-      var showCustom = (activeDocTab === 'soul' && sm.tone === 'custom');
-      if (docStatusEl) { docStatusEl.hidden = !showCustom; }
-      if (resetPresetBtn) { resetPresetBtn.hidden = !showCustom; }
     }
 
     if (aiAvailable) {
@@ -7215,7 +7286,6 @@ function renderLongTaskList(host) {
         } else {
           writeSmart({ tone: v, lastPreset: v });
         }
-        refreshDocEditor(false);
       });
       aiInner.appendChild(toneSeg);
 
@@ -7554,23 +7624,7 @@ function renderLongTaskList(host) {
       if (!skipSync && reminders && reminders.sync) { reminders.sync(); }
     }
 
-    function makeSeg(items, activeVal, segKey, onPick) {
-      var seg = el('<div class="segmented ntf-seg-full" data-segkey="' + esc(segKey) + '"></div>');
-      for (var i = 0; i < items.length; i++) {
-        (function (it) {
-          var b = el('<button class="seg' + (String(it.v) === String(activeVal) ? ' active' : '') + '" type="button" data-val="' + esc(String(it.v)) + '">' + esc(it.t) + '</button>');
-          b.addEventListener('click', function () {
-            var all = seg.querySelectorAll('.seg');
-            for (var j = 0; j < all.length; j++) { all[j].classList.toggle('active', all[j] === b); }
-            if (AR.UI && AR.UI.syncSegPill) { AR.UI.syncSegPill(seg, true); }
-            AR.Bridge.haptic('light', b);
-            onPick(it.v);
-          });
-          seg.appendChild(b);
-        })(items[i]);
-      }
-      return seg;
-    }
+    var makeSeg = makeNotifSeg;
 
     function refreshDocEditor(preserveFocus) {
       if (!docEditor || !reminders) { return; }
@@ -7675,27 +7729,7 @@ function renderLongTaskList(host) {
         var fname = activeDocTab === 'soul' ? 'soul.md' : 'context.md';
         var content = activeDocTab === 'soul' ? reminders.getActiveSoulMd() : reminders.getActiveContextMd();
         function copyFallback() {
-          if (navigator.clipboard && navigator.clipboard.writeText) {
-            navigator.clipboard.writeText(content).then(function () {
-              AR.UI.toast('已复制 ' + fname + ' 到剪贴板');
-            }, function () {
-              AR.UI.toast('当前平台不支持直接下载');
-            });
-            return;
-          }
-          try {
-            var ta = document.createElement('textarea');
-            ta.value = content;
-            ta.style.position = 'fixed';
-            ta.style.opacity = '0';
-            document.body.appendChild(ta);
-            ta.select();
-            document.execCommand('copy');
-            document.body.removeChild(ta);
-            AR.UI.toast('已复制 ' + fname + ' 到剪贴板');
-          } catch (eC) {
-            AR.UI.toast('当前平台不支持直接下载');
-          }
+          copyTextWithFallback(content, '已复制 ' + fname + ' 到剪贴板', '当前平台不支持直接下载');
         }
         if (AR.Bridge && AR.Bridge.hasAndroid) { copyFallback(); return; }
         try {
@@ -7769,27 +7803,7 @@ function renderLongTaskList(host) {
             onClick: function () {
               var txt = (activeTab === 'system') ? (info.systemPrompt || '') : (info.jsonText || '{}');
               var okMsg = (activeTab === 'system') ? '已复制系统指令' : '已复制发送数据';
-              if (navigator.clipboard && navigator.clipboard.writeText) {
-                navigator.clipboard.writeText(txt).then(function () {
-                  AR.UI.toast(okMsg);
-                }, function () {
-                  AR.UI.toast('复制失败，请长按手动选择');
-                });
-                return;
-              }
-              try {
-                var ta = document.createElement('textarea');
-                ta.value = txt;
-                ta.style.position = 'fixed';
-                ta.style.opacity = '0';
-                document.body.appendChild(ta);
-                ta.select();
-                document.execCommand('copy');
-                document.body.removeChild(ta);
-                AR.UI.toast(okMsg);
-              } catch (eCp) {
-                AR.UI.toast('复制失败，请长按手动选择');
-              }
+              copyTextWithFallback(txt, okMsg, '复制失败，请长按手动选择');
             }
           }]
         });
@@ -9118,13 +9132,22 @@ function renderLongTaskList(host) {
     box.appendChild(trBtn);
 
     var cfList = AR.Store.conflictList ? AR.Store.conflictList() : [];
+    var schedCf = (AR.Schedule && AR.Schedule.conflicts) ? AR.Schedule.conflicts({ allSemesters: true }) : [];
+    var totalCf = cfList.length + schedCf.length;
     var cfPolicy = AR.Store.conflictPolicy ? AR.Store.conflictPolicy() : 'keepBoth';
     var cfPolText = cfPolicy === 'preferLocal' ? '本机优先' : (cfPolicy === 'preferRemote' ? '云端优先' : '保留副本（默认）');
-    var cfSub = (cfList.length ? ('待处理 ' + cfList.length + ' 项冲突/重复 · 策略：') : '无待处理冲突 · 策略：') + cfPolText;
+    var cfSub;
+    if (schedCf.length && cfList.length) {
+      cfSub = '课表时间冲突 ' + schedCf.length + ' 处 · 同步冲突 ' + cfList.length + ' 项';
+    } else if (schedCf.length) {
+      cfSub = '课表时间冲突 ' + schedCf.length + ' 处 · 同步策略：' + cfPolText;
+    } else {
+      cfSub = (cfList.length ? ('待处理 ' + cfList.length + ' 项冲突/重复 · 策略：') : '无待处理冲突 · 策略：') + cfPolText;
+    }
     var cfBtn = el('<button class="sd-entry-btn" type="button">'
       + '<span class="sd-entry-ico" aria-hidden="true"><svg class="ar-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="18" r="2.5"/><path d="M6 8.5v7A2.5 2.5 0 0 0 8.5 18H13"/><path d="M18 15.5v-7A2.5 2.5 0 0 0 15.5 6H11"/></svg></span>'
       + '<span class="sd-entry-main"><b>冲突项管理</b><i>' + esc(cfSub) + '</i></span>'
-      + '<span class="sd-entry-cnt' + (cfList.length ? ' is-warn' : '') + '">' + cfList.length + '</span>'
+      + '<span class="sd-entry-cnt' + (totalCf ? ' is-warn' : '') + '">' + totalCf + '</span>'
       + '<span class="set-cat-go">›</span></button>');
     cfBtn.addEventListener('click', function () {
       AR.Bridge.haptic('light', cfBtn);
@@ -9502,178 +9525,361 @@ function renderLongTaskList(host) {
     return panel('归档文件夹', box, 'archive');
   }
 
-  /** 冲突项管理（二级页）：多端合并冲突策略 + 同步冲突副本/历史重复项集中处置 */
+  /** 冲突项管理（二级页）：分栏展示「课程时间冲突（全部学期）」与「同步冲突与重复」 */
   function panelConflicts() {
     var box = el('<div></div>');
-    var curPolicy = AR.Store.conflictPolicy ? AR.Store.conflictPolicy() : 'keepBoth';
-    box.appendChild(el('<div class="field-label">多端同步冲突合并策略</div>'));
-    box.appendChild(segmented([
-      { label: '保留副本（默认）', value: 'keepBoth' },
-      { label: '本机优先', value: 'preferLocal' },
-      { label: '云端优先', value: 'preferRemote' }
-    ], curPolicy, function (v) {
-      if (AR.Store.setConflictPolicy) { AR.Store.setConflictPolicy(v); }
-      AR.Bridge.haptic('light', $('settingsGrid'));
-      var txt = v === 'preferLocal' ? '冲突时保留本机' : (v === 'preferRemote' ? '冲突时以云端为准' : '冲突时保留副本待核对');
-      AR.UI.toast('已切换策略：' + txt);
-      renderSettings();
-    }));
-    box.appendChild(el('<p class="muted" style="margin:6px 0 0">'
-      + '当两台设备在同一时刻修改同一条记录时生效。内置日程类型（考试/讲座/活动/其他）始终自动合并不会产生重复，任务打卡记录永远取并集。</p>'));
-
-    var items = AR.Store.conflictList ? AR.Store.conflictList() : [];
-    if (!items.length) {
-      box.appendChild(el('<div class="cf-empty"><p class="muted" style="margin:0">'
-        + '当前没有待处理的同步冲突或重复项，多端数据状态一致。</p></div>'));
-      return panel('冲突项管理', box, 'conflicts');
+    var schedItems = (AR.Schedule && AR.Schedule.conflicts) ? AR.Schedule.conflicts({ allSemesters: true }) : [];
+    var syncItems = AR.Store.conflictList ? AR.Store.conflictList() : [];
+    if (!conflictTab) {
+      if (schedItems.length && !syncItems.length) { conflictTab = 'schedule'; }
+      else if (syncItems.length) { conflictTab = 'sync'; }
+      else { conflictTab = 'schedule'; }
     }
 
-    var CAT_NAMES = {
-      types: '日程类型',
-      events: '日程',
-      schedule: '课程与课表',
-      work: '作业与任务',
-      other: '其他'
-    };
-    var counts = { types: 0, events: 0, schedule: 0, work: 0, other: 0 };
-    var explicitCount = 0;
-    for (var i = 0; i < items.length; i++) {
-      var gk = counts[items[i].group] != null ? items[i].group : 'other';
-      counts[gk]++;
-      if (items[i].kind === 'conflict') { explicitCount++; }
+    var tabHost = el('<div></div>');
+    function openSchedSide(cf, side) {
+      var isPlainBlock = !side.overrideId && side.kind === 'normal'
+        && side.blockId && String(side.blockId).indexOf('ov_') !== 0;
+      if (isPlainBlock) {
+        openExistingBlockConflictModal(side.blockId, function () {
+          refreshAll();
+          if (AR.UI.currentView() === 'settings') { renderSettings(); }
+        });
+        return;
+      }
+      var sem = (cf.semesterId && AR.Store.semesterById) ? AR.Store.semesterById(cf.semesterId) : AR.Store.currentSemester();
+      var td = cf.dateKey ? U.parseDateKey(cf.dateKey) : null;
+      if (td && AR.Schedule && AR.Schedule.dayItems && AR.UI && AR.UI.openBlockEditor) {
+        var dayIts = AR.Schedule.dayItems(td, sem) || [];
+        var hit = null;
+        for (var hi = 0; hi < dayIts.length; hi++) {
+          var dit = dayIts[hi];
+          var dOid = (dit.override && dit.override.id) || '';
+          if (side.overrideId && dOid === side.overrideId) { hit = dit; break; }
+          if (!side.overrideId && dit.blockId === side.blockId) { hit = dit; break; }
+        }
+        if (hit) { AR.UI.openBlockEditor(hit); return; }
+      }
+      var crs = side.courseId && AR.Store.courseById ? AR.Store.courseById(side.courseId) : null;
+      if (crs) { openCourseManageModal(crs, cf.semesterId); }
+      else { AR.UI.toast('未找到对应课程时段'); }
     }
-    var cats = [{ k: 'all', label: '全部', count: items.length }];
-    ['types', 'events', 'schedule', 'work', 'other'].forEach(function (gk2) {
-      if (counts[gk2] > 0) { cats.push({ k: gk2, label: CAT_NAMES[gk2], count: counts[gk2] }); }
-    });
-    if (conflictFilterCat !== 'all' && !counts[conflictFilterCat]) { conflictFilterCat = 'all'; }
 
-    var batchRow = el('<div class="row gap wrap" style="margin-top:12px"></div>');
-    var bKeepAll = el('<button class="btn" type="button">一键保留本机（清理全部）</button>');
-    bKeepAll.addEventListener('click', function () {
-      AR.UI.confirmDanger({
-        title: '清理全部 ' + items.length + ' 项冲突与重复？',
-        text: '将保留本机原有记录，把冗余的冲突副本与重复项移入回收站并同步清理其他设备。',
-        okLabel: '一键清理',
-        onOk: function () {
-          if (AR.History && AR.History.recordCheckpoint) {
-            AR.History.recordCheckpoint('批量处理冲突前备份');
+    function schedTimeSummary(cf) {
+      var wdTxt = U.WEEKDAY_NAMES[cf.weekday] || '';
+      if (cf.isSingleDay) {
+        var dTxt = cf.dateKey ? cf.dateKey.slice(5).replace('-', '/') : '';
+        var wTxt = (cf.weeks && cf.weeks[0] > 0) ? ('第 ' + cf.weeks[0] + ' 周 ') : '';
+        return dTxt + '（' + wTxt + wdTxt + '）';
+      }
+      var ws = (cf.weeks || []).slice().sort(function (x, y) { return x - y; });
+      var wkTxt = (AR.Store && AR.Store.compressWeeks && ws.length)
+        ? ('第 ' + AR.Store.compressWeeks(ws) + ' 周')
+        : (ws.length ? ('第 ' + ws.join(',') + ' 周') : '');
+      return [wkTxt, wdTxt].filter(Boolean).join(' ');
+    }
+
+    function renderScheduleTab() {
+      tabHost.innerHTML = '';
+      if (!schedItems.length) {
+        tabHost.appendChild(el('<div class="cf-empty"><p class="muted" style="margin:0">'
+          + '当前所有学期均无课程时间冲突。</p></div>'));
+        return;
+      }
+      var semMap = {}, semOrder = [];
+      for (var i = 0; i < schedItems.length; i++) {
+        var sId = schedItems[i].semesterId || '';
+        if (!semMap[sId]) {
+          semMap[sId] = { id: sId, name: schedItems[i].semesterName || '未命名学期', count: 0 };
+          semOrder.push(sId);
+        }
+        semMap[sId].count++;
+      }
+      if (conflictSchedSem !== 'all' && !semMap[conflictSchedSem]) { conflictSchedSem = 'all'; }
+      var listHost = el('<div class="arc-list-host"></div>');
+      function paintSchedList(animate) {
+        listHost.innerHTML = '';
+        var filtered = schedItems.filter(function (x) {
+          return conflictSchedSem === 'all' || (x.semesterId || '') === conflictSchedSem;
+        });
+        for (var j = 0; j < filtered.length; j++) {
+          (function (cf) {
+            var card = el('<div class="cf-card"></div>');
+            var bCls = cf.code === 'C200' ? 'cf-badge is-conflict' : 'cf-badge is-dup';
+            var bTxt = cf.code === 'C200' ? '时间冲突' : (cf.code === 'C220' ? '地点冲突' : '重复排课');
+            card.appendChild(el('<div class="cf-card-head">'
+              + '<span class="' + bCls + '">' + bTxt + '</span>'
+              + '<span class="cf-sem-tag">' + esc(cf.semesterName || '未命名学期') + '</span>'
+              + '<span class="cf-table">' + esc(schedTimeSummary(cf)) + '</span>'
+              + (cf.isSingleDay ? '<span class="cf-time">单次调整</span>' : '')
+              + '</div>'));
+
+            var aSub = [cf.a.periodLabel, cf.a.timeRange, cf.a.location].filter(Boolean).join(' · ');
+            var bSub = [cf.b.periodLabel, cf.b.timeRange, cf.b.location].filter(Boolean).join(' · ');
+            card.appendChild(el('<div class="cf-compare">'
+              + '<div class="cf-side">'
+              + '<div class="cf-side-main"><i class="cf-dot" style="background:' + esc(cf.a.color || '#5B8DEF') + '"></i>'
+              + '<b>' + esc(cf.a.courseName) + '</b></div>'
+              + (aSub ? ('<div class="cf-side-sub">' + esc(aSub) + '</div>') : '')
+              + '</div>'
+              + '<div class="cf-side is-copy">'
+              + '<div class="cf-side-main"><i class="cf-dot" style="background:' + esc(cf.b.color || '#5B8DEF') + '"></i>'
+              + '<b>' + esc(cf.b.courseName) + '</b></div>'
+              + (bSub ? ('<div class="cf-side-sub">' + esc(bSub) + '</div>') : '')
+              + '</div></div>'));
+
+            var acts = el('<div class="cf-acts"></div>');
+            var sameDup = (cf.code === 'C221' || cf.code === 'C220');
+            var btnA = el('<button class="chip-btn" type="button">' + esc(sameDup ? '编辑时段 1' : ('编辑 ' + cf.a.courseName)) + '</button>');
+            btnA.addEventListener('click', function () {
+              AR.Bridge.haptic('light', btnA);
+              openSchedSide(cf, cf.a);
+            });
+            acts.appendChild(btnA);
+
+            var btnB = el('<button class="chip-btn" type="button">' + esc(sameDup ? '编辑时段 2' : ('编辑 ' + cf.b.courseName)) + '</button>');
+            btnB.addEventListener('click', function () {
+              AR.Bridge.haptic('light', btnB);
+              openSchedSide(cf, cf.b);
+            });
+            acts.appendChild(btnB);
+
+            if (cf.code === 'C221' && cf.b.blockId && String(cf.b.blockId).indexOf('ov_') !== 0 && !cf.b.overrideId) {
+              var btnDel = el('<button class="chip-btn danger" type="button">删除重复时段</button>');
+              btnDel.addEventListener('click', function () {
+                AR.Bridge.haptic('warn', btnDel);
+                var delId = cf.b.blockId;
+                var opId = '';
+                if (AR.CourseEdit && AR.CourseEdit.deleteBlock) {
+                  var rDel = AR.CourseEdit.deleteBlock(delId);
+                  opId = (rDel && rDel.opId) || '';
+                } else if (AR.Store && AR.Store.removeBlock) {
+                  AR.Store.removeBlock(delId);
+                }
+                refreshAll();
+                renderSettings();
+                AR.UI.toastUndo('已删除重复时段', function () {
+                  if (opId && AR.History && AR.History.undoOp) { AR.History.undoOp(opId); }
+                  else if (AR.Store && AR.Store.restore) { AR.Store.restore('blocks', delId); }
+                  refreshAll();
+                  renderSettings();
+                }, 6000);
+              });
+              acts.appendChild(btnDel);
+            }
+            card.appendChild(acts);
+            listHost.appendChild(card);
+          })(filtered[j]);
+        }
+        if (animate) {
+          listHost.className = 'arc-list-host';
+          void listHost.offsetWidth;
+          listHost.className = 'arc-list-host arc-list-anim';
+        }
+      }
+      if (semOrder.length > 1) {
+        var semCats = [{ k: 'all', label: '全部学期', count: schedItems.length }];
+        for (var si = 0; si < semOrder.length; si++) {
+          var sm = semMap[semOrder[si]];
+          semCats.push({ k: sm.id, label: sm.name, count: sm.count });
+        }
+        tabHost.appendChild(buildCatFilterBar(semCats, conflictSchedSem, function (k) {
+          conflictSchedSem = k;
+          paintSchedList(true);
+        }));
+      }
+      tabHost.appendChild(listHost);
+      paintSchedList(false);
+    }
+
+    function renderSyncTab() {
+      tabHost.innerHTML = '';
+      var curPolicy = AR.Store.conflictPolicy ? AR.Store.conflictPolicy() : 'keepBoth';
+      tabHost.appendChild(el('<div class="field-label">多端同步冲突合并策略</div>'));
+      tabHost.appendChild(segmented([
+        { label: '保留副本（默认）', value: 'keepBoth' },
+        { label: '本机优先', value: 'preferLocal' },
+        { label: '云端优先', value: 'preferRemote' }
+      ], curPolicy, function (v) {
+        if (AR.Store.setConflictPolicy) { AR.Store.setConflictPolicy(v); }
+        AR.Bridge.haptic('light', $('settingsGrid'));
+        var txt = v === 'preferLocal' ? '冲突时保留本机' : (v === 'preferRemote' ? '冲突时以云端为准' : '冲突时保留副本待核对');
+        AR.UI.toast('已切换策略：' + txt);
+      }));
+      tabHost.appendChild(el('<p class="muted" style="margin:6px 0 0">'
+        + '当两台设备在同一时刻修改同一条记录时生效。内置日程类型（考试/讲座/活动/其他）始终自动合并不会产生重复，任务打卡记录永远取并集。</p>'));
+
+      var items = syncItems;
+      if (!items.length) {
+        tabHost.appendChild(el('<div class="cf-empty"><p class="muted" style="margin:0">'
+          + '当前没有待处理的同步冲突或重复项，多端数据状态一致。</p></div>'));
+        return;
+      }
+
+      var CAT_NAMES = {
+        types: '日程类型',
+        events: '日程',
+        schedule: '课程与课表',
+        work: '作业与任务',
+        other: '其他'
+      };
+      var counts = { types: 0, events: 0, schedule: 0, work: 0, other: 0 };
+      var explicitCount = 0;
+      for (var i = 0; i < items.length; i++) {
+        var gk = counts[items[i].group] != null ? items[i].group : 'other';
+        counts[gk]++;
+        if (items[i].kind === 'conflict') { explicitCount++; }
+      }
+      var cats = [{ k: 'all', label: '全部', count: items.length }];
+      ['types', 'events', 'schedule', 'work', 'other'].forEach(function (gk2) {
+        if (counts[gk2] > 0) { cats.push({ k: gk2, label: CAT_NAMES[gk2], count: counts[gk2] }); }
+      });
+      if (conflictFilterCat !== 'all' && !counts[conflictFilterCat]) { conflictFilterCat = 'all'; }
+
+      var batchRow = el('<div class="row gap wrap" style="margin-top:12px"></div>');
+      var bKeepAll = el('<button class="btn" type="button">一键保留本机（清理全部）</button>');
+      bKeepAll.addEventListener('click', function () {
+        AR.UI.confirmDanger({
+          title: '清理全部 ' + items.length + ' 项同步冲突与重复？',
+          text: '将保留本机原有记录，把冗余的冲突副本与重复项移入回收站并同步清理其他设备（不影响课程时间冲突）。',
+          okLabel: '一键清理',
+          onOk: function () {
+            if (AR.History && AR.History.recordCheckpoint) {
+              AR.History.recordCheckpoint('批量处理冲突前备份');
+            }
+            var n = AR.Store.resolveAllConflicts ? AR.Store.resolveAllConflicts('keepLocal') : 0;
+            AR.Bridge.haptic('medium', bKeepAll);
+            refreshAll();
+            renderSettings();
+            AR.UI.toast('已清理 ' + n + ' 项同步冲突与重复');
           }
-          var n = AR.Store.resolveAllConflicts ? AR.Store.resolveAllConflicts('keepLocal') : 0;
-          AR.Bridge.haptic('medium', bKeepAll);
+        });
+      });
+      batchRow.appendChild(bKeepAll);
+      if (explicitCount > 0) {
+        var bBothAll = el('<button class="btn" type="button">全部保留两者</button>');
+        bBothAll.addEventListener('click', function () {
+          var n2 = AR.Store.resolveAllConflicts ? AR.Store.resolveAllConflicts('keepBoth') : 0;
+          AR.Bridge.haptic('light', bBothAll);
           refreshAll();
           renderSettings();
-          AR.UI.toast('已清理 ' + n + ' 项冲突与重复');
-        }
-      });
-    });
-    batchRow.appendChild(bKeepAll);
-    if (explicitCount > 0) {
-      var bBothAll = el('<button class="btn" type="button">全部保留两者</button>');
-      bBothAll.addEventListener('click', function () {
-        var n2 = AR.Store.resolveAllConflicts ? AR.Store.resolveAllConflicts('keepBoth') : 0;
-        AR.Bridge.haptic('light', bBothAll);
-        refreshAll();
-        renderSettings();
-        AR.UI.toast('已将 ' + n2 + ' 项保留为独立记录');
-      });
-      batchRow.appendChild(bBothAll);
-    }
-    box.appendChild(batchRow);
+          AR.UI.toast('已将 ' + n2 + ' 项保留为独立记录');
+        });
+        batchRow.appendChild(bBothAll);
+      }
+      tabHost.appendChild(batchRow);
 
-    var listHost = el('<div class="arc-list-host"></div>');
-    function makeConflictCard(it) {
-      var card = el('<div class="cf-card"></div>');
-      var badgeCls = it.kind === 'conflict' ? 'cf-badge is-conflict' : 'cf-badge is-dup';
-      var badgeTxt = it.kind === 'conflict' ? '同步冲突' : '疑似重复';
-      var dt = it.at ? fmtLocalShortDt(it.at) : '';
-      card.appendChild(el('<div class="cf-card-head">'
-        + '<span class="' + badgeCls + '">' + badgeTxt + '</span>'
-        + '<span class="cf-table">' + esc(it.tableLabel) + '</span>'
-        + (dt ? ('<span class="cf-time">' + esc(dt) + '</span>') : '')
-        + '</div>'));
-
-      var cmp = el('<div class="cf-compare"></div>');
-      if (it.originTitle) {
-        cmp.appendChild(el('<div class="cf-side">'
-          + '<span class="cf-side-lbl">本机原记录</span>'
-          + '<div class="cf-side-main"><i class="cf-dot" style="background:' + esc(it.originColor || '#8E96A4') + '"></i>'
-          + '<b>' + esc(it.originTitle) + '</b></div>'
-          + (it.originSummary ? ('<div class="cf-side-sub">' + esc(it.originSummary) + '</div>') : '')
+      var listHost = el('<div class="arc-list-host"></div>');
+      function makeConflictCard(it) {
+        var card = el('<div class="cf-card"></div>');
+        var badgeCls = it.kind === 'conflict' ? 'cf-badge is-conflict' : 'cf-badge is-dup';
+        var badgeTxt = it.kind === 'conflict' ? '同步冲突' : '疑似重复';
+        var dt = it.at ? fmtLocalShortDt(it.at) : '';
+        card.appendChild(el('<div class="cf-card-head">'
+          + '<span class="' + badgeCls + '">' + badgeTxt + '</span>'
+          + '<span class="cf-table">' + esc(it.tableLabel) + '</span>'
+          + (dt ? ('<span class="cf-time">' + esc(dt) + '</span>') : '')
           + '</div>'));
-      }
-      cmp.appendChild(el('<div class="cf-side is-copy">'
-        + '<span class="cf-side-lbl">' + (it.kind === 'conflict' ? '冲突副本' : '重复项') + '</span>'
-        + '<div class="cf-side-main"><i class="cf-dot" style="background:' + esc(it.color || '#5B8DEF') + '"></i>'
-        + '<b>' + esc(it.title) + '</b></div>'
-        + (it.summary ? ('<div class="cf-side-sub">' + esc(it.summary) + '</div>') : '')
-        + '</div>'));
-      card.appendChild(cmp);
 
-      var acts = el('<div class="cf-acts"></div>');
-      var bLocal = el('<button class="chip-btn" type="button">保留本机</button>');
-      bLocal.addEventListener('click', function () {
-        if (AR.Store.resolveConflict && AR.Store.resolveConflict(it.table, it.id, 'keepLocal', it.originId)) {
-          AR.Bridge.haptic('light', bLocal);
-          refreshAll();
-          renderSettings();
-          AR.UI.toast('已保留本机并清理该重复/冲突项');
+        var cmp = el('<div class="cf-compare"></div>');
+        if (it.originTitle) {
+          cmp.appendChild(el('<div class="cf-side">'
+            + '<span class="cf-side-lbl">本机原记录</span>'
+            + '<div class="cf-side-main"><i class="cf-dot" style="background:' + esc(it.originColor || '#8E96A4') + '"></i>'
+            + '<b>' + esc(it.originTitle) + '</b></div>'
+            + (it.originSummary ? ('<div class="cf-side-sub">' + esc(it.originSummary) + '</div>') : '')
+            + '</div>'));
         }
-      });
-      acts.appendChild(bLocal);
-      if (it.originId) {
-        var bUse = el('<button class="chip-btn" type="button">采用此项覆盖</button>');
-        bUse.addEventListener('click', function () {
-          if (AR.Store.resolveConflict && AR.Store.resolveConflict(it.table, it.id, 'useCopy', it.originId)) {
-            AR.Bridge.haptic('medium', bUse);
+        cmp.appendChild(el('<div class="cf-side is-copy">'
+          + '<span class="cf-side-lbl">' + (it.kind === 'conflict' ? '冲突副本' : '重复项') + '</span>'
+          + '<div class="cf-side-main"><i class="cf-dot" style="background:' + esc(it.color || '#5B8DEF') + '"></i>'
+          + '<b>' + esc(it.title) + '</b></div>'
+          + (it.summary ? ('<div class="cf-side-sub">' + esc(it.summary) + '</div>') : '')
+          + '</div>'));
+        card.appendChild(cmp);
+
+        var acts = el('<div class="cf-acts"></div>');
+        var bLocal = el('<button class="chip-btn" type="button">保留本机</button>');
+        bLocal.addEventListener('click', function () {
+          if (AR.Store.resolveConflict && AR.Store.resolveConflict(it.table, it.id, 'keepLocal', it.originId)) {
+            AR.Bridge.haptic('light', bLocal);
             refreshAll();
             renderSettings();
-            AR.UI.toast('已用此项内容更新原记录并去重');
+            AR.UI.toast('已保留本机并清理该重复/冲突项');
           }
         });
-        acts.appendChild(bUse);
+        acts.appendChild(bLocal);
+        if (it.originId) {
+          var bUse = el('<button class="chip-btn" type="button">采用此项覆盖</button>');
+          bUse.addEventListener('click', function () {
+            if (AR.Store.resolveConflict && AR.Store.resolveConflict(it.table, it.id, 'useCopy', it.originId)) {
+              AR.Bridge.haptic('medium', bUse);
+              refreshAll();
+              renderSettings();
+              AR.UI.toast('已用此项内容更新原记录并去重');
+            }
+          });
+          acts.appendChild(bUse);
+        }
+        if (it.kind === 'conflict' && it.canKeepBoth) {
+          var bBoth = el('<button class="chip-btn" type="button">保留两者</button>');
+          bBoth.addEventListener('click', function () {
+            if (AR.Store.resolveConflict && AR.Store.resolveConflict(it.table, it.id, 'keepBoth', it.originId)) {
+              AR.Bridge.haptic('light', bBoth);
+              refreshAll();
+              renderSettings();
+              AR.UI.toast('已取消冲突标记并保留两条记录');
+            }
+          });
+          acts.appendChild(bBoth);
+        }
+        card.appendChild(acts);
+        return card;
       }
-      if (it.kind === 'conflict' && it.canKeepBoth) {
-        var bBoth = el('<button class="chip-btn" type="button">保留两者</button>');
-        bBoth.addEventListener('click', function () {
-          if (AR.Store.resolveConflict && AR.Store.resolveConflict(it.table, it.id, 'keepBoth', it.originId)) {
-            AR.Bridge.haptic('light', bBoth);
-            refreshAll();
-            renderSettings();
-            AR.UI.toast('已取消冲突标记并保留两条记录');
-          }
-        });
-        acts.appendChild(bBoth);
-      }
-      card.appendChild(acts);
-      return card;
-    }
 
-    function renderConflictsBody(animate) {
-      listHost.innerHTML = '';
-      var showList = items.filter(function (x) {
-        return conflictFilterCat === 'all' || x.group === conflictFilterCat;
-      });
-      if (!showList.length) {
-        listHost.appendChild(el('<p class="muted" style="margin-top:12px">这个分类下没有待处理的冲突或重复项。</p>'));
-      } else {
-        for (var j = 0; j < showList.length; j++) {
-          listHost.appendChild(makeConflictCard(showList[j]));
+      function renderConflictsBody(animate) {
+        listHost.innerHTML = '';
+        var showList = items.filter(function (x) {
+          return conflictFilterCat === 'all' || x.group === conflictFilterCat;
+        });
+        if (!showList.length) {
+          listHost.appendChild(el('<p class="muted" style="margin-top:12px">这个分类下没有待处理的冲突或重复项。</p>'));
+        } else {
+          for (var j = 0; j < showList.length; j++) {
+            listHost.appendChild(makeConflictCard(showList[j]));
+          }
+        }
+        if (animate) {
+          listHost.className = 'arc-list-host';
+          void listHost.offsetWidth;
+          listHost.className = 'arc-list-host arc-list-anim';
         }
       }
-      if (animate) {
-        listHost.className = 'arc-list-host';
-        void listHost.offsetWidth;
-        listHost.className = 'arc-list-host arc-list-anim';
-      }
+
+      tabHost.appendChild(buildCatFilterBar(cats, conflictFilterCat, function (k) {
+        conflictFilterCat = k;
+        renderConflictsBody(true);
+      }));
+      tabHost.appendChild(listHost);
+      renderConflictsBody(false);
     }
 
-    box.appendChild(buildCatFilterBar(cats, conflictFilterCat, function (k) {
-      conflictFilterCat = k;
-      renderConflictsBody(true);
-    }));
-    box.appendChild(listHost);
-    renderConflictsBody(false);
+    var seg = segmented([
+      { label: '课程时间冲突 (' + schedItems.length + ')', value: 'schedule' },
+      { label: '同步冲突与重复 (' + syncItems.length + ')', value: 'sync' }
+    ], conflictTab, function (v) {
+      if (conflictTab === v) { return; }
+      conflictTab = v;
+      if (v === 'schedule') { renderScheduleTab(); }
+      else { renderSyncTab(); }
+      tabHost.className = '';
+      void tabHost.offsetWidth;
+      tabHost.className = 'arc-list-anim';
+    });
+    box.appendChild(seg);
+    box.appendChild(tabHost);
+    if (conflictTab === 'schedule') { renderScheduleTab(); }
+    else { renderSyncTab(); }
     return panel('冲突项管理', box, 'conflicts');
   }
 
@@ -11044,6 +11250,7 @@ function renderLongTaskList(host) {
     quickAddCourse: quickAddCourse,
     quickAddEvent: quickAddEvent,
     openCourseManageModal: openCourseManageModal,
+    openExistingBlockConflictModal: openExistingBlockConflictModal,
     renderTaskList: renderTaskList,
   renderKeyDateList: renderKeyDateList, openKeyDateEdit: openKeyDateEdit,
   renderLongTaskList: renderLongTaskList,

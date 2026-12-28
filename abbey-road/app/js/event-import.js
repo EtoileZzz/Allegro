@@ -58,19 +58,34 @@ var AR = window.AR || (window.AR = {});
     return (AR.Util && AR.Util.dateKey) ? AR.Util.dateKey(new Date()) : '';
   }
 
+  function todayWeekdayLabel() {
+    var wd = ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六'];
+    return wd[new Date().getDay()];
+  }
+
   /* ── 动态提示词 ─────────────────────────────────────────── */
 
-  function buildPrompt() {
+  function buildPrompt(userText, hasImages) {
     var types = (AR.Store && AR.Store.typeList) ? AR.Store.typeList() : [];
     var labels = [];
     for (var i = 0; i < types.length; i++) {
       if (types[i] && types[i].label) { labels.push(types[i].label); }
     }
     var refDate = todayKey();
-    return [
-      '把图中的全部日程整理成下面的纯文本格式，不要表格、不要多余说明。',
-      '参考日期：' + refDate + '（未写年份或写了“明天/下周三”时，按参考日期换算成 YYYY-MM-DD）。',
-      '多张图若有重复内容请合并去重。',
+    var cleanText = String(userText == null ? '' : userText).trim();
+    var leadLine;
+    if (cleanText && hasImages) {
+      leadLine = '结合图片和下方文字描述提取全部日程（文字描述可作为补充或修正），整理成下面的纯文本格式，不要表格、不要多余说明。';
+    } else if (cleanText && hasImages === false) {
+      leadLine = '把下方文字描述中的全部日程整理成下面的纯文本格式，不要表格、不要多余说明。';
+    } else {
+      leadLine = '把图片或文字中的全部日程整理成下面的纯文本格式，不要表格、不要多余说明。';
+    }
+    var lines = [
+      leadLine,
+      '参考日期：' + refDate + '（' + todayWeekdayLabel() + '）（未写年份或写了“明天/后天/这周五/下周三”等相对日期时，严格按参考日期换算成 YYYY-MM-DD）。',
+      '多张图或文字若有重复内容请合并去重。',
+      '模糊时段（如“明天下午”“下周某天”）没有明确钟点时，时间列留空，可把大致时段写进备注。',
       '可用类型（优先从以下选择；确属独立重要类别可写简短新类型名）：' + labels.join('、'),
       '标记规则：',
       '- 星标：考试、答辩、重要截止/面试/比赛等高优先级事项标「星标」，普通例行事项不标。',
@@ -78,7 +93,13 @@ var AR = window.AR || (window.AR = {});
       '',
       FMT_HEADER,
       '类型' + FMT_SEP + '标题' + FMT_SEP + '日期(YYYY-MM-DD或起~止)' + FMT_SEP + '时间(HH:mm-HH:mm，可空)' + FMT_SEP + '地点' + FMT_SEP + '备注' + FMT_SEP + '标记(可填：星标,周表 / 星标 / 周表 / 无)'
-    ].join('\n');
+    ];
+    if (cleanText) {
+      lines.push('');
+      lines.push('待解析的文字描述：');
+      lines.push(cleanText);
+    }
+    return lines.join('\n');
   }
 
   /* ── 格式识别（用于与课表导入页互转提示） ───────────────── */
@@ -478,7 +499,9 @@ var AR = window.AR || (window.AR = {});
     var rawText = String(opts.initialText || '');
     var courseWarnDismissed = false;
     var uploadedImages = [];
+    var nlText = '';
     var recognizing = false;
+    var recognizingAppend = false;
     var statusText = '';
     var statusIsErr = false;
 
@@ -564,37 +587,82 @@ var AR = window.AR || (window.AR = {});
       });
     }
 
-    function runRecognize() {
+    function runRecognize(appendMode) {
       if (recognizing) { return; }
-      if (!uploadedImages.length) { AR.UI.toast('请先选择图片'); return; }
+      var cleanNl = String(nlText || '').trim();
+      var hasImg = uploadedImages.length > 0;
+      if (!cleanNl && !hasImg) { AR.UI.toast('请先输入日程描述或选择图片'); return; }
       if (!AR.Vision || !AR.Vision.isConfigured()) {
         AR.UI.toast('请先在「设置 → 开发者模式 → AI 接口」填好 API Key 和模型');
         return;
       }
+      var isAppend = !!appendMode && items.length > 0;
       recognizing = true;
-      statusText = '正在识别图片内容…';
+      recognizingAppend = isAppend;
+      if (hasImg && cleanNl) { statusText = '正在解析图片与文字…'; }
+      else if (hasImg) { statusText = '正在识别图片内容…'; }
+      else { statusText = '正在解析文字内容…'; }
       statusIsErr = false;
       render();
-      var prompt = buildPrompt();
+      var prompt = buildPrompt(cleanNl, hasImg);
       AR.Vision.recognize(uploadedImages, prompt).then(function (txt) {
         recognizing = false;
+        recognizingAppend = false;
         statusText = '';
         statusIsErr = false;
-        var res = applyParsedText(txt, true);
-        if (res.isCourse) {
-          subMode = 'paste';
-          pasteStep = 'paste';
-        } else if (!res.items.length) {
-          subMode = 'paste';
-          pasteStep = 'paste';
-          rawExpanded = true;
-          AR.UI.toast('未解析出有效日程，可查看原文微调');
+        if (isAppend) {
+          var appRes = parse(txt);
+          if (appRes.isCourse) {
+            rawText = String(txt || '');
+            items = [];
+            courseWarnDismissed = false;
+            expandedId = null;
+            subMode = 'paste';
+            pasteStep = 'paste';
+          } else if (!appRes.items.length) {
+            AR.UI.toast('本次未解析出新日程');
+          } else {
+            var existingPreview = {};
+            var ei;
+            for (ei = 0; ei < items.length; ei++) {
+              existingPreview[dupKeyOf(items[ei])] = true;
+            }
+            var firstErrId = expandedId;
+            for (ei = 0; ei < appRes.items.length; ei++) {
+              var cand = appRes.items[ei];
+              var dk = dupKeyOf(cand);
+              if (existingPreview[dk]) {
+                cand.isDup = true;
+                cand.checked = false;
+              } else {
+                existingPreview[dk] = true;
+              }
+              if (!firstErrId && cand.error) { firstErrId = cand.id; }
+            }
+            items = items.concat(appRes.items);
+            rawText = rawText ? (rawText + '\n' + String(txt || '')) : String(txt || '');
+            expandedId = firstErrId;
+            AR.Bridge.haptic('medium', root);
+            AR.UI.toast('已追加 ' + appRes.items.length + ' 条日程');
+          }
         } else {
-          AR.Bridge.haptic('medium', root);
+          var res = applyParsedText(txt, true);
+          if (res.isCourse) {
+            subMode = 'paste';
+            pasteStep = 'paste';
+          } else if (!res.items.length) {
+            subMode = 'paste';
+            pasteStep = 'paste';
+            rawExpanded = true;
+            AR.UI.toast('未解析出有效日程，可查看原文微调');
+          } else {
+            AR.Bridge.haptic('medium', root);
+          }
         }
         render();
       }, function (err) {
         recognizing = false;
+        recognizingAppend = false;
         statusText = (err && err.message) ? err.message : '识别失败';
         statusIsErr = true;
         render();
@@ -623,20 +691,56 @@ var AR = window.AR || (window.AR = {});
     function renderVisionBlock(container) {
       var cfg = AR.Vision.getConfig();
       var pr = AR.Vision.presetById(cfg.presetId);
+      var hasPreview = items.length > 0;
+      var canRun = !recognizing && (!!String(nlText || '').trim() || uploadedImages.length > 0);
       var wrap = el('<div class="evimp-vision"></div>');
-      var drop = el('<div class="evimp-drop">'
-        + '<div class="evimp-drop-title">选择 1~多张截图，或直接粘贴图片</div>'
-        + '<div class="evimp-drop-sub">' + esc(pr.name) + ' · ' + esc(cfg.model || '未填模型') + ' · 原图直传（超 8MB 轻压）</div>'
+      var nlBox = el('<div class="evimp-nl-box">'
+        + '<div class="evimp-nl-head">'
+        + '<span class="muted">' + esc(pr.name) + ' · ' + esc(cfg.model || '未填模型') + '</span>'
+        + '<button class="chip-btn" type="button" data-act="clrNl"' + (String(nlText || '').trim() ? '' : ' hidden') + '>清空</button>'
+        + '</div>'
+        + '<textarea class="input evimp-nl-ta" rows="3" placeholder="输入日程描述或粘贴群通知，例如「明天下午3点教三201开组会，下周五高数期中」；也可以选图或直接粘贴/拖入截图"></textarea>'
         + '<input class="evimp-file" type="file" accept="image/*" multiple hidden>'
-        + '<div class="row gap" style="justify-content:center;margin-top:10px">'
+        + '<div class="evimp-vision-acts">'
         + '<button class="btn" type="button" data-act="pick">选择图片</button>'
-        + (uploadedImages.length
-          ? '<button class="btn primary" type="button" data-act="run"' + (recognizing ? ' disabled' : '') + '>' + (recognizing ? '识别中…' : '开始识别') + '</button>'
-          : '')
+        + '<div class="evimp-vision-run-grp">'
+        + (hasPreview
+          ? '<button class="btn" type="button" data-act="runAppend"' + (canRun ? '' : ' disabled') + '>' + (recognizing && recognizingAppend ? '解析中…' : '追加解析') + '</button>'
+            + '<button class="btn primary" type="button" data-act="run"' + (canRun ? '' : ' disabled') + '>' + (recognizing && !recognizingAppend ? '解析中…' : '重新解析') + '</button>'
+          : '<button class="btn primary" type="button" data-act="run"' + (canRun ? '' : ' disabled') + '>' + (recognizing ? '解析中…' : '开始解析') + '</button>')
+        + '</div>'
         + '</div>'
         + '</div>');
-      var fileInp = drop.querySelector('.evimp-file');
-      drop.querySelector('[data-act="pick"]').addEventListener('click', function () {
+
+      var nlTa = nlBox.querySelector('.evimp-nl-ta');
+      var clrNlBtn = nlBox.querySelector('[data-act="clrNl"]');
+      var fileInp = nlBox.querySelector('.evimp-file');
+      var runBtn = nlBox.querySelector('[data-act="run"]');
+      var runAppendBtn = nlBox.querySelector('[data-act="runAppend"]');
+      nlTa.value = nlText;
+
+      function syncRunBtns() {
+        var hasText = !!String(nlText || '').trim();
+        var allow = !recognizing && (hasText || uploadedImages.length > 0);
+        if (clrNlBtn) { clrNlBtn.hidden = !hasText; }
+        if (runBtn) { runBtn.disabled = !allow; }
+        if (runAppendBtn) { runAppendBtn.disabled = !allow; }
+      }
+
+      nlTa.addEventListener('input', function () {
+        nlText = nlTa.value;
+        syncRunBtns();
+      });
+      if (clrNlBtn) {
+        clrNlBtn.addEventListener('click', function () {
+          nlText = '';
+          nlTa.value = '';
+          syncRunBtns();
+          AR.Bridge.haptic('light', clrNlBtn);
+          try { nlTa.focus(); } catch (eF) { }
+        });
+      }
+      nlBox.querySelector('[data-act="pick"]').addEventListener('click', function () {
         AR.Bridge.haptic('light', false);
         fileInp.click();
       });
@@ -644,17 +748,23 @@ var AR = window.AR || (window.AR = {});
         if (e.target.files && e.target.files.length) { addFiles(e.target.files); }
         e.target.value = '';
       });
-      var runBtn = drop.querySelector('[data-act="run"]');
-      if (runBtn) { runBtn.addEventListener('click', runRecognize); }
+      if (runBtn) {
+        runBtn.addEventListener('click', function () { runRecognize(false); });
+      }
+      if (runAppendBtn) {
+        runAppendBtn.addEventListener('click', function () { runRecognize(true); });
+      }
 
-      drop.addEventListener('dragover', function (e) { e.preventDefault(); drop.classList.add('is-over'); });
-      drop.addEventListener('dragleave', function () { drop.classList.remove('is-over'); });
-      drop.addEventListener('drop', function (e) {
+      wrap.addEventListener('dragover', function (e) { e.preventDefault(); nlBox.classList.add('is-over'); });
+      wrap.addEventListener('dragleave', function (e) {
+        if (e.target === wrap || !wrap.contains(e.relatedTarget)) { nlBox.classList.remove('is-over'); }
+      });
+      wrap.addEventListener('drop', function (e) {
         e.preventDefault();
-        drop.classList.remove('is-over');
+        nlBox.classList.remove('is-over');
         if (e.dataTransfer && e.dataTransfer.files) { addFiles(e.dataTransfer.files); }
       });
-      wrap.appendChild(drop);
+      wrap.appendChild(nlBox);
 
       if (uploadedImages.length) {
         var total = 0, compCnt = 0;
@@ -717,7 +827,7 @@ var AR = window.AR || (window.AR = {});
       var wrap = el('<div class="evimp-paste-flow"></div>');
       if (visionOn) {
         var backRow = el('<div class="evimp-back-row">'
-          + '<button class="evimp-text-link" type="button">‹ 返回选图</button>'
+          + '<button class="evimp-text-link" type="button">‹ 返回智能解析</button>'
           + '</div>');
         backRow.querySelector('button').addEventListener('click', function () {
           subMode = 'vision';
@@ -756,7 +866,7 @@ var AR = window.AR || (window.AR = {});
           var step1 = el('<div class="evimp-step-body">'
             + '<ol class="steps">'
             + '<li>点下面的「复制提示词」（已带上今天日期和你当前的日程类型）。</li>'
-            + '<li>打开外部对话工具，粘贴提示词并附上截图发送。</li>'
+            + '<li>打开外部对话工具，粘贴提示词并附上截图或文字描述发送。</li>'
             + '<li>复制回复文本，回到「2 粘贴文本」检查后加入。</li>'
             + '</ol>'
             + '<div class="evimp-type-box">'

@@ -460,7 +460,7 @@
     /* 路径 1：本地有改动且已知云端 rev > 0 → 乐观直推（1 RTT，省掉前置 GET + 解密；撞 409 再合并重推） */
     if (kind === 'up' && curRev > 0 && hasLocalChange() && visionSafeForOptPush && (cfg.scope !== 'data' || run.cloudSettings !== undefined)) {
       reportProgress(35, '快速上传…');
-      return pushOnce(curRev, curRev, run.cloudSettings || null, {
+      return pushOnce(curRev, run.cloudSettings || null, {
         auto: !!opts.auto,
         keepalive: !!opts.keepalive,
         genAtStart: genAtStart,
@@ -539,7 +539,7 @@
           return ensureKey(fEnv).then(function (fk) {
             return decryptEnvelope(fk, fEnv).then(function (rs) {
               cacheCloudSettings(rs);
-              return pushOnce(rev, rev, (rs && rs.settings) || null, {
+              return pushOnce(rev, (rs && rs.settings) || null, {
                 auto: !!opts.auto,
                 genAtStart: genAtStart,
                 initialConflicts: 0,
@@ -548,11 +548,11 @@
             });
           });
         }
-        return pushOnce(rev, rev, null, { auto: !!opts.auto, genAtStart: genAtStart, initialConflicts: 0 });
+        return pushOnce(rev, null, { auto: !!opts.auto, genAtStart: genAtStart, initialConflicts: 0 });
       }
       if (!remote.envelope) {
         // 云端是空的：直接把本机推上去
-        return pushOnce(rev, rev, null, { auto: !!opts.auto, genAtStart: genAtStart, initialConflicts: 0 });
+        return pushOnce(rev, null, { auto: !!opts.auto, genAtStart: genAtStart, initialConflicts: 0 });
       }
       reportProgress(45, '解密合并…');
       var remoteEnv = parseEnv(remote.envelope);
@@ -574,7 +574,7 @@
               return { rev: rev, pulled: true, pushed: false };
             }
             /* v0.5.2：仅数据范围 → 推的时候把云端那份设置原样带上，别把它抹掉 */
-            return pushOnce(rev, rev, (remoteState && remoteState.settings) || null, {
+            return pushOnce(rev, (remoteState && remoteState.settings) || null, {
               auto: !!opts.auto,
               genAtStart: genAtStart,
               initialConflicts: r.conflicts,
@@ -609,7 +609,7 @@
   }
 
   /** 推一次；409 说明别人先推了 → 用响应里的最新密文合并后重推 */
-  function pushOnce(ifMatchRev, tryRev, remoteSettings, opts) {
+  function pushOnce(ifMatchRev, remoteSettings, opts) {
     opts = opts || {};
     var attempt = 0;
     var keepSettings = remoteSettings || null;
@@ -886,15 +886,15 @@
       if (res.status !== 200) { throw classify(res); }
       var env = res.json && res.json.envelope;
       if (!env) { throw new Error('这个版本没有内容'); }
-      var parsed;
-      try { parsed = JSON.parse(env); } catch (e) { throw new Error('信封损坏'); }
+      var parsed = parseEnv(env);
       return ensureKey(parsed).then(function (key) {
         return decryptEnvelope(key, parsed).then(function (remoteState) {
           /* v0.5.2：回滚也要遵守同步范围 —— 仅数据模式下别把旧设置合进来 */
           var cleanRemote = stripAndMergeVision(remoteState);
           var opts = { preferIncoming: true, mergeSettings: cfg.scope !== 'data' };
           var plan = AR.Store.planMerge(cleanRemote, opts);
-          AR.Store.applyMerge(cleanRemote, opts);
+          applying = true;
+          try { AR.Store.applyMerge(cleanRemote, opts); } finally { applying = false; }
           return {
             rev: Number(rev), conflicts: (plan.conflicts || []).length,
             added: (plan.additions || []).length, updated: (plan.updates || []).length

@@ -210,11 +210,6 @@ var AR = window.AR || (window.AR = {});
     return ex ? JSON.stringify(ex) : '';
   }
 
-  function isSyncOptOut() {
-    var c = readCfg();
-    return c.syncOptOut === true && !c.syncEnabled;
-  }
-
   function shouldClearCloud() {
     var c = readCfg();
     return !!(c.syncClearPending && !c.syncEnabled);
@@ -697,7 +692,6 @@ var AR = window.AR || (window.AR = {});
     exportForSync: exportForSync,
     needsCloudPull: needsCloudPull,
     syncSig: syncSig,
-    isSyncOptOut: isSyncOptOut,
     shouldClearCloud: shouldClearCloud,
     clearCloudPendingFlag: clearCloudPendingFlag,
     mergeFromSync: mergeFromSync,

@@ -1270,7 +1270,7 @@ var AR = window.AR || (window.AR = {});
     return out;
   }
 
-  /** C200 / C210 / C220 */
+  /** C200 / C220 / C221：全两两配对 + 按 (行对, 星期) 聚合周次与节次 */
   function detectConflicts(rows, weekCount) {
     var out = [];
     var occ = {};
@@ -1289,39 +1289,61 @@ var AR = window.AR || (window.AR = {});
         }
       }
     }
-    var seen = {};
+    var groups = {};
+    var order = [];
     for (var key2 in occ) {
       if (!Object.prototype.hasOwnProperty.call(occ, key2)) { continue; }
       var list = occ[key2];
       if (list.length < 2) { continue; }
-      var a = list[0], b = list[1];
-      if (a === b) { continue; }
-      var ra = rows[a], rb = rows[b];
       var parts = key2.split('|');
-      var sig;
-      if (ra.courseName === rb.courseName) {
-        sig = 'C220|' + ra.lineNo + '|' + rb.lineNo;
-        if (seen[sig]) { continue; }
-        seen[sig] = true;
-        if (ra.place !== rb.place && !isEmpty(ra.place) && !isEmpty(rb.place)) {
-          out.push({
-            code: 'C220', level: 'conflict', kind: 'internal-conflict',
-            message: '「' + ra.courseName + '」第 ' + parts[0] + ' 周 ' + U.WEEKDAY_NAMES[Number(parts[1])]
-              + ' 第 ' + parts[2] + ' 节出现两个地点：' + ra.place + ' / ' + rb.place + '（是换教室还是重复？）',
-            rowIndex: b, otherRowIndex: a
-          });
+      var wkNo = Number(parts[0]);
+      var wdNo = Number(parts[1]);
+      var pNo = Number(parts[2]);
+      for (var i0 = 0; i0 < list.length; i0++) {
+        for (var j0 = i0 + 1; j0 < list.length; j0++) {
+          var a = list[i0], b = list[j0];
+          if (a === b) { continue; }
+          if (a > b) { var tmp = a; a = b; b = tmp; }
+          var ra = rows[a], rb = rows[b];
+          var code;
+          if (ra.courseName === rb.courseName) {
+            code = (!isEmpty(ra.place) && !isEmpty(rb.place) && ra.place !== rb.place) ? 'C220' : 'C221';
+          } else {
+            code = 'C200';
+          }
+          var sig = code + '|' + a + '|' + b + '|' + wdNo;
+          if (!groups[sig]) {
+            groups[sig] = {
+              code: code, a: a, b: b, wd: wdNo, weeks: [], periods: []
+            };
+            order.push(sig);
+          }
+          groups[sig].weeks.push(wkNo);
+          groups[sig].periods.push(pNo);
         }
-      } else {
-        sig = 'C200|' + a + '|' + b;
-        if (seen[sig]) { continue; }
-        seen[sig] = true;
-        out.push({
-          code: 'C200', level: 'conflict', kind: 'internal-conflict',
-          message: '第 ' + parts[0] + ' 周 ' + U.WEEKDAY_NAMES[Number(parts[1])] + ' 第 ' + parts[2] + ' 节：'
-            + ra.courseName + ' 与 ' + rb.courseName + ' 时间冲突',
-          rowIndex: b, otherRowIndex: a
-        });
       }
+    }
+    for (var gi = 0; gi < order.length; gi++) {
+      var g = groups[order[gi]];
+      var rowA = rows[g.a], rowB = rows[g.b];
+      var wLabel = formatWeekLabelShort(g.weeks);
+      var pSpan = formatPeriodSpan(g.periods);
+      var msg;
+      if (g.code === 'C200') {
+        msg = wLabel + ' ' + U.WEEKDAY_NAMES[g.wd] + ' 第 ' + pSpan + ' 节：'
+          + rowA.courseName + ' 与 ' + rowB.courseName + ' 时间冲突';
+      } else if (g.code === 'C220') {
+        msg = '「' + rowA.courseName + '」' + wLabel + ' ' + U.WEEKDAY_NAMES[g.wd]
+          + ' 第 ' + pSpan + ' 节出现两个地点：' + rowA.place + ' / ' + rowB.place + '（是换教室还是重复？）';
+      } else {
+        msg = '「' + rowA.courseName + '」' + wLabel + ' ' + U.WEEKDAY_NAMES[g.wd]
+          + ' 第 ' + pSpan + ' 节存在重复排课';
+      }
+      out.push({
+        code: g.code, level: 'conflict', kind: 'internal-conflict',
+        message: msg,
+        rowIndex: g.b, otherRowIndex: g.a
+      });
     }
     return out;
   }

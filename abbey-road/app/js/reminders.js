@@ -1,7 +1,7 @@
 /* ──────────────────────────────────────────────────────────────
    Allegro · 提醒调度（真实系统通知 + 可选 AI 安排）
 
-   支持四类来源，合并成一个数组下发，原生按 channel 分三级渠道：
+   支持五类来源，合并成一个数组下发，原生按 channel 分三级渠道：
      ① 课程提醒    —— 每门课可单独设提前量（-1 = 关闭），支持同教室连堂合并
      ② 每日定时    —— 每天 1~4 个时间点，汇总 / 按类型 / 每条单独
      ③ 任务专属    —— 某个任务单独的时间点（单任务卡）
@@ -176,11 +176,26 @@
     var floor = tNow - 86400000;
     var remaining = [];
     var changed = false;
+    var recent = null;
+    var recentChanged = false;
     for (var i = 0; i < snap.length; i++) {
       var it = snap[i];
       if (!it || !it.atMs) { changed = true; continue; }
       if (it.atMs <= tNow && it.atMs >= floor) {
-        pushRecentCopy(it.title, it.text);
+        var tStr = String(it.title || '');
+        var xStr = String(it.text || '');
+        if (tStr || xStr) {
+          if (!recent) { recent = loadRecentCopy(); }
+          var dup = false;
+          for (var ri = recent.length - 1; ri >= Math.max(0, recent.length - 4); ri--) {
+            if (recent[ri] && recent[ri].title === tStr && recent[ri].text === xStr) { dup = true; break; }
+          }
+          if (!dup) {
+            recent.push({ title: tStr, text: xStr, at: Date.now() });
+            if (recent.length > 12) { recent = recent.slice(recent.length - 12); }
+            recentChanged = true;
+          }
+        }
         changed = true;
       } else if (it.atMs > tNow) {
         remaining.push(it);
@@ -188,6 +203,7 @@
         changed = true;
       }
     }
+    if (recentChanged && recent) { saveJson(RECENT_COPY_KEY, recent); }
     if (changed) { saveJson(LAST_SCHED_KEY, remaining); }
   }
 
@@ -426,7 +442,6 @@
 
   function assignmentsFor(day) {
     var key = AR.Util.dateKey(day);
-    var floorKey = AR.Util.dateKey(AR.Util.addDays(day, -30));
     var list = [];
     try { list = AR.Store.taskList() || []; } catch (e) { list = []; }
     var out = [];
@@ -434,7 +449,7 @@
       var a = list[i];
       if (!a || a.deletedAt || a.done) { continue; }
       var dk = String(a.date || '');
-      if (!dk || dk > key || dk < floorKey) { continue; }
+      if (!dk || dk > key) { continue; }
       var due = a.due || a.dueDate || '';
       var overdue = !!(due && due < key);
       var dueToday = !!(due && due === key);
@@ -814,9 +829,10 @@
               break;
             }
           }
-          if (cHw) { textParts.push('作业：' + clipTxt(cHw.text, 16)); }
+          if (cHw) { textParts.push(formatCourseHwTag(cHw, dayK)); }
           if (it.note) { textParts.push('备注：' + clipTxt(it.note, 18)); }
           var remId = String(it.blockId || courseId || 'x') + ((it.override && it.override.id) ? ('-' + it.override.id) : '') + '-' + dayK;
+          var clsInlineNote = buildClassInlineNote(it);
           var entry = {
             id: remId,
             sourceKey: 'course:' + (courseId || remId) + ':' + dayK + ':' + String(it.blockId || (it.override && it.override.id) || '0'),
@@ -827,6 +843,7 @@
             channel: 'class',
             target: courseId ? ('course:' + courseId) : 'view:today'
           };
+          if (clsInlineNote) { entry._note = clsInlineNote; }
           out.push(entry);
           prevMerged = { courseId: courseId, roomNorm: roomNorm, endMin: endMin, consecTagged: !!it.isConsecutive, entry: entry };
         }
@@ -850,20 +867,7 @@
         if (evEndK < startKey || evStartK > endKey) { continue; }
         var evTitle = ev.title || '日程';
         var isExamOrStar = ev.star || ev.type === 'exam' || ev.type === 'quiz';
-        var evLead = 30;
-        try {
-          if (AR.Store.eventNotifLeadMin && ev.id) {
-            var singleLead = AR.Store.eventNotifLeadMin(ev.id);
-            if (singleLead !== null && typeof singleLead === 'number') { evLead = singleLead; }
-            else if (AR.Store.eventTypeLeadMin && ev.type) {
-              var tyLead = AR.Store.eventTypeLeadMin(ev.type);
-              if (tyLead !== null && typeof tyLead === 'number') { evLead = tyLead; }
-            }
-          } else if (AR.Store.eventTypeLeadMin && ev.type) {
-            var tyLead2 = AR.Store.eventTypeLeadMin(ev.type);
-            if (tyLead2 !== null && typeof tyLead2 === 'number') { evLead = tyLead2; }
-          }
-        } catch (e) { }
+        var evLead = eventLeadEffective(ev);
         if (evLead < 0) { continue; }
 
         var loopStartK = evStartK > startKey ? evStartK : startKey;
@@ -876,33 +880,28 @@
           if (curK > loopEndK) { break; }
           var evStartMs = ev.start ? msOf(loopDay, ev.start) : msOf(loopDay, '08:30');
           var evAt = ev.start ? (evStartMs - evLead * 60000) : evStartMs;
-          /* 当天全天日程过了 08:30（如午后新建/刷新），按半小时稳定槽位补进 nearItems 并避开忙时，防止哈希每分钟失效 */
+          /* 当天全天日程过了 08:30（如午后新建/刷新），按半小时稳定槽位补进 nearItems 并优先避开忙时与 <30 分钟换场夹缝 */
           if (!ev.start && curK === startKey && evAt <= floor) {
             if (!todayBusy) { todayBusy = collectBusyIntervals(now, 24); }
             var nowMinC = now.getHours() * 60 + now.getMinutes();
             var slotMinC = Math.ceil((nowMinC + 15) / 30) * 30;
             var catchMs = (slotMinC < 1440) ? msOf(loopDay, minToHm(slotMinC)) : 0;
-            var stillBusy = false;
+            var dayEndMs = msOf(U.addDays(loopDay, 1), '00:00') - 1;
             if (catchMs) {
-              for (var cGuard = 0; cGuard < 16; cGuard++) {
-                var hitIvC = null;
-                for (var tbi = 0; tbi < todayBusy.length; tbi++) {
-                  if (catchMs >= todayBusy[tbi].start && catchMs < todayBusy[tbi].end) { hitIvC = todayBusy[tbi]; break; }
-                }
-                if (!hitIvC) { break; }
-                catchMs = hitIvC.end + 5 * 60000;
+              var pickedMs = findComfortableSlot(catchMs, floor + 1, dayEndMs, dl, todayBusy, {
+                respectQuiet: !(pierceQuiet && isExamOrStar),
+                minGapMin: 30,
+                preferComfortable: true
+              });
+              if (pickedMs && U.dateKey(new Date(pickedMs)) === curK) {
+                evAt = pickedMs;
               }
-              for (var tbi2 = 0; tbi2 < todayBusy.length; tbi2++) {
-                if (catchMs >= todayBusy[tbi2].start && catchMs < todayBusy[tbi2].end) { stillBusy = true; break; }
-              }
-            }
-            if (catchMs && !stillBusy && U.dateKey(new Date(catchMs)) === curK && ((pierceQuiet && isExamOrStar) || !inQuietWindow(hmOfMs(catchMs), dl))) {
-              evAt = catchMs;
             }
           }
+          var evInlineNote = clipTxt(ev.note || '', 80);
           if (evAt > floor && ((pierceQuiet && isExamOrStar) || !inQuietWindow(hmOfMs(evAt), dl))) {
             var evPrefix = ev.start ? (evLead === 0 ? '即将开始 · ' : (evLead + ' 分钟后 · ')) : '今日日程 · ';
-            out.push({
+            var evEntry = {
               id: 'ev-' + ev.id + '-' + curK,
               sourceKey: 'event:' + ev.id + ':' + curK,
               atMs: evAt,
@@ -910,15 +909,19 @@
               title: evPrefix + evTitle + (ev.star ? ' ★' : ''),
               text: (ev.start ? (ev.start + (ev.end ? ('–' + ev.end) : '')) : '全天日程') + ((ev.place || ev.location) ? (' · ' + (ev.place || ev.location)) : ''),
               channel: isExamOrStar ? 'urgent' : 'daily',
-              target: 'event:' + ev.id
-            });
+              target: 'event:' + ev.id,
+              _allDay: !ev.start,
+              _eventDate: curK
+            };
+            if (evInlineNote) { evEntry._note = evInlineNote; }
+            out.push(evEntry);
           }
           if (isExamOrStar && curK === evStartK) {
             var prevDay = U.addDays(loopDay, -1);
             var prevAt = msOf(prevDay, '20:00');
             if (prevAt > floor && (pierceQuiet || !inQuietWindow('20:00', dl))) {
               var prePrefix = ev.type === 'exam' ? '明天考试 · ' : (ev.type === 'quiz' ? '明天测验 · ' : '明天重要日程 · ');
-              out.push({
+              var evPreEntry = {
                 id: 'evpre-' + ev.id + '-' + evStartK,
                 sourceKey: 'eventpre:' + ev.id + ':' + evStartK,
                 atMs: prevAt,
@@ -927,7 +930,9 @@
                 text: (ev.start ? ('明日 ' + ev.start) : '明天全天') + ((ev.place || ev.location) ? (' · ' + (ev.place || ev.location)) : '') + ' · 提前准备好',
                 channel: 'urgent',
                 target: 'event:' + ev.id
-              });
+              };
+              if (evInlineNote) { evPreEntry._note = evInlineNote; }
+              out.push(evPreEntry);
             }
           }
           loopDay = U.addDays(loopDay, 1);
@@ -943,13 +948,15 @@
       var maxLines = Math.max(1, dl.maxPerNotify || 3);
       var maxEach = Math.max(1, dl.maxEachItems || 8);
       if (times.length) {
+        var cachedSnap = null;
         for (var dd = 0; dd < daysAhead; dd++) {
           var dday = U.addDays(U.startOfDay(now), dd);
           var dow = dday.getDay();
           var weekend = dl.weekdaysOnly && (dow === 0 || dow === 6);
           var dayKey = U.dateKey(dday);
-          var snap = daySnapshot(dday);
-          var tomorrowSnap = daySnapshot(U.addDays(dday, 1));
+          var snap = cachedSnap || daySnapshot(dday);
+          var tomorrowSnap = (form === 'summary') ? daySnapshot(U.addDays(dday, 1)) : null;
+          cachedSnap = tomorrowSnap;
           var pend = (sm.scopeTask !== false) ? snap.tasks : [];
           var sharedPend = pend.filter(function (x) { return !x.hasOwnTimes; });
           var hw = (sm.scopeHw !== false) ? snap.assignments : [];
@@ -1043,7 +1050,7 @@
     if (dailyOn && sm.scopeTask !== false) {
       var tasksOwn = [];
       try { tasksOwn = AR.Store.todoList() || []; } catch (e) { tasksOwn = []; }
-      var dlw = dailyCfg();
+      var dlw = dl;
       for (var dt = 0; dt < daysAhead; dt++) {
         var dday2 = U.addDays(U.startOfDay(now), dt);
         var keyT = U.dateKey(dday2);
@@ -1108,16 +1115,33 @@
       return Math.round((t - startDay.getTime()) / 86400000);
     }
 
-    if (sm.radarExam !== false && sm.scopeEvent !== false && st && Array.isArray(st.events)) {
+    if (sm.scopeEvent !== false && st && Array.isArray(st.events)) {
       for (var i = 0; i < st.events.length; i++) {
         var ev = st.events[i];
         if (!ev || ev.deletedAt || ev.archived || !ev.date) { continue; }
         if (eventLeadEffective(ev) < 0) { continue; }
         var isImp = ev.star || ev.type === 'exam' || ev.type === 'quiz';
-        if (!isImp) { continue; }
         var evStartK = String(ev.date);
         var evEndK = eventEndKey(ev);
-        if (evEndK < startK || evStartK > endK) { continue; }
+        if (evEndK < startK) {
+          /* 已过未归档日程：无论是否标星、不限天数，统一纳入重点逾期提醒 */
+          var pastDays = diffDays(evEndK);
+          out.push({
+            kind: (ev.type === 'exam' || ev.type === 'quiz') ? 'exam' : 'event',
+            typeLabel: resolveEventTypeLabel(ev.type),
+            star: !!ev.star,
+            id: ev.id,
+            title: ev.title || '过期日程',
+            date: evEndK,
+            daysLeft: pastDays,
+            overdue: true,
+            pct: null,
+            slow: true,
+            targetRef: 'event:' + ev.id
+          });
+          continue;
+        }
+        if (sm.radarExam === false || !isImp || evStartK > endK) { continue; }
         var dl = (evStartK < startK && evEndK >= startK) ? 0 : diffDays(evStartK);
         out.push({
           kind: (ev.type === 'exam' || ev.type === 'quiz') ? 'exam' : 'event',
@@ -1149,14 +1173,14 @@
           var hasGoal = !!(td.goal && Number(td.goal.target) > 0);
           if (!due && !hasGoal) { continue; }
           var daysLeft = due ? diffDays(due) : null;
-          if (due && (daysLeft > daysLimit || daysLeft < -14)) { continue; }
+          if (due && daysLeft > daysLimit) { continue; }
           var pr = taskProgress(td, startDay);
           if (pr.goalReached) { continue; }
           var goalT = Number(pr.goalTarget) || 0;
           var pct = (hasGoal && goalT > 0) ? Math.min(100, Math.round((pr.total / goalT) * 100)) : 0;
           var isOver = !!(due && daysLeft < 0);
           var slow = !!(due && daysLeft <= 10 && pr.pending && (!hasGoal || pct < 50));
-          if (pr.pending || (hasGoal && !pr.goalReached && due && daysLeft >= 0)) {
+          if (pr.pending || isOver || (hasGoal && !pr.goalReached && due && daysLeft >= 0)) {
             out.push({
               kind: 'task',
               id: td.id,
@@ -1184,7 +1208,7 @@
           var hDue = hw.due || hw.dueDate || '';
           if (!hDue || !/^\d{4}-\d{2}-\d{2}$/.test(String(hDue))) { continue; }
           var hLeft = diffDays(hDue);
-          if (hLeft > daysLimit || hLeft < -14) { continue; }
+          if (hLeft > daysLimit) { continue; }
           var hwItem = {
             kind: 'hw',
             id: hw.id,
@@ -1211,10 +1235,12 @@
       else { upcomingList.push(out[oi]); }
     }
     overdueList.sort(function (a, b) {
-      if (b.daysLeft !== a.daysLeft) { return b.daysLeft - a.daysLeft; }
-      return (kindRank[a.kind] || 9) - (kindRank[b.kind] || 9);
+      if (!!a.star !== !!b.star) { return a.star ? -1 : 1; }
+      var rk = (kindRank[a.kind] || 9) - (kindRank[b.kind] || 9);
+      if (rk !== 0) { return rk; }
+      return b.daysLeft - a.daysLeft;
     });
-    if (overdueList.length > 4) { overdueList = overdueList.slice(0, 4); }
+    if (overdueList.length > 8) { overdueList = overdueList.slice(0, 8); }
     upcomingList.sort(function (a, b) {
       var da = a.daysLeft == null ? 999 : a.daysLeft;
       var db = b.daysLeft == null ? 999 : b.daysLeft;
@@ -1231,7 +1257,7 @@
         laterUpcoming.push(uItem);
       }
     }
-    return nearUrgent.concat(overdueList).concat(laterUpcoming).slice(0, 12);
+    return nearUrgent.concat(overdueList).concat(laterUpcoming).slice(0, 16);
   }
 
   /* ── 去重与相近提醒合并 ── */
@@ -1365,9 +1391,27 @@
     return evLead;
   }
 
-  function isItemBlockedNow(item, refMs) {
-    if (!item) { return true; }
+  function buildBlockedCtx() {
     var sm = smartCfg();
+    var hwMap = {};
+    var hws = [];
+    try { hws = AR.Store.taskList ? (AR.Store.taskList() || []) : []; } catch (e3) { hws = []; }
+    for (var hi = 0; hi < hws.length; hi++) {
+      if (hws[hi] && hws[hi].id != null) { hwMap[String(hws[hi].id)] = hws[hi]; }
+    }
+    var evMap = {};
+    var stEv = null;
+    try { stEv = AR.Store.get ? AR.Store.get() : null; } catch (e5) { stEv = null; }
+    var evs = (stEv && stEv.events) || [];
+    for (var ei = 0; ei < evs.length; ei++) {
+      if (evs[ei] && evs[ei].id != null) { evMap[String(evs[ei].id)] = evs[ei]; }
+    }
+    return { sm: sm, hwMap: hwMap, evMap: evMap };
+  }
+
+  function isItemBlockedNow(item, refMs, ctx) {
+    if (!item) { return true; }
+    var sm = (ctx && ctx.sm) || smartCfg();
     var target = String(item.target || '');
     var sk = String(item.sourceKey || item.id || '');
     var refDate = new Date(Number(refMs) || Date.now());
@@ -1403,14 +1447,17 @@
     }
     if (id) {
       if (sm.scopeHw === false) { return true; }
-      var hws = [];
-      try { hws = AR.Store.taskList ? (AR.Store.taskList() || []) : []; } catch (e3) { hws = []; }
-      for (var hi = 0; hi < hws.length; hi++) {
-        if (hws[hi] && String(hws[hi].id) === String(id)) {
-          return !!(hws[hi].deletedAt || hws[hi].done);
+      var hwRec = null;
+      if (ctx && ctx.hwMap) {
+        hwRec = Object.prototype.hasOwnProperty.call(ctx.hwMap, String(id)) ? ctx.hwMap[String(id)] : null;
+      } else {
+        var hws = [];
+        try { hws = AR.Store.taskList ? (AR.Store.taskList() || []) : []; } catch (e3) { hws = []; }
+        for (var hi = 0; hi < hws.length; hi++) {
+          if (hws[hi] && String(hws[hi].id) === String(id)) { hwRec = hws[hi]; break; }
         }
       }
-      return true;
+      return hwRec ? !!(hwRec.deletedAt || hwRec.done) : true;
     }
 
     /* 课程：target=course:<id> 或 sourceKey=course:<id>:... */
@@ -1437,16 +1484,21 @@
     }
     if (id) {
       if (sm.scopeEvent === false) { return true; }
-      var stEv = null;
-      try { stEv = AR.Store.get ? AR.Store.get() : null; } catch (e5) { stEv = null; }
-      var evs = (stEv && stEv.events) || [];
-      for (var ei = 0; ei < evs.length; ei++) {
-        var ev = evs[ei];
-        if (ev && String(ev.id) === String(id)) {
-          if (ev.deletedAt || ev.archived) { return true; }
-          if (eventLeadEffective(ev) < 0) { return true; }
-          return false;
+      var ev = null;
+      if (ctx && ctx.evMap) {
+        ev = Object.prototype.hasOwnProperty.call(ctx.evMap, String(id)) ? ctx.evMap[String(id)] : null;
+      } else {
+        var stEv = null;
+        try { stEv = AR.Store.get ? AR.Store.get() : null; } catch (e5) { stEv = null; }
+        var evs = (stEv && stEv.events) || [];
+        for (var ei = 0; ei < evs.length; ei++) {
+          if (evs[ei] && String(evs[ei].id) === String(id)) { ev = evs[ei]; break; }
         }
+      }
+      if (ev) {
+        if (ev.deletedAt || ev.archived) { return true; }
+        if (eventLeadEffective(ev) < 0) { return true; }
+        return false;
       }
       return true;
     }
@@ -1939,12 +1991,289 @@
     return out;
   }
 
+  function isEventLikeItem(sourceKey, target) {
+    var sk = String(sourceKey || '');
+    var tgt = String(target || '');
+    return sk.indexOf('event:') === 0 || sk.indexOf('eventpre:') === 0 || tgt.indexOf('event:') === 0;
+  }
+
+  function isProactiveKey(sourceKey) {
+    return String(sourceKey || '').indexOf('proactive:') === 0;
+  }
+
+  function weekdayOfKey(dateKey) {
+    var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(dateKey || ''));
+    if (!m) { return ''; }
+    var d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+    return WEEKDAY_CN[d.getDay()] || '';
+  }
+
+  function fmtDateWithWeekday(dateKey) {
+    var s = String(dateKey || '');
+    var wd = weekdayOfKey(s);
+    return wd ? (s + ' (' + wd + ')') : s;
+  }
+
+  function normCopySig(title, text) {
+    return (String(title || '') + '\x00' + String(text || '')).replace(/\s+/g, '').toLowerCase();
+  }
+
+  function isInsideBusy(t, busyIvs) {
+    if (!busyIvs || !busyIvs.length) { return null; }
+    for (var i = 0; i < busyIvs.length; i++) {
+      if (t >= busyIvs[i].start && t < busyIvs[i].end) { return busyIvs[i]; }
+    }
+    return null;
+  }
+
+  /**
+   * 统一避忙/舒适空档寻找器：
+   *   · respectQuiet: 是否跳过夜间免打扰窗口
+   *   · minGapMin:    期望的最小连续净空分钟（如 30 分钟，用于跳过 15 分钟跨楼换场夹缝）
+   *   · preferComfortable: 跳出静默窗时加 30 分钟（主动合成槽），否则加 5 分钟（顺延）
+   * 若在 minGapMin 约束下找不到合规槽位，则自动降级重试 minGapMin=0，确保不因满课无大空档而丢条。
+   */
+  function findComfortableSlot(candMs, minMs, maxMs, dl, busyIvs, opts) {
+    var U = AR.Util;
+    opts = opts || {};
+    var respectQuiet = !!opts.respectQuiet;
+    var minGap = Number(opts.minGapMin) || 0;
+    var qPadMin = opts.preferComfortable ? 30 : 5;
+
+    function seekSlot(startMs, gapMin) {
+      var t = Number(startMs) || 0;
+      if (!t || t < minMs) { t = minMs; }
+      for (var step = 0; step < 32; step++) {
+        if (respectQuiet && dl && dl.quietEnabled !== false && inQuietWindow(hmOfMs(t), dl)) {
+          var qEndMin = hmToMin(dl.quietEnd || '07:30');
+          if (qEndMin < 0) { qEndMin = 7 * 60 + 30; }
+          var qBase = U.startOfDay(new Date(t));
+          var nextAt = msOf(qBase, minToHm(qEndMin)) + qPadMin * 60000;
+          if (nextAt <= t) { nextAt = msOf(U.addDays(qBase, 1), minToHm(qEndMin)) + qPadMin * 60000; }
+          t = nextAt;
+          continue;
+        }
+        var hitIv = isInsideBusy(t, busyIvs);
+        if (hitIv) {
+          t = hitIv.end + 5 * 60000;
+          continue;
+        }
+        if (gapMin > 0 && busyIvs && busyIvs.length) {
+          var nextIv = null;
+          for (var ni = 0; ni < busyIvs.length; ni++) {
+            if (busyIvs[ni].start > t) { nextIv = busyIvs[ni]; break; }
+          }
+          if (nextIv && (nextIv.start - t) < gapMin * 60000) {
+            t = nextIv.end + 5 * 60000;
+            continue;
+          }
+        }
+        break;
+      }
+      if (isInsideBusy(t, busyIvs)) { return 0; }
+      if (respectQuiet && dl && dl.quietEnabled !== false && inQuietWindow(hmOfMs(t), dl)) { return 0; }
+      if (t < minMs || (maxMs > 0 && t > maxMs)) { return 0; }
+      return t;
+    }
+
+    var res = seekSlot(candMs, minGap);
+    if (!res && minGap > 0) {
+      res = seekSlot(candMs, 0);
+    }
+    return res;
+  }
+
+  function formatCourseHwTag(hwRec, dayKey) {
+    if (!hwRec) { return ''; }
+    var base = '作业：' + clipTxt(hwRec.text, 16);
+    var due = String(hwRec.dueDate || '');
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(due)) { return base; }
+    var md = due.slice(5, 10);
+    if (due < dayKey) { return base + '(已逾期，' + md + '截止)'; }
+    return base + '(' + md + '截止)';
+  }
+
+  function buildClassInlineNote(it) {
+    var parts = [];
+    var cNote = (it && it.course && it.course.note) ? clipTxt(it.course.note, 40) : '';
+    var oNote = (it && it.note) ? clipTxt(it.note, 40) : '';
+    if (cNote) { parts.push(cNote); }
+    if (oNote && oNote !== cNote) { parts.push(oNote); }
+    return clipTxt(parts.join('；'), 60);
+  }
+
+  function buildCalendarRef(now) {
+    var U = AR.Util;
+    var d0 = U.startOfDay(now);
+    return {
+      today: fmtDateWithWeekday(U.dateKey(d0)),
+      tomorrow: fmtDateWithWeekday(U.dateKey(U.addDays(d0, 1))),
+      dayAfter: fmtDateWithWeekday(U.dateKey(U.addDays(d0, 2)))
+    };
+  }
+
+  function formatImportantForAi(impList) {
+    var out = [];
+    var src = Array.isArray(impList) ? impList : [];
+    for (var i = 0; i < src.length; i++) {
+      var x = src[i];
+      if (!x) { continue; }
+      var copy = {};
+      for (var k in x) {
+        if (!Object.prototype.hasOwnProperty.call(x, k) || k === 'daysLeft') { continue; }
+        copy[k] = x[k];
+      }
+      if (copy.date) { copy.dateLabel = fmtDateWithWeekday(copy.date); }
+      out.push(copy);
+    }
+    return out;
+  }
+
+  function formatSemesterForAi(semStruct) {
+    if (!semStruct) { return null; }
+    var out = {};
+    for (var k in semStruct) {
+      if (!Object.prototype.hasOwnProperty.call(semStruct, k)) { continue; }
+      if ((k === 'upcomingHolidays' || k === 'upcomingKeyDates') && Array.isArray(semStruct[k])) {
+        var arr = [];
+        for (var i = 0; i < semStruct[k].length; i++) {
+          var row = semStruct[k][i];
+          if (!row) { continue; }
+          var rCopy = {};
+          for (var rk in row) {
+            if (!Object.prototype.hasOwnProperty.call(row, rk) || rk === 'daysLeft') { continue; }
+            rCopy[rk] = row[rk];
+          }
+          if (rCopy.date) { rCopy.dateLabel = fmtDateWithWeekday(rCopy.date); }
+          arr.push(rCopy);
+        }
+        out[k] = arr;
+      } else {
+        out[k] = semStruct[k];
+      }
+    }
+    return out;
+  }
+
+  function formatNearItemForAi(localItem, isFullMode) {
+    var nSk = localItem.sourceKey || localItem.id;
+    var tgt = localItem.target || 'view:today';
+    var obj = {
+      sourceKey: nSk,
+      channel: localItem.channel,
+      title: localItem.title,
+      text: localItem.text,
+      target: tgt
+    };
+    if (localItem._note) { obj.note = localItem._note; }
+    if (isFullMode && localItem._allDay === true && isEventLikeItem(nSk, tgt) && localItem._eventDate) {
+      obj.date = localItem._eventDate;
+      obj.dateLabel = fmtDateWithWeekday(localItem._eventDate);
+      obj.flexible = true;
+    } else {
+      obj.suggestedAt = fmtDateTime(localItem.atMs);
+    }
+    return obj;
+  }
+
+  function disambiguateProactiveKey(sk, atMs, title, text, seenSk, proactiveBuckets) {
+    if (!isProactiveKey(sk)) {
+      if (seenSk[sk]) { return null; }
+      return sk;
+    }
+    var sig = normCopySig(title, text);
+    if (!seenSk[sk]) {
+      proactiveBuckets[sk] = [{ atMs: atMs, sig: sig }];
+      return sk;
+    }
+    var bucket = proactiveBuckets[sk];
+    if (!Array.isArray(bucket)) {
+      bucket = [];
+      proactiveBuckets[sk] = bucket;
+    }
+    if (bucket.length >= 4) { return null; }
+    for (var i = 0; i < bucket.length; i++) {
+      var prev = bucket[i];
+      if (Math.abs(prev.atMs - atMs) <= 30 * 60000 || prev.sig === sig) {
+        return null;
+      }
+    }
+    for (var n = 2; n <= 9; n++) {
+      var candKey = sk + '#' + n;
+      if (!seenSk[candKey]) {
+        bucket.push({ atMs: atMs, sig: sig });
+        return candKey;
+      }
+    }
+    return null;
+  }
+
+  function validateAiItem(o, idx, isPatch, vctx) {
+    if (!o || typeof o !== 'object') { return null; }
+    if (isPatch && o.skipByPref === true && o.sourceKey && vctx.hasPrefText) {
+      vctx.skippedSet[String(o.sourceKey)] = 1;
+      return null;
+    }
+    var rawSk = String(o.sourceKey || ('ai-' + (isPatch ? ('p' + vctx.validLen + '-') : '') + idx));
+    var anch = vctx.anchorMap[rawSk] || null;
+    var atMs = anch ? anch.atMs : parseAtStr(o.at);
+    if (!atMs || atMs < vctx.minMs || atMs > vctx.maxMs) { return null; }
+
+    var ch = anch ? anch.channel : String(o.channel || 'daily').toLowerCase();
+    if (ch !== 'urgent' && ch !== 'class' && ch !== 'daily') { ch = 'daily'; }
+    if (vctx.nearClassKeys[rawSk]) { ch = 'class'; }
+
+    var tgt = anch ? anch.target : String(o.target || 'view:today');
+    var cand = { id: 'ai-' + rawSk + '-' + Math.floor(atMs / 60000), sourceKey: rawSk, target: tgt, channel: ch, atMs: atMs };
+    /* 客户端硬拦截 1：静音/已达标/已完成/已勾选作业直接丢弃 */
+    if (isItemBlockedNow(cand, atMs, vctx.blockedCtx)) { return null; }
+    /* 防伪造 class 护栏：禁止 AI 凭空编造不在 nearItems 中的 class 通道提醒 */
+    if (ch === 'class' && !anch && !vctx.nearClassKeys[rawSk]) { return null; }
+    /* 客户端硬拦截 2：anchor 模式禁止主动新增；full 模式不设主动新增条数上限（受全局 48 条优先保护） */
+    var isAllowedBase = !!(anch || vctx.allowedKeys[rawSk] || vctx.allowedKeys[tgt]);
+    if (!isAllowedBase && vctx.mode !== 'full') { return null; }
+
+    /* 客户端硬拦截 3：仅普通 daily 汇总与主动插空提醒实际撞忙时才顺延（优先跳过 <30 分钟换场夹缝）；独立日程允许重叠准点提醒 */
+    if (!anch && ch === 'daily' && !isEventLikeItem(rawSk, tgt) && vctx.busyIvs.length && isInsideBusy(atMs, vctx.busyIvs)) {
+      var shiftedAt = findComfortableSlot(atMs, vctx.minMs, vctx.maxMs, vctx.dl, vctx.busyIvs, {
+        respectQuiet: !(vctx.pierce && (ch === 'urgent' || ch === 'class')),
+        minGapMin: 30,
+        preferComfortable: false
+      });
+      if (!shiftedAt) { return null; }
+      atMs = shiftedAt;
+    }
+    if (!anch && vctx.dl.quietEnabled !== false && inQuietWindow(hmOfMs(atMs), vctx.dl) && !(vctx.pierce && (ch === 'urgent' || ch === 'class'))) {
+      return null;
+    }
+
+    var title = clipTxt(o.title || (anch ? anch.title : '提醒'), 40);
+    var text = clipTxt(o.text || (anch ? anch.text : ''), 120);
+    if (!title) { return null; }
+
+    var finalSk = disambiguateProactiveKey(rawSk, atMs, title, text, vctx.seenSk, vctx.proactiveBuckets);
+    if (!finalSk) { return null; }
+    vctx.seenSk[finalSk] = 1;
+    return {
+      id: 'ai-' + finalSk + '-' + Math.floor(atMs / 60000),
+      sourceKey: finalSk,
+      atMs: atMs,
+      eventStartMs: anch ? (anch.eventStartMs || 0) : (vctx.nearStartMap[rawSk] || 0),
+      title: title,
+      text: text,
+      channel: ch,
+      target: tgt,
+      _fromAi: true
+    };
+  }
+
   function buildAiPayload(now, extraRecent) {
     var U = AR.Util;
     var sm = smartCfg();
     var dl = dailyCfg();
     var localList = build(now);
     var horizonMs = now.getTime() + (Number(sm.nearHours) || 48) * 3600000;
+    var isFullMode = (sm.mode === 'full');
     var nearItems = [];
     var allowedKeys = {};
     var nearClassKeys = {};
@@ -1953,22 +2282,19 @@
         var nSk = localList[i].sourceKey || localList[i].id;
         allowedKeys[nSk] = 1;
         if (localList[i].channel === 'class') { nearClassKeys[nSk] = 1; }
-        nearItems.push({
-          sourceKey: nSk,
-          suggestedAt: fmtDateTime(localList[i].atMs),
-          channel: localList[i].channel,
-          title: localList[i].title,
-          text: localList[i].text,
-          target: localList[i].target || 'view:today'
-        });
+        nearItems.push(formatNearItemForAi(localList[i], isFullMode));
       }
     }
     var important = upcomingImportant(now);
+    var aiImportant = formatImportantForAi(important);
+    var hasOverdueImp = false;
     for (var im = 0; im < important.length; im++) {
       var impItem = important[im];
       if (impItem && impItem.targetRef) { allowedKeys[impItem.targetRef] = 1; }
       if (impItem && impItem.id) { allowedKeys[impItem.id] = 1; }
+      if (impItem && impItem.overdue) { hasOverdueImp = true; }
     }
+    if (hasOverdueImp) { allowedKeys['overdue:summary'] = 1; }
     var keepN = Number(sm.antiRepeatKeep) || 0;
     var recent = [];
     if (keepN > 0) {
@@ -2006,7 +2332,7 @@
     var backlogHwIds = [];
     if (sm.ctxSemester !== false) {
       semesterStruct = buildSemesterContext(now);
-      ctxObj.semester = semesterStruct;
+      ctxObj.semester = formatSemesterForAi(semesterStruct);
     }
     if (sm.ctxSchedule !== false) {
       scheduleStruct = buildScheduleContext(now, sm, dl);
@@ -2094,7 +2420,8 @@
       nearHours: sm.nearHours,
       quiet: quietObj,
       prefText: sm.prefText || '',
-      importantItems: important,
+      calendar: buildCalendarRef(now),
+      importantItems: aiImportant,
       context: ctxObj,
       recentCopy: recent,
       nearItems: nearItems,
@@ -2137,6 +2464,7 @@
       payload: payload,
       hash: quickHash(hashInput),
       localNear: localList.filter(function (x) { return x.atMs <= horizonMs; }),
+      rawImportant: important,
       busyIntervals: collectBusyIntervals(now, sm.nearHours),
       allowedKeys: allowedKeys,
       nearClassKeys: nearClassKeys
@@ -2169,24 +2497,75 @@
       );
     } else {
       sysParts.push(
-        '1. sourceKey 铁律：来自 nearItems 的条目必须逐字保留原 sourceKey 与 target（拆阶段可加 :p1/:p2 后缀，但 class 通道绝不可改写 sourceKey）；仅主动新增条目使用 proactive:<英文短标识>。'
+        '1. sourceKey 铁律：来自 nearItems 的条目必须逐字保留原 sourceKey 与 target（拆阶段可加 :p1/:p2 后缀，但 class 通道绝不可改写 sourceKey）；主动新增条目使用 proactive:<英文短标识>，且每条 proactive:* 的 sourceKey 必须全局唯一——拆成多条时须加区分后缀（如 proactive:overdue_1、proactive:overdue_2），严禁两条共用同一 sourceKey。'
       );
       if (isFree) {
         sysParts.push(
-          '2. 自由档编排：非静音的正课（class）、考试/标星（urgent）、独立日程（event:）与作业（hw:）必须全部保留不遗漏（除非 prefText 明确要求跳过），严禁合并不同 target 的独立项。可精简或合并同时间点面向总览（view:today/view:custom）的常规汇总，对临近考试/大任务可拆阶段节点；日程备注含明确时刻可挪至该时刻前（撞 busyBlocks 则改排开课前或早间说明下课赶上）。不设固定主动新增上限：按需在 freeGaps 中为积压作业、断档任务、跨楼换场或考前冲刺安排主动提醒，保持克制不刷屏。'
+          '2. 自由档编排：非静音的正课（class）、考试/标星（urgent）、独立日程（event:）与作业（hw:）必须全部保留不遗漏（除非 prefText 明确要求跳过），严禁合并不同 target 的独立项。可精简或合并同时间点面向总览（view:today/view:custom）的常规汇总，对临近考试/大任务可拆阶段节点；nearItems 中标有 flexible:true 的全天日程无固定建议时刻：若其 note 含明确时刻（如“19:30开播”“20:00抢票”），请直接按该时刻前准点排定 at（不同类型允许与课表时段重叠）；若 note 无具体时刻，请安排在当天合适空档（避开早课）。importantItems 中 overdue:true 的过期未归档日程、逾期作业与逾期任务属重点提醒，请在近期空档主动安排（channel="daily"，多条可合并为 1–2 条清账提醒，sourceKey 用 proactive:overdue_1 / proactive:overdue_2 或指向对应 targetRef），直至用户归档或完成。不设固定主动新增上限：按需在 freeGaps 中为积压作业、断档任务、跨楼换场或考前冲刺安排主动提醒，保持克制不刷屏。'
         );
       } else {
         sysParts.push(
-          '2. 标准档编排：非静音的正课（class）、考试/标星（urgent）、独立日程（event:）与作业（hw:）必须全部保留不遗漏（除非 prefText 明确要求跳过），严禁合并不同 target 的独立项。保留每个每日定时提醒时间点（不可整批删光），同时间点面向总览（view:today/view:custom）的碎片可合并为 1–2 条；全天日程若撞早课请挪到早课前或课后首个空档；备注含明确时刻可挪至该时刻前（撞 busyBlocks 则改排开课前或早间说明）。不设固定主动新增上限：仅在有明显未覆盖痛点（积压作业、断档任务、高强度换场等）时在 freeGaps 适度补充，无痛点不插。'
+          '2. 标准档编排：非静音的正课（class）、考试/标星（urgent）、独立日程（event:）与作业（hw:）必须全部保留不遗漏（除非 prefText 明确要求跳过），严禁合并不同 target 的独立项。保留每个每日定时提醒时间点（不可整批删光），同时间点面向总览（view:today/view:custom）的碎片可合并为 1–2 条；nearItems 中标有 flexible:true 的全天日程无固定建议时刻：若其 note 含明确时刻（如“19:30开播”“20:00抢票”），请直接按该时刻前准点排定 at（不同类型允许与课表时段重叠）；若 note 无具体时刻，请安排在当天合适空档（避开早课）。importantItems 中 overdue:true 的过期未归档日程、逾期作业与逾期任务属重点提醒，请在近期空档主动安排（channel="daily"，多条可合并为 1–2 条清账提醒，sourceKey 用 proactive:overdue_1 / proactive:overdue_2 或指向对应 targetRef），直至用户归档或完成。不设固定主动新增上限：仅在有明显未覆盖痛点（积压作业、断档任务、高强度换场等）时在 freeGaps 适度补充，无痛点不插。'
         );
       }
     }
     sysParts.push(
-      '3. 严禁为 muted:true、completedToday、skipFeedback、ongoingNow（正在进行）或 start <= now 的项生成提醒；严禁凭空编造 nearItems 中不存在的 class 提醒。',
-      '4. channel="daily" 严禁排进 busyBlocks（含 muted:true）时段内；夜间免打扰时段仅当 quiet.pierceImportant=true 且属考试/早课时可穿透。',
-      '5. 自然结合备注、换楼、周次/关键日期与任务进度贴合实际摩擦；前后 30 分钟已有独立提醒的事项不在汇总里重复，不复用 recentCopy 句式。'
+      '3. 严禁为 muted:true、completedToday、skipFeedback、ongoingNow（正在进行）或今日已开始/已结束的课程与定时日程生成「课前/开始前」提醒；严禁凭空编造 nearItems 中不存在的 class 提醒（注：importantItems 中 overdue:true 的过期未归档日程、逾期作业与逾期任务例外，须作为重点逾期项主动提醒）。',
+      '4. channel="daily" 且非独立日程（event:）的普通汇总与主动提醒严禁排进 busyBlocks（含 muted:true）时段内；独立日程（event:/eventpre:）优先级高于其他类型，允许与课表等不同类型时段重叠准点提醒。夜间免打扰时段仅当 quiet.pierceImportant=true 且属考试/早课时可穿透。',
+      '5. 自然结合备注、换楼、周次/关键日期与任务进度贴合实际摩擦；所有考试与截止日均以绝对日期给出，提醒排在明天或更晚时须对照 calendar 与该条 at 当天日期重算剩余天数或直接写具体日期（例如 at 当天等于截止日期时写「今天截止/今晚交」，严禁把未来日期按 now 当天口径说错）；前后 30 分钟已有独立提醒的事项不在汇总里重复，不复用 recentCopy 句式。'
     );
     return sysParts.join('\n');
+  }
+
+  function hasOverdueCoverage(validItems, overdueItems, skippedSet) {
+    if (!overdueItems || !overdueItems.length) { return true; }
+    if (skippedSet && skippedSet['overdue:summary']) { return true; }
+    var tgtSet = {};
+    for (var k = 0; k < overdueItems.length; k++) {
+      if (overdueItems[k] && overdueItems[k].targetRef) { tgtSet[overdueItems[k].targetRef] = 1; }
+    }
+    for (var i = 0; i < validItems.length; i++) {
+      var v = validItems[i];
+      if (!v) { continue; }
+      var vsk = String(v.sourceKey || '');
+      if (vsk === 'overdue:summary' || vsk.indexOf('overdue:') === 0 || vsk.indexOf('proactive:overdue') === 0) {
+        return true;
+      }
+      if (v.target && tgtSet[v.target]) { return true; }
+    }
+    return false;
+  }
+
+  function buildOverdueSummaryReq(now, minMs, maxMs, dl, busyIvs, overdueItems) {
+    var U = AR.Util;
+    var candMs = now.getTime() + 30 * 60000;
+    var cDate = new Date(candMs);
+    var slotMin = Math.ceil((cDate.getHours() * 60 + cDate.getMinutes()) / 30) * 30;
+    var rawStart = msOf(U.startOfDay(cDate), minToHm(slotMin % 1440));
+    if (slotMin >= 1440) { rawStart += 86400000; }
+    var atMs = findComfortableSlot(rawStart, minMs, maxMs, dl, busyIvs, {
+      respectQuiet: true,
+      minGapMin: 30,
+      preferComfortable: true
+    });
+    if (!atMs) { atMs = Math.max(minMs, maxMs - 5 * 60000); }
+
+    var parts = [];
+    for (var pi = 0; pi < overdueItems.length && pi < 3; pi++) {
+      var oi = overdueItems[pi];
+      var overD = Math.abs(Number(oi.daysLeft) || 0);
+      var lbl = oi.kind === 'exam' || oi.kind === 'event' ? ('已过' + overD + '天') : ('逾期' + overD + '天');
+      parts.push(clipTxt(oi.title || '待办', 12) + '(' + lbl + ')');
+    }
+    return {
+      id: 'od-summary',
+      sourceKey: 'overdue:summary',
+      atMs: atMs,
+      title: '逾期清账 · ' + overdueItems.length + ' 项',
+      text: clipTxt(parts.join(' · ') + (overdueItems.length > 3 ? (' 等' + overdueItems.length + '项') : ''), 80),
+      channel: 'daily',
+      target: overdueItems.length === 1 ? (overdueItems[0].targetRef || 'view:custom') : 'view:custom'
+    };
   }
 
   function isRequiredNearItem(ln) {
@@ -2381,75 +2760,34 @@
         }
       }
       var valid = [];
-      var seenSk = {};
-      var skippedSet = {};
-      var hasPrefText = !!String(sm.prefText || '').trim();
-      var pierce = dl.quietPierce !== false;
-      var busyIvs = built.busyIntervals || [];
-      var allowedKeys = built.allowedKeys || {};
-      var nearClassKeys = built.nearClassKeys || {};
+      var vctx = {
+        mode: sm.mode,
+        minMs: minMs,
+        maxMs: maxMs,
+        dl: dl,
+        pierce: dl.quietPierce !== false,
+        hasPrefText: !!String(sm.prefText || '').trim(),
+        anchorMap: anchorMap,
+        nearStartMap: nearStartMap,
+        blockedCtx: buildBlockedCtx(),
+        busyIvs: built.busyIntervals || [],
+        allowedKeys: built.allowedKeys || {},
+        nearClassKeys: built.nearClassKeys || {},
+        seenSk: {},
+        proactiveBuckets: {},
+        skippedSet: {},
+        validLen: 0
+      };
+      var seenSk = vctx.seenSk;
+      var skippedSet = vctx.skippedSet;
+      var busyIvs = vctx.busyIvs;
+      var blockedCtx = vctx.blockedCtx;
 
       function acceptAiArray(itemsArr, isPatch) {
         for (var i = 0; i < itemsArr.length; i++) {
-          var o = itemsArr[i];
-          if (!o || typeof o !== 'object') { continue; }
-          if (isPatch && o.skipByPref === true && o.sourceKey && hasPrefText) {
-            skippedSet[String(o.sourceKey)] = 1;
-            continue;
-          }
-          var sk = String(o.sourceKey || ('ai-' + (isPatch ? ('p' + valid.length + '-') : '') + i));
-          if (seenSk[sk]) { continue; }
-          var anch = anchorMap[sk] || null;
-          var atMs = anch ? anch.atMs : parseAtStr(o.at);
-          if (!atMs || atMs < minMs || atMs > maxMs) { continue; }
-          var ch = anch ? anch.channel : String(o.channel || 'daily').toLowerCase();
-          if (ch !== 'urgent' && ch !== 'class' && ch !== 'daily') { ch = 'daily'; }
-          if (nearClassKeys[sk]) { ch = 'class'; }
-          var tgt = anch ? anch.target : String(o.target || 'view:today');
-          var cand = { id: 'ai-' + sk + '-' + Math.floor(atMs / 60000), sourceKey: sk, target: tgt, channel: ch, atMs: atMs };
-          /* 客户端硬拦截 1：静音/已达标/已完成/已勾选作业直接丢弃 */
-          if (isItemBlockedNow(cand, atMs)) { continue; }
-          /* 防伪造 class 护栏：禁止 AI 凭空编造不在 nearItems 中的 class 通道提醒 */
-          if (ch === 'class' && !anch && !nearClassKeys[sk]) { continue; }
-          /* 客户端硬拦截 2：anchor 模式禁止主动新增；full 模式不设主动新增条数上限（受全局 48 条优先保护） */
-          var isAllowedBase = !!(anch || allowedKeys[sk] || allowedKeys[tgt]);
-          if (!isAllowedBase && sm.mode !== 'full') { continue; }
-          /* 客户端硬拦截 3：daily 提醒撞上正在进行的课程/定时日程（含 muted）自动顺延至结束后 +5 分钟 */
-          if (!anch && ch === 'daily' && busyIvs.length) {
-            var shifted = false;
-            for (var guard = 0; guard < 16; guard++) {
-              var hitIv = null;
-              for (var bi = 0; bi < busyIvs.length; bi++) {
-                if (atMs >= busyIvs[bi].start && atMs < busyIvs[bi].end) { hitIv = busyIvs[bi]; break; }
-              }
-              if (!hitIv) { break; }
-              atMs = hitIv.end + 5 * 60000;
-              shifted = true;
-            }
-            var stillInBusy = false;
-            for (var bi2 = 0; bi2 < busyIvs.length; bi2++) {
-              if (atMs >= busyIvs[bi2].start && atMs < busyIvs[bi2].end) { stillInBusy = true; break; }
-            }
-            if (stillInBusy || (shifted && atMs > maxMs)) { continue; }
-          }
-          if (!anch && dl.quietEnabled !== false && inQuietWindow(hmOfMs(atMs), dl) && !(pierce && (ch === 'urgent' || ch === 'class'))) {
-            continue;
-          }
-          var title = clipTxt(o.title || (anch ? anch.title : '提醒'), 40);
-          var text = clipTxt(o.text || (anch ? anch.text : ''), 120);
-          if (!title) { continue; }
-          seenSk[sk] = 1;
-          valid.push({
-            id: 'ai-' + sk + '-' + Math.floor(atMs / 60000),
-            sourceKey: sk,
-            atMs: atMs,
-            eventStartMs: anch ? (anch.eventStartMs || 0) : (nearStartMap[sk] || 0),
-            title: title,
-            text: text,
-            channel: ch,
-            target: tgt,
-            _fromAi: true
-          });
+          vctx.validLen = valid.length;
+          var accepted = validateAiItem(itemsArr[i], i, isPatch, vctx);
+          if (accepted) { valid.push(accepted); }
         }
       }
 
@@ -2459,20 +2797,37 @@
       var patchRoundsUsed = 0;
       var fallbackCount = 0;
       var requiredList = [];
+      var overdueItems = [];
+      var overdueSummaryReq = null;
       if (sm.mode === 'full') {
         for (var rq = 0; rq < built.localNear.length; rq++) {
           var rln = built.localNear[rq];
-          if (rln.atMs >= minMs && rln.atMs <= maxMs && !isItemBlockedNow(rln, rln.atMs) && isRequiredNearItem(rln)) {
+          if (rln.atMs >= minMs && rln.atMs <= maxMs && !isItemBlockedNow(rln, rln.atMs, blockedCtx) && isRequiredNearItem(rln)) {
             requiredList.push(rln);
           }
         }
+        var impList = Array.isArray(built.rawImportant) ? built.rawImportant : [];
+        for (var oqi = 0; oqi < impList.length; oqi++) {
+          if (impList[oqi] && impList[oqi].overdue) { overdueItems.push(impList[oqi]); }
+        }
+        if (overdueItems.length) {
+          overdueSummaryReq = buildOverdueSummaryReq(now, minMs, maxMs, dl, busyIvs, overdueItems);
+        }
+      }
+
+      function computeMissing() {
+        var miss = findMissingRequired(requiredList, valid, skippedSet);
+        if (overdueSummaryReq && !hasOverdueCoverage(valid, overdueItems, skippedSet)) {
+          miss.push(overdueSummaryReq);
+        }
+        return miss;
       }
 
       function runPatchRound(round) {
-        if (sm.mode !== 'full' || !requiredList.length || round >= MAX_PATCH_ROUNDS) {
+        if (sm.mode !== 'full' || (!requiredList.length && !overdueSummaryReq) || round >= MAX_PATCH_ROUNDS) {
           return Promise.resolve();
         }
-        var missing = findMissingRequired(requiredList, valid, skippedSet);
+        var missing = computeMissing();
         if (!missing.length) {
           return Promise.resolve();
         }
@@ -2493,8 +2848,8 @@
       }
 
       return runPatchRound(0).then(function () {
-        if (sm.mode === 'full' && requiredList.length) {
-          var stillMissing = findMissingRequired(requiredList, valid, skippedSet);
+        if (sm.mode === 'full' && (requiredList.length || overdueSummaryReq)) {
+          var stillMissing = computeMissing();
           for (var smi = 0; smi < stillMissing.length; smi++) {
             var mln = stillMissing[smi];
             var msk = mln.sourceKey || mln.id;
@@ -2613,10 +2968,11 @@
         var splitMs = Math.min(cacheHorizon, nowMs + nearMs);
         var aiOut = [];
         var aiSeen = {};
+        var effBlockedCtx = buildBlockedCtx();
         for (var i = 0; i < cache.items.length; i++) {
           var ci = cache.items[i];
           if (ci && ci.atMs >= nowMs - 120000 && ci.atMs <= splitMs) {
-            if (isItemBlockedNow(ci, ci.atMs)) { continue; }
+            if (isItemBlockedNow(ci, ci.atMs, effBlockedCtx)) { continue; }
             aiOut.push(ci);
             aiSeen[ci.sourceKey || ci.id] = 1;
           }
@@ -2692,10 +3048,6 @@
       try { tickWindows(); } catch (e) { }
     }, 20000);
     try { tickWindows(); } catch (e) { }
-  }
-
-  function stopTick() {
-    if (tickTimer) { clearInterval(tickTimer); tickTimer = null; }
   }
 
   function utf8ByteLen(s) {
@@ -2846,7 +3198,6 @@
     upcomingImportant: upcomingImportant,
     previewAiContext: previewAiContext,
     refreshAi: refreshAi,
-    maybeAutoRefreshAi: scheduleAiRefreshIfNeeded,
     aiStatus: aiStatus,
     skipSource: skipSource,
     unskipSource: unskipSource,
@@ -2874,8 +3225,6 @@
     lastResult: function () { return { result: lastResult, at: lastResultAt, size: (function () { try { return effectiveList().length; } catch (e) { return -1; } })() }; },
     tickWindows: tickWindows,
     tickNow: tickNow,
-    ensureTick: ensureTick,
-    stopTick: stopTick,
-    clearFired: clearLedger
+    ensureTick: ensureTick
   };
 })();

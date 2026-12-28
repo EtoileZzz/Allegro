@@ -1678,7 +1678,7 @@ var AR = window.AR || (window.AR = {});
       var plusNK = rangeDays === 0 ? todayK : U.dateKey(U.addDays(now, rangeDays));
       var spanEnd = Math.max(30, rangeDays);
       var evRaw = AR.Store.eventsBetween
-        ? AR.Store.eventsBetween(U.dateKey(U.addDays(now, -30)), U.dateKey(U.addDays(now, spanEnd))) : [];
+        ? AR.Store.eventsBetween('0000-01-01', U.dateKey(U.addDays(now, spanEnd))) : [];
       for (var eri = 0; eri < evRaw.length; eri++) {
         if (evRaw[eri].star || evRaw[eri].date <= plusNK) { evAll.push(evRaw[eri]); }
       }
@@ -4136,10 +4136,13 @@ var AR = window.AR || (window.AR = {});
        * 滑块位置记在 segMemos 里，重画后从旧位置续播过去。
        */
       syncSegPill(seg, true);
-      // 展开态补充：本周统计
+      // 展开态补充：本周统计（按周次算 7 天，避免与 weekTableNode 重复跑 dayItems）
       var counts = [], totalWeek = 0, busiest = -1, busiestDay = 1;
+      var preWeekItems = [];
       for (var wc = 1; wc <= 7; wc++) {
-        var cCount = AR.Schedule.dayItems(U.addDays(monday, wc - 1), sem).length;
+        var wIts = AR.Schedule.weekItems(Math.max(weekNo, 1), wc);
+        preWeekItems[wc - 1] = wIts;
+        var cCount = wIts.length;
         counts.push(cCount);
         totalWeek += cCount;
         if (cCount > busiest) { busiest = cCount; busiestDay = wc; }
@@ -4168,7 +4171,7 @@ var AR = window.AR || (window.AR = {});
       var railW = Math.max(0, body.clientWidth);
       var railWrap = el('<div class="wt-scroll" data-fk="wk-table" data-scale-fk="1"></div>');
       railWrap.appendChild(weekTableNode(sem, Math.max(weekNo, 1),
-        { narrow: true, clickDays: true, fitH: railAvail, fitW: railW, detailOnly: true }));
+        { narrow: true, clickDays: true, fitH: railAvail, fitW: railW, detailOnly: true, preWeekItems: preWeekItems }));
       /**
        * 横向滑动时课程卡片会钻到"悬停的时间列"下面（重叠），
        * 一旦重叠就把这一列切成毛玻璃（见 app.css 的 .wt-stuck）。
@@ -4629,10 +4632,7 @@ var AR = window.AR || (window.AR = {});
           var res = AR.Store.setCurrentSemester(sem.id);
           closeModal();
           if (!res.ok) { toast(res.message || '切换失败'); return; }
-          weekCursor = null;                 // 重新按新学期算「第几周」
-          cursorDate = new Date();
-          renderToday();
-          if (currentView === 'week') { renderWeek({ swap: 0 }); }
+          afterSemesterSwitch();
           toast('已切换到「' + sem.name + '」');
         });
         box.appendChild(row);
@@ -4811,9 +4811,9 @@ var AR = window.AR || (window.AR = {});
     var last = AR.Store.semesterList().length <= 1;
     var body = el('<div>'
       + '<p class="muted" style="margin-top:0">要删除「' + U.escapeHtml(sem.name) + '」吗？</p>'
-      + '<p class="muted">会一并删掉它的 <b>' + courses + '</b> 门课、<b>' + blocks + '</b> 节课'
-      + '（含调课 / 停课记录）和这段时间里的特殊事件。'
-      + (last ? '<br>这是唯一一个学期，不能删。' : (isCur ? '<br>删掉之后会自动切到剩下的第一个学期。' : ''))
+      + '<p class="muted">会一并移入回收站：<b>' + courses + '</b> 门课、<b>' + blocks + '</b> 节课'
+      + '（含调课 / 停课记录与关联作业），保留日程事件。'
+      + (last ? '<br>这是唯一一个学期，不能删除。' : (isCur ? '<br>删掉之后会自动切到剩下的第一个学期。' : ''))
       + '</p></div>');
     openModal({
       title: '删除学期', sub: sem.startDate + ' 起 · ' + sem.weekCount + ' 周',
@@ -4836,11 +4836,21 @@ var AR = window.AR || (window.AR = {});
     });
   }
 
-  /** 学期改动之后：三栏重画 + 回到学期列表（弹窗动画照旧走统一接口） */
-  function finishSemesterEdit() {
+  /** 学期切换/新建/编辑/删除后的统一刷新（含周表、今日、「我的」、提醒与小组件） */
+  function afterSemesterSwitch(resetDate) {
     weekCursor = null;
+    weekDirty = true;
+    cursorDate = resetDate || new Date();
     renderToday();
     if (currentView === 'week') { renderWeek({ swap: 0 }); }
+    if (currentView === 'custom' && typeof renderCustom === 'function') { renderCustom(); }
+    try { if (AR.Reminders && AR.Reminders.sync) { AR.Reminders.sync(); } } catch (e) { }
+    try { if (AR.WidgetData && AR.WidgetData.sync) { AR.WidgetData.sync(true); } } catch (e2) { }
+  }
+
+  /** 学期改动之后：全视图重画 + 回到学期列表（弹窗动画照旧走统一接口） */
+  function finishSemesterEdit() {
+    afterSemesterSwitch();
     setTimeout(function () { openSemesterPicker(); }, 60);
   }
 
@@ -4892,10 +4902,7 @@ var AR = window.AR || (window.AR = {});
             var res = AR.Store.addSemester({ name: name, startDate: start, weekCount: weeks });
             c();
             if (!res.ok) { toast(res.message || '新建失败'); return; }
-            weekCursor = null;
-            cursorDate = U.parseDateKey(start) || new Date();
-            renderToday();
-            if (currentView === 'week') { renderWeek({ swap: 0 }); }
+            afterSemesterSwitch(U.parseDateKey(start) || new Date());
             toast('已新建并切到「' + name + '」');
           }
         }
@@ -5069,11 +5076,33 @@ var AR = window.AR || (window.AR = {});
     var grid = el('<div class="month-cal"></div>');
     var first = new Date(weekMonthCursor.getFullYear(), weekMonthCursor.getMonth(), 1);
     var start = U.addDays(first, 1 - U.weekdayOf(first));
+    var monthLast = U.addDays(start, 41);
+    var evByDay = {};
+    if (AR.Store.eventsBetween) {
+      var mEvs = AR.Store.eventsBetween(U.dateKey(start), U.dateKey(monthLast)) || [];
+      for (var mei = 0; mei < mEvs.length; mei++) {
+        var mev = mEvs[mei];
+        if (!mev || !mev.date) { continue; }
+        var meEnd = (mev.endDate && mev.endDate > mev.date) ? mev.endDate : mev.date;
+        var meCur = mev.date > U.dateKey(start) ? mev.date : U.dateKey(start);
+        var meStop = meEnd < U.dateKey(monthLast) ? meEnd : U.dateKey(monthLast);
+        var mGuard = 0;
+        var meDt = U.parseDateKey(meCur);
+        while (meDt && mGuard < 42) {
+          var mk = U.dateKey(meDt);
+          if (mk > meStop) { break; }
+          if (!evByDay[mk]) { evByDay[mk] = []; }
+          evByDay[mk].push(mev);
+          meDt = U.addDays(meDt, 1);
+          mGuard++;
+        }
+      }
+    }
     for (var i = 0; i < 42; i++) {
       var d = U.addDays(start, i);
       var inMonth = d.getMonth() === weekMonthCursor.getMonth();
       var items = AR.Schedule.dayItems(d, sem);
-      var events = AR.Store.eventsOf ? AR.Store.eventsOf(d) : [];
+      var events = AR.Store.eventsBetween ? (evByDay[U.dateKey(d)] || []) : (AR.Store.eventsOf ? AR.Store.eventsOf(d) : []);
       var cls = 'mc-cell' + (inMonth ? '' : ' out') + (U.sameDay(d, today) ? ' today' : '')
         + (U.sameDay(d, cursorDate) ? ' selected' : '');
       var cell = el('<button class="' + cls + '" type="button"><span class="mc-d">' + d.getDate() + '</span></button>');
@@ -5124,23 +5153,162 @@ var AR = window.AR || (window.AR = {});
     }
   }
 
-  /** 冲突清单弹窗（右上角按钮点开） */
+  function conflictBadgeInfo(cf) {
+    if (cf.code === 'C200') { return { cls: 'cf-badge is-conflict', txt: '时间冲突' }; }
+    if (cf.code === 'C220') { return { cls: 'cf-badge is-dup', txt: '地点冲突' }; }
+    return { cls: 'cf-badge is-dup', txt: '重复排课' };
+  }
+
+  function conflictTimeSummary(cf) {
+    var wdTxt = U.WEEKDAY_NAMES[cf.weekday] || '';
+    if (cf.isSingleDay) {
+      var dTxt = cf.dateKey ? cf.dateKey.slice(5).replace('-', '/') : '';
+      var wTxt = (cf.weeks && cf.weeks[0] > 0) ? ('第 ' + cf.weeks[0] + ' 周 ') : '';
+      return dTxt + '（' + wTxt + wdTxt + '）';
+    }
+    var ws = (cf.weeks || []).slice().sort(function (x, y) { return x - y; });
+    var wkTxt = (AR.Store && AR.Store.compressWeeks && ws.length)
+      ? ('第 ' + AR.Store.compressWeeks(ws) + ' 周')
+      : (ws.length ? ('第 ' + ws.join(',') + ' 周') : '');
+    return [wkTxt, wdTxt].filter(Boolean).join(' ');
+  }
+
+  function openConflictSideEditor(cf, side, reopenFn) {
+    var isPlainBlock = !side.overrideId && side.kind === 'normal'
+      && side.blockId && String(side.blockId).indexOf('ov_') !== 0;
+    if (isPlainBlock && AR.Panels && AR.Panels.openExistingBlockConflictModal) {
+      closeModal();
+      AR.Panels.openExistingBlockConflictModal(side.blockId, reopenFn);
+      return;
+    }
+    var sem = (cf.semesterId && AR.Store.semesterById) ? AR.Store.semesterById(cf.semesterId) : AR.Store.currentSemester();
+    var targetDate = cf.dateKey ? U.parseDateKey(cf.dateKey) : null;
+    if (targetDate && AR.Schedule && AR.Schedule.dayItems) {
+      var items = AR.Schedule.dayItems(targetDate, sem) || [];
+      var hit = null;
+      for (var i = 0; i < items.length; i++) {
+        var it = items[i];
+        var itOid = (it.override && it.override.id) || '';
+        if (side.overrideId && itOid === side.overrideId) { hit = it; break; }
+        if (!side.overrideId && it.blockId === side.blockId) { hit = it; break; }
+      }
+      if (hit) {
+        closeModal();
+        openBlockEditor(hit);
+        return;
+      }
+    }
+    var crs = side.courseId && AR.Store.courseById ? AR.Store.courseById(side.courseId) : null;
+    if (crs && AR.Panels && AR.Panels.openCourseManageModal) {
+      closeModal();
+      AR.Panels.openCourseManageModal(crs, cf.semesterId);
+    } else {
+      toast('未找到对应课程时段');
+    }
+  }
+
+  /** 冲突清单弹窗（右上角按钮点开，支持直接编辑或删除重复时段） */
   function openConflicts() {
+    var sem = AR.Store.currentSemester();
     var conflicts = AR.Schedule.conflicts();
     var box = el('<div class="conflict-list"></div>');
+    function refreshAfterEdit() {
+      renderToday();
+      if (currentView === 'week') { renderWeek({ swap: 0 }); } else { renderConflicts(); }
+      if (AR.Schedule.conflicts().length) { openConflicts(); }
+    }
     if (!conflicts.length) {
-      box.appendChild(el('<p class="muted">没有检测到时间冲突。</p>'));
+      box.appendChild(el('<div class="cf-empty"><p class="muted" style="margin:0">当前学期没有检测到时间冲突。</p></div>'));
     } else {
       for (var c = 0; c < conflicts.length; c++) {
-        box.appendChild(el('<div class="list-item ' + (conflicts[c].level === 'danger' ? 'danger' : '')
-          + '"><span class="code-badge">' + conflicts[c].code + '</span><span class="msg">'
-          + U.escapeHtml(conflicts[c].message) + '</span></div>'));
+        (function (cf) {
+          var card = el('<div class="cf-card"></div>');
+          var bi = conflictBadgeInfo(cf);
+          var head = '<div class="cf-card-head">'
+            + '<span class="' + bi.cls + '">' + bi.txt + '</span>'
+            + '<span class="cf-table">' + U.escapeHtml(conflictTimeSummary(cf)) + '</span>'
+            + (cf.isSingleDay ? '<span class="cf-time">单次调整</span>' : '')
+            + '</div>';
+          card.appendChild(el(head));
+
+          var aSub = [cf.a.periodLabel, cf.a.timeRange, cf.a.location].filter(Boolean).join(' · ');
+          var bSub = [cf.b.periodLabel, cf.b.timeRange, cf.b.location].filter(Boolean).join(' · ');
+          card.appendChild(el('<div class="cf-compare">'
+            + '<div class="cf-side">'
+            + '<div class="cf-side-main"><i class="cf-dot" style="background:' + U.escapeHtml(AR.Util.cssColor(cf.a.color)) + '"></i>'
+            + '<b>' + U.escapeHtml(cf.a.courseName) + '</b></div>'
+            + (aSub ? ('<div class="cf-side-sub">' + U.escapeHtml(aSub) + '</div>') : '')
+            + '</div>'
+            + '<div class="cf-side is-copy">'
+            + '<div class="cf-side-main"><i class="cf-dot" style="background:' + U.escapeHtml(AR.Util.cssColor(cf.b.color)) + '"></i>'
+            + '<b>' + U.escapeHtml(cf.b.courseName) + '</b></div>'
+            + (bSub ? ('<div class="cf-side-sub">' + U.escapeHtml(bSub) + '</div>') : '')
+            + '</div></div>'));
+
+          var acts = el('<div class="cf-acts"></div>');
+          var sameDup = (cf.code === 'C221' || cf.code === 'C220');
+          var btnA = el('<button class="chip-btn" type="button">' + U.escapeHtml(sameDup ? '编辑时段 1' : ('编辑 ' + cf.a.courseName)) + '</button>');
+          btnA.addEventListener('click', function () {
+            AR.Bridge.haptic('light', btnA);
+            openConflictSideEditor(cf, cf.a, refreshAfterEdit);
+          });
+          acts.appendChild(btnA);
+
+          var btnB = el('<button class="chip-btn" type="button">' + U.escapeHtml(sameDup ? '编辑时段 2' : ('编辑 ' + cf.b.courseName)) + '</button>');
+          btnB.addEventListener('click', function () {
+            AR.Bridge.haptic('light', btnB);
+            openConflictSideEditor(cf, cf.b, refreshAfterEdit);
+          });
+          acts.appendChild(btnB);
+
+          if (cf.code === 'C221' && cf.b.blockId && String(cf.b.blockId).indexOf('ov_') !== 0 && !cf.b.overrideId) {
+            var btnDel = el('<button class="chip-btn danger" type="button">删除重复时段</button>');
+            btnDel.addEventListener('click', function () {
+              AR.Bridge.haptic('warn', btnDel);
+              var delId = cf.b.blockId;
+              var opId = '';
+              if (AR.CourseEdit && AR.CourseEdit.deleteBlock) {
+                var rDel = AR.CourseEdit.deleteBlock(delId);
+                opId = (rDel && rDel.opId) || '';
+              } else if (AR.Store && AR.Store.removeBlock) {
+                AR.Store.removeBlock(delId);
+              }
+              renderToday();
+              if (currentView === 'week') { renderWeek({ swap: 0 }); } else { renderConflicts(); }
+              if (AR.Schedule.conflicts().length) { openConflicts(); } else { closeModal(); }
+              toastUndo('已删除重复时段', function () {
+                if (opId && AR.History && AR.History.undoOp) {
+                  AR.History.undoOp(opId);
+                } else if (AR.Store && AR.Store.restore) {
+                  AR.Store.restore('blocks', delId);
+                }
+                renderToday();
+                if (currentView === 'week') { renderWeek({ swap: 0 }); } else { renderConflicts(); }
+              }, 6000);
+            });
+            acts.appendChild(btnDel);
+          }
+
+          if (cf.weeks && cf.weeks.length && cf.weeks[0] > 0 && cf.weeks[0] !== weekCursor && sem) {
+            var btnJump = el('<button class="chip-btn" type="button">定位到第 ' + cf.weeks[0] + ' 周</button>');
+            btnJump.addEventListener('click', function () {
+              AR.Bridge.haptic('light', btnJump);
+              weekCursor = clampWeek(cf.weeks[0], sem);
+              closeModal();
+              renderWeek({ swap: 0 });
+            });
+            acts.appendChild(btnJump);
+          }
+          card.appendChild(acts);
+          box.appendChild(card);
+        })(conflicts[c]);
       }
     }
     openModal({
       title: '冲突检测',
-      sub: conflicts.length ? ('共 ' + conflicts.length + ' 处') : '一切正常',
+      sub: conflicts.length ? ((sem ? (sem.name + ' · ') : '') + '共 ' + conflicts.length + ' 处') : '一切正常',
       body: box,
+      fixed: true,
       actions: [{ label: '知道了', kind: 'primary', onClick: function (close) { close(); } }]
     });
   }
@@ -5206,7 +5374,9 @@ var AR = window.AR || (window.AR = {});
     var maxUsed = 0, weekTotal = 0, weekendTotal = 0;
     var dayItems = [];
     for (var d = 1; d <= 7; d++) {
-      var its = AR.Schedule.weekItems(weekNo, d);
+      var its = (opts.preWeekItems && Array.isArray(opts.preWeekItems[d - 1]))
+        ? opts.preWeekItems[d - 1]
+        : AR.Schedule.weekItems(weekNo, d);
       dayItems[d - 1] = its;
       weekTotal += its.length;
       if (d > 5) { weekendTotal += its.length; }
@@ -5748,7 +5918,9 @@ var AR = window.AR || (window.AR = {});
       }
     })();
     if (!node.__total) {
-      var hasAnyCourse = (S.courses || []).some(function (c) { return c && !c.deletedAt; });
+      var hasAnyCourse = (S.courses || []).some(function (c) {
+        return c && !c.deletedAt && (!sem || !c.semesterId || c.semesterId === sem.id);
+      });
       if (!hasAnyCourse) {
         var empW = el('<div class="empty" style="padding:18px"><div class="t">还没有导入课表</div>'
           + '<div class="muted">导入已有课表，或手动添加第一节课</div>'
@@ -7956,16 +8128,8 @@ var AR = window.AR || (window.AR = {});
     return true;
   }
 
-  function closeAllModals() {
-    while (modalStack.length > 1) {
-      var under = modalStack.shift();
-      disposeModalEntry(under);
-    }
-    if (modalStack.length === 1) { closeModal(); }
-  }
-
   /**
-   * v0.4.0：统一的危险操作二次确认。
+   * 统一的危险操作二次确认。
    *   confirmDanger({ title, sub, text, okLabel, hold, closeParent, onOk })
    * hold 传毫秒数时，确认按钮变成「按住 N 秒」（进度条）——
    * 用于不可逆 / 敏感对象（星标日程删除等）。onOk 只在真正确认后调用。
@@ -8068,14 +8232,7 @@ var AR = window.AR || (window.AR = {});
 
   /** "张三、李四，王五" → ["张三","李四","王五"] */
   function splitTeacherNames(s) {
-    if (AR.Store && AR.Store.splitTeacherNames) { return AR.Store.splitTeacherNames(s); }
-    var parts = String(s == null ? '' : s).replace(/[，,、;；/|]+/g, '|').split('|');
-    var out = [], seen = {};
-    for (var i = 0; i < parts.length; i++) {
-      var v = parts[i].trim();
-      if (v && !seen[v]) { seen[v] = true; out.push(v); }
-    }
-    return out;
+    return AR.Store.splitTeacherNames(s);
   }
 
   /**
@@ -15157,7 +15314,6 @@ var AR = window.AR || (window.AR = {});
     openTypeManage: openTypeManage,
     confirmDanger: confirmDanger,
     closeModal: closeModal,
-    closeAllModals: closeAllModals,
     wrapAccordion: wrapAccordion,
     animateAccordion: animateAccordion,
     toastUndo: toastUndo,

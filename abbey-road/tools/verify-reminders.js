@@ -482,7 +482,7 @@ runAsyncChecks().then(() => {
   }
 
   {
-    // N48 upcomingImportant 排除 >14 天陈年逾期且明天考试不被挤掉
+    // N48 upcomingImportant 统一不限天数纳入逾期项（最多 8 条逾期、总上限 16），且明天考试排首位不被挤掉
     const env = makeEnv({ noCourses: true });
     const st = env.S.get();
     st.settings.notifications.smart = Object.assign(env.S.notifSmart(), { radarDays: 30 });
@@ -493,9 +493,12 @@ runAsyncChecks().then(() => {
     st.events.push({ id: 'tmr_exam', title: '高数期末', date: dateKey(addDays(BASE_T, 1)), start: '09:00', type: 'exam' });
     env.S.save(true);
     const imp = env.R.upcomingImportant(BASE_T);
-    ok('N48 30 天雷达过滤陈年逾期且明天考试排首位',
-      imp.length > 0 && imp[0].id === 'tmr_exam' && !imp.some((x) => String(x.id).indexOf('old_hw_') === 0) && imp.some((x) => x.id === 'recent_hw' && x.overdue === true),
-      JSON.stringify(imp.map((x) => x.id + ':' + x.daysLeft)));
+    const overCount = imp.filter((x) => x.overdue).length;
+    ok('N48 30 天雷达不限天数纳入逾期（最多 8 条、总上限 16）且明天考试排首位不被挤掉',
+      imp.length > 0 && imp.length <= 16 && overCount === 8 && imp[0].id === 'tmr_exam'
+      && imp.some((x) => x.id === 'recent_hw' && x.overdue === true)
+      && imp.some((x) => String(x.id).indexOf('old_hw_') === 0 && x.overdue === true),
+      JSON.stringify({ len: imp.length, overCount, ids: imp.map((x) => x.id + ':' + x.daysLeft) }));
   }
 
   {
@@ -938,6 +941,21 @@ runAsyncChecks().then(() => {
         return { env, tomKey };
       }
 
+      function mainAckWithoutEvents(envObj, tomKey) {
+        const nearMax = Date.now() + 48 * 3600000;
+        const out = [{ sourceKey: 'course:c_math:' + tomKey + ':b1', at: tomKey + ' 09:30', channel: 'class', title: '高数', text: '10:00 101', target: 'course:c_math' }];
+        const built = envObj.R.build(new Date());
+        for (const it of built) {
+          if (it.atMs <= nearMax && String(it.sourceKey || '').indexOf('hw:') === 0) {
+            const d = new Date(it.atMs);
+            const p2 = (n) => (n < 10 ? '0' + n : String(n));
+            const atStr = d.getFullYear() + '-' + p2(d.getMonth() + 1) + '-' + p2(d.getDate()) + ' ' + p2(d.getHours()) + ':' + p2(d.getMinutes());
+            out.push({ sourceKey: it.sourceKey, at: atStr, channel: 'daily', title: '高数作业', text: '记得写', target: it.target });
+          }
+        }
+        return out;
+      }
+
       // 场景 A：第 1 轮补全补回 ev_keep + 显式 skipByPref 跳过 ev_skip
       const a = makePatchEnv();
       let callsA = 0;
@@ -948,10 +966,7 @@ runAsyncChecks().then(() => {
         completeText: (_sys, userJson) => {
           callsA++;
           if (callsA === 1) {
-            return Promise.resolve(JSON.stringify([
-              { sourceKey: 'course:c_math:' + a.tomKey + ':b1', at: a.tomKey + ' 09:30', channel: 'class', title: '高数', text: '10:00 101', target: 'course:c_math' },
-              { sourceKey: 'hw:hw_m:' + a.tomKey, at: a.tomKey + ' 18:00', channel: 'daily', title: '高数作业', text: '记得写', target: 'hw:hw_m' }
-            ]));
+            return Promise.resolve(JSON.stringify(mainAckWithoutEvents(a.env, a.tomKey)));
           }
           patchPayloadA = JSON.parse(userJson);
           return Promise.resolve(JSON.stringify([
@@ -974,9 +989,7 @@ runAsyncChecks().then(() => {
         completeText: () => {
           callsB++;
           if (callsB === 1) {
-            return Promise.resolve(JSON.stringify([
-              { sourceKey: 'course:c_math:' + b.tomKey + ':b1', at: b.tomKey + ' 09:30', channel: 'class', title: '高数', text: '10:00 101', target: 'course:c_math' }
-            ]));
+            return Promise.resolve(JSON.stringify(mainAckWithoutEvents(b.env, b.tomKey)));
           }
           return Promise.reject(new Error('network error'));
         }
@@ -994,9 +1007,7 @@ runAsyncChecks().then(() => {
         completeText: () => {
           callsC++;
           if (callsC === 1) {
-            return Promise.resolve(JSON.stringify([
-              { sourceKey: 'course:c_math:' + c.tomKey + ':b1', at: c.tomKey + ' 09:30', channel: 'class', title: '高数', text: '10:00 101', target: 'course:c_math' }
-            ]));
+            return Promise.resolve(JSON.stringify(mainAckWithoutEvents(c.env, c.tomKey)));
           }
           return Promise.resolve('[]');
         }
@@ -1130,6 +1141,254 @@ runAsyncChecks().then(() => {
         JSON.stringify({
           r1, r2, callsPre, clsCh: clsLocked && clsLocked.channel,
           rEP, epLen: itemsEP.length, rAS, asEffLen: effAS.length, fg1, fg2
+        }));
+    }
+
+    // N64: 三类逾期不限天数纳入重点提醒 + 逾期汇总必保补全 + 独立日程不避忙 + Prompt 跨天倒计时约束
+    {
+      const env = makeEnv({ noCourses: true });
+      const tomKey = dateKey(addDays(new Date(), 1));
+      const old40 = dateKey(addDays(new Date(), -40));
+      setDaily(env, { times: [], eventReminders: true, quietEnabled: true, quietStart: '00:00', quietEnd: '07:00' });
+      const st = env.S.get();
+      st.settings.notifications.enabled = true;
+      st.settings.notifications.smart = Object.assign(env.S.notifSmart(), { mode: 'full', freedom: 'standard', prefText: '' });
+      env.AR.Schedule.dayItems = (day) => dateKey(day) === tomKey
+        ? [{ blockId: 'b_sg', courseId: 'c_sg', start: '18:00', end: '19:35', displayName: '史纲', location: { raw: '306' }, course: { id: 'c_sg', name: '史纲' } }]
+        : [];
+      st.events = [
+        { id: 'ev_past40', title: '过期40天普通日程', date: old40, type: 'other' },
+        { id: 'ev_past_arch', title: '已归档过期日程', date: old40, type: 'other', archived: true },
+        { id: 'ev_ark', title: '终末地前瞻', date: tomKey, place: 'Bilibili', note: '19:30开播' }
+      ];
+      st.tasks = [
+        { id: 'hw_past40', text: '过期40天作业', date: old40, due: old40, done: false }
+      ];
+      const tdPast = env.S.todoUpsert({ text: '过期40天任务', due: old40, cadence: { type: 'daily', times: 1 } });
+      env.S.save(true);
+
+      const imp = env.R.upcomingImportant(new Date());
+      const pv = env.R.previewAiContext(new Date());
+
+      // 场景 A：主请求漏全部逾期项 → 触发 overdue:summary 补全；且独立日程 ev_ark 排在课中 19:00 不被顺延，普通 proactive 撞课仍顺延
+      let callsA = 0;
+      let patchMissingA = [];
+      env.AR.Vision = {
+        isTextConfigured: () => true,
+        getConfig: () => ({ model: 'm' }),
+        completeText: (_sys, userJson) => {
+          callsA++;
+          if (callsA === 1) {
+            return Promise.resolve(JSON.stringify([
+              { sourceKey: 'course:c_sg:' + tomKey + ':b_sg', at: tomKey + ' 17:30', channel: 'class', title: '史纲', text: '18:00', target: 'course:c_sg' },
+              { sourceKey: 'event:ev_ark:' + tomKey, at: tomKey + ' 19:00', channel: 'daily', title: '30分钟后·终末地', text: '19:30开播', target: 'event:ev_ark' },
+              { sourceKey: 'proactive:busy-test', at: tomKey + ' 18:30', channel: 'daily', title: '撞课主动', text: '应顺延至19:40', target: 'view:today' }
+            ]));
+          }
+          patchMissingA = (JSON.parse(userJson).missingItems || []).map((x) => x.sourceKey);
+          return Promise.resolve(JSON.stringify([
+            { sourceKey: 'overdue:summary', at: tomKey + ' 10:00', channel: 'daily', title: '逾期清账', text: '过期40天日程等3项', target: 'view:custom' }
+          ]));
+        }
+      };
+      const resA = await env.R.refreshAi({ force: true });
+      const itemsA = JSON.parse(env.store['allegro.reminders.aiCache.v1'] || '{"items":[]}').items;
+      const arkA = itemsA.filter((x) => x.sourceKey === 'event:ev_ark:' + tomKey)[0];
+      const proA = itemsA.filter((x) => x.sourceKey === 'proactive:busy-test')[0];
+      const arkD = arkA ? new Date(arkA.atMs) : null;
+      const proD = proA ? new Date(proA.atMs) : null;
+
+      // 场景 B：主请求已给 proactive:overdue 合并提醒 → 不重复触发补全
+      let callsB = 0;
+      env.AR.Vision = {
+        isTextConfigured: () => true,
+        getConfig: () => ({ model: 'm' }),
+        completeText: () => {
+          callsB++;
+          return Promise.resolve(JSON.stringify([
+            { sourceKey: 'course:c_sg:' + tomKey + ':b_sg', at: tomKey + ' 17:30', channel: 'class', title: '史纲', text: '18:00', target: 'course:c_sg' },
+            { sourceKey: 'event:ev_ark:' + tomKey, at: tomKey + ' 19:00', channel: 'daily', title: '30分钟后·终末地', text: '19:30开播', target: 'event:ev_ark' },
+            { sourceKey: 'proactive:overdue-clean', at: tomKey + ' 10:00', channel: 'daily', title: '清理逾期', text: '3项', target: 'view:custom' }
+          ]));
+        }
+      };
+      const resB = await env.R.refreshAi({ force: true });
+
+      ok('N64 三类逾期不限天数进 importantItems、overdue:summary 必保补全、独立日程不避忙而主动项避忙、跨天倒计时 Prompt 生效',
+        imp.some((x) => x.id === 'ev_past40' && x.overdue === true)
+        && !imp.some((x) => x.id === 'ev_past_arch')
+        && imp.some((x) => x.id === 'hw_past40' && x.overdue === true)
+        && imp.some((x) => x.id === tdPast.id && x.overdue === true)
+        && pv.systemPrompt.indexOf('重算剩余天数') >= 0
+        && pv.systemPrompt.indexOf('overdue:true') >= 0
+        && resA.ok && callsA === 2 && patchMissingA.indexOf('overdue:summary') >= 0
+        && !!arkD && arkD.getHours() === 19 && arkD.getMinutes() === 0
+        && !!proD && proD.getHours() === 19 && proD.getMinutes() === 40
+        && resB.ok && callsB === 1 && resB.patchRounds === 0,
+        JSON.stringify({
+          impIds: imp.map((x) => x.id),
+          callsA, patchMissingA,
+          arkAt: arkD && (arkD.getHours() + ':' + arkD.getMinutes()),
+          proAt: proD && (proD.getHours() + ':' + proD.getMinutes()),
+          callsB, resB
+        }));
+    }
+
+    // N65: v2 职责重构契约（AI视图去daysLeft/日历对照/全天flexible+内联note/课前作业绝对截止日/proactive消歧/跳过<30分课间夹缝）
+    {
+      const env = makeEnv({ noCourses: true });
+      const midDay = new Date(BASE_T.getFullYear(), BASE_T.getMonth(), BASE_T.getDate(), 13, 30, 0);
+      const todayKey = dateKey(midDay);
+      const tomKey = dateKey(addDays(midDay, 1));
+      const old40 = dateKey(addDays(midDay, -40));
+      setDaily(env, { times: [], eventReminders: true, quietEnabled: true, quietStart: '23:00', quietEnd: '07:30' });
+      const st = env.S.get();
+      st.settings.notifications.enabled = true;
+      st.settings.notifications.smart = Object.assign(env.S.notifSmart(), { mode: 'full', freedom: 'standard', prefText: '' });
+      st.semesters = [{
+        id: 's1', name: '2026秋', startDate: '2026-09-07', weekCount: 18,
+        holidays: [{ date: tomKey, name: '模拟假' }],
+        keyDates: [{ id: 'kd1', title: '模拟考试周', type: 'exam', date: dateKey(addDays(midDay, 3)) }]
+      }];
+      st.settings.schedule = Object.assign(st.settings.schedule || {}, { currentSemesterId: 's1' });
+      st.courses = [
+        { id: 'c_sg', name: '史纲', colorKey: 'blue', teacherIds: [], note: '课前带教材' },
+        { id: 'c_en', name: '英语', colorKey: 'green', teacherIds: [] }
+      ];
+      env.AR.Schedule.dayItems = (day) => {
+        if (dateKey(day) === todayKey) {
+          return [
+            { blockId: 'b1', courseId: 'c_sg', start: '14:00', end: '15:35', displayName: '史纲', location: { raw: '306' }, course: st.courses[0], note: '讲第四章' },
+            { blockId: 'b2', courseId: 'c_en', start: '15:50', end: '17:25', displayName: '英语', location: { raw: '102' }, course: st.courses[1] }
+          ];
+        }
+        return [];
+      };
+      st.events = [
+        { id: 'ev_ark', title: '终末地前瞻', date: tomKey, type: 'other', place: 'Bilibili', note: '19:30开播，提前30分钟' },
+        { id: 'ev_od', title: '过期40天旧日程', date: old40, type: 'other' }
+      ];
+      st.tasks = [
+        { id: 'hw_sg', text: '读书笔记', courseId: 'c_sg', date: todayKey, due: tomKey, done: false }
+      ];
+      env.S.save(true);
+
+      // 1) AI 数据契约校验
+      const impRaw = env.R.upcomingImportant(midDay);
+      const pvFull = env.R.previewAiContext(midDay);
+      const arkNearFull = (pvFull.payload.nearItems || []).filter((x) => x.sourceKey === 'event:ev_ark:' + tomKey)[0];
+      const sgNear = (pvFull.payload.nearItems || []).filter((x) => x.sourceKey === 'course:c_sg:' + todayKey + ':b1')[0];
+      const impHasDaysLeft = (pvFull.payload.importantItems || []).some((x) => Object.prototype.hasOwnProperty.call(x, 'daysLeft'));
+      const impAllHaveLabel = (pvFull.payload.importantItems || []).every((x) => !x.date || !!x.dateLabel);
+      const semHols = (pvFull.payload.context.semester && pvFull.payload.context.semester.upcomingHolidays) || [];
+      const semKds = (pvFull.payload.context.semester && pvFull.payload.context.semester.upcomingKeyDates) || [];
+      const semNoDaysLeft = semHols.concat(semKds).every((x) => !Object.prototype.hasOwnProperty.call(x, 'daysLeft') && !!x.dateLabel);
+      const tomMd = tomKey.slice(5, 10);
+
+      st.settings.notifications.smart = Object.assign(env.S.notifSmart(), { mode: 'anchor' });
+      env.S.save(true);
+      const pvAnchor = env.R.previewAiContext(midDay);
+      const arkNearAnchor = (pvAnchor.payload.nearItems || []).filter((x) => x.sourceKey === 'event:ev_ark:' + tomKey)[0];
+
+      // 2) proactive:* 消歧 + 非 proactive 严格去重 + 舒适空档跳过 15 分钟课间夹缝 + overdue:summary 天数准确
+      const envRun = makeEnv({ noCourses: true });
+      const rNow = new Date();
+      const rTodayK = dateKey(rNow);
+      const rTomK = dateKey(addDays(rNow, 1));
+      const rOld40 = dateKey(addDays(rNow, -40));
+      setDaily(envRun, { times: [], eventReminders: true, quietEnabled: true, quietStart: '00:00', quietEnd: '07:00' });
+      const stR = envRun.S.get();
+      stR.settings.notifications.enabled = true;
+      stR.settings.notifications.smart = Object.assign(envRun.S.notifSmart(), { mode: 'full', freedom: 'standard', prefText: '' });
+      envRun.AR.Schedule.dayItems = (day) => {
+        if (dateKey(day) === rTomK) {
+          return [
+            { blockId: 'b1', courseId: 'c_sg', start: '14:00', end: '15:35', displayName: '史纲', location: { raw: '306' }, course: { id: 'c_sg', name: '史纲' } },
+            { blockId: 'b2', courseId: 'c_en', start: '15:50', end: '17:25', displayName: '英语', location: { raw: '102' }, course: { id: 'c_en', name: '英语' } }
+          ];
+        }
+        return [];
+      };
+      stR.events = [
+        { id: 'ev_ark', title: '终末地前瞻', date: rTomK, place: 'Bilibili', note: '19:30开播' },
+        { id: 'ev_od', title: '过期40天旧日程', date: rOld40, type: 'other' }
+      ];
+      envRun.S.save(true);
+
+      let callsRun = 0;
+      envRun.AR.Vision = {
+        isTextConfigured: () => true,
+        getConfig: () => ({ model: 'm' }),
+        completeText: () => {
+          callsRun++;
+          return Promise.resolve(JSON.stringify([
+            { sourceKey: 'course:c_sg:' + rTomK + ':b1', at: rTomK + ' 13:45', channel: 'class', title: '史纲1', text: '正课', target: 'course:c_sg' },
+            { sourceKey: 'course:c_sg:' + rTomK + ':b1', at: rTomK + ' 13:50', channel: 'class', title: '史纲2重复', text: '应丢弃', target: 'course:c_sg' },
+            { sourceKey: 'course:c_en:' + rTomK + ':b2', at: rTomK + ' 15:35', channel: 'class', title: '英语', text: '正课', target: 'course:c_en' },
+            { sourceKey: 'event:ev_ark:' + rTomK, at: rTomK + ' 14:30', channel: 'daily', title: '终末地', text: '课中不避忙', target: 'event:ev_ark' },
+            { sourceKey: 'proactive:overdue', at: rTomK + ' 10:00', channel: 'daily', title: '逾期第一批', text: '清理旧日程A', target: 'view:today' },
+            { sourceKey: 'proactive:overdue', at: rTomK + ' 10:20', channel: 'daily', title: '逾期太近重复', text: '应丢弃B', target: 'view:today' },
+            { sourceKey: 'proactive:overdue', at: rTomK + ' 14:30', channel: 'daily', title: '逾期第二批', text: '撞课应跳过15分钟夹缝到17:30', target: 'view:today' },
+            { sourceKey: 'proactive:unshifted', at: rTomK + ' 15:40', channel: 'daily', title: '未撞忙夹缝项', text: '原排15:40不额外挪动', target: 'view:today' }
+          ]));
+        }
+      };
+      const resRun = await envRun.R.refreshAi({ force: true });
+      const itemsRun = JSON.parse(envRun.store['allegro.reminders.aiCache.v1'] || '{"items":[]}').items;
+      const odItems = itemsRun.filter((x) => x.sourceKey === 'proactive:overdue' || x.sourceKey.indexOf('proactive:overdue#') === 0);
+      const od2 = itemsRun.filter((x) => x.sourceKey === 'proactive:overdue#2')[0];
+      const od2D = od2 ? new Date(od2.atMs) : null;
+      const sgItems = itemsRun.filter((x) => x.sourceKey === 'course:c_sg:' + rTomK + ':b1');
+      const unshift = itemsRun.filter((x) => x.sourceKey === 'proactive:unshifted')[0];
+      const unshiftD = unshift ? new Date(unshift.atMs) : null;
+      const arkR = itemsRun.filter((x) => x.sourceKey === 'event:ev_ark:' + rTomK)[0];
+      const arkRD = arkR ? new Date(arkR.atMs) : null;
+
+      // 3) 验证 rawImportant 保留天数：AI 漏掉逾期时，overdue:summary 正文仍精确包含「已过40天」
+      let patchSummaryText = '';
+      let callsOd = 0;
+      envRun.AR.Vision = {
+        isTextConfigured: () => true,
+        getConfig: () => ({ model: 'm' }),
+        completeText: (_s, uJson) => {
+          callsOd++;
+          if (callsOd === 1) {
+            return Promise.resolve(JSON.stringify([
+              { sourceKey: 'course:c_sg:' + rTomK + ':b1', at: rTomK + ' 13:45', channel: 'class', title: '史纲', text: '正课', target: 'course:c_sg' },
+              { sourceKey: 'course:c_en:' + rTomK + ':b2', at: rTomK + ' 15:35', channel: 'class', title: '英语', text: '正课', target: 'course:c_en' },
+              { sourceKey: 'event:ev_ark:' + rTomK, at: rTomK + ' 19:00', channel: 'daily', title: '终末地', text: '19:30开播', target: 'event:ev_ark' }
+            ]));
+          }
+          const miss = JSON.parse(uJson).missingItems || [];
+          const odM = miss.filter((m) => m.sourceKey === 'overdue:summary')[0];
+          patchSummaryText = odM ? odM.text : '';
+          return Promise.resolve('[]');
+        }
+      };
+      const resOd = await envRun.R.refreshAi({ force: true });
+
+      ok('N65 AI去daysLeft/日历对照/全天flexible+内联note/课前作业截止日/proactive消歧/跳过<30分夹缝/overdue:summary天数保留',
+        impRaw.some((x) => typeof x.daysLeft === 'number')
+        && !impHasDaysLeft && impAllHaveLabel && semNoDaysLeft
+        && pvFull.payload.calendar && pvFull.payload.calendar.today && pvFull.payload.calendar.tomorrow && pvFull.payload.calendar.dayAfter
+        && !!arkNearFull && arkNearFull.flexible === true && !arkNearFull.suggestedAt && arkNearFull.date === tomKey && arkNearFull.note.indexOf('19:30开播') >= 0
+        && !!arkNearAnchor && !!arkNearAnchor.suggestedAt && !arkNearAnchor.flexible
+        && !!sgNear && sgNear.text.indexOf(tomMd + '截止') >= 0 && sgNear.note && sgNear.note.indexOf('课前带教材') >= 0
+        && resRun.ok && callsRun === 1
+        && odItems.length === 2 && !!od2 && !!od2D && od2D.getHours() === 17 && od2D.getMinutes() === 30
+        && sgItems.length === 1 && sgItems[0].title === '史纲1'
+        && !!unshift && !!unshiftD && unshiftD.getHours() === 15 && unshiftD.getMinutes() === 40
+        && !!arkR && !!arkRD && arkRD.getHours() === 14 && arkRD.getMinutes() === 30
+        && resOd.ok && patchSummaryText.indexOf('已过40天') >= 0,
+        JSON.stringify({
+          impHasDaysLeft, impAllHaveLabel, semNoDaysLeft,
+          arkNearFull, arkNearAnchor, sgNear: sgNear && { text: sgNear.text, note: sgNear.note },
+          odItems: odItems.map((x) => x.sourceKey),
+          od2At: od2D && (od2D.getHours() + ':' + od2D.getMinutes()),
+          sgLen: sgItems.length,
+          unshiftAt: unshiftD && (unshiftD.getHours() + ':' + unshiftD.getMinutes()),
+          arkRAt: arkRD && (arkRD.getHours() + ':' + arkRD.getMinutes()),
+          patchSummaryText
         }));
     }
   })();
