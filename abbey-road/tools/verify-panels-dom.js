@@ -616,6 +616,39 @@ async function testCloudPanel() {
       && textOf(adjCard).indexOf('调课') >= 0,
       JSON.stringify({ stats, toggle: adjToggle && textOf(adjToggle) }));
   }
+
+  /* ══ 7. 提醒「更多设置 → 高级设置」：自由度与主动新增上限（P23） ══ */
+  {
+    const envAi = bootPanels({ platform: 'windows' });
+    envAi.AR.Vision = Object.assign(envAi.AR.Vision || {}, {
+      isEnabled: () => true,
+      isTextConfigured: () => true,
+      getConfig: () => ({ model: 'm', presetId: 'deepseek' }),
+      presetById: () => ({ name: 'DeepSeek' })
+    });
+    envAi.AR.Reminders = Object.assign(envAi.AR.Reminders || {}, {
+      getActiveSoulMd: () => '',
+      getActiveContextMd: () => '',
+      PRESET_DOCS: { natural: { soul: '' } }
+    });
+    envAi.AR.Panels.renderSettings();
+    envAi.dom.document.querySelector('#set-notify .set-cat-head').click();
+    const moreEntry = envAi.dom.document.getElementById('notifMoreEntry');
+    if (moreEntry) { moreEntry.click(); }
+    const txt = textOf(envAi.dom.grid);
+    const frSeg = envAi.dom.grid.querySelector('[data-segkey="ntf-freedom"]');
+    const plSeg = envAi.dom.grid.querySelector('[data-segkey="ntf-proactive"]');
+    const freeBtn = frSeg && frSeg.querySelector('[data-val="free"]');
+    const lim3Btn = plSeg && plSeg.querySelector('[data-val="3"]');
+    if (freeBtn) { freeBtn.click(); }
+    if (lim3Btn) { lim3Btn.click(); }
+    const saved = envAi.AR.Store.notifSmart();
+    ok('P23 更多设置渲染「高级设置」卡片且自由度/主动新增上限分段回写配置',
+      txt.indexOf('高级设置') >= 0 && txt.indexOf('AI 进阶') < 0
+      && !!frSeg && !!plSeg
+      && saved.freedom === 'free' && saved.proactiveLimit === 3,
+      JSON.stringify({ hasTitle: txt.indexOf('高级设置') >= 0, saved: { freedom: saved.freedom, proactiveLimit: saved.proactiveLimit } }));
+  }
 }
 
 testCloudPanel().then(() => {

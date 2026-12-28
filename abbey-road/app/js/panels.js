@@ -7482,7 +7482,8 @@ function renderLongTaskList(host) {
     var maxTimes = (reminders && reminders.MAX_DAILY_TIMES) || 4;
     var dl = AR.Store.notifDaily();
     var sm = AR.Store.notifSmart ? AR.Store.notifSmart() : {
-      aiEnabled: true, mode: 'full', tone: 'natural', lastPreset: 'natural',
+      aiEnabled: true, mode: 'full', freedom: 'standard', proactiveLimit: 2,
+      tone: 'natural', lastPreset: 'natural',
       prefText: '', soulMd: '', contextMd: '', refreshPolicy: 'onChange', thinkingLevel: 'auto',
       nearHours: 48, radarDays: 30, radarExam: true, radarLongTask: true, relayDays: 7,
       mergeConsec: true, mergeWinMin: 15, antiRepeatKeep: 5,
@@ -7547,10 +7548,10 @@ function renderLongTaskList(host) {
       if (resetPresetBtn) { resetPresetBtn.hidden = !showCustom; }
     }
 
-    /* ── 卡片 1：AI 进阶（仅开启 AI 接口时显示） ── */
+    /* ── 卡片 1：高级设置（仅开启 AI 接口时显示） ── */
     if (aiAvailable) {
       var aiAdvCard = el('<div class="ntf-card"></div>');
-      aiAdvCard.appendChild(el('<div class="ntf-head"><span class="ntf-card-title">AI 进阶</span></div>'));
+      aiAdvCard.appendChild(el('<div class="ntf-head"><span class="ntf-card-title">高级设置</span></div>'));
 
       var docHead = el('<div class="ntf-head" style="margin-top:12px"><span class="field-label" style="margin:0">写法与作息</span></div>');
       var docBtns = el('<div class="row gap" style="flex-wrap:nowrap"></div>');
@@ -7690,6 +7691,28 @@ function renderLongTaskList(host) {
         { v: 'high', t: '高' }
       ], sm.thinkingLevel || 'auto', 'ntf-think', function (v) {
         writeSmart({ thinkingLevel: v });
+      }));
+
+      aiAdvCard.appendChild(el('<div class="field-label" style="margin-top:16px">自由度</div>'));
+      aiAdvCard.appendChild(el('<p class="muted" style="margin:2px 0 6px;font-size:12px">标准：正课、考试与标星日程保底；自由：全面自主编排</p>'));
+      aiAdvCard.appendChild(makeSeg([
+        { v: 'standard', t: '标准' },
+        { v: 'free', t: '自由' }
+      ], sm.freedom === 'free' ? 'free' : 'standard', 'ntf-freedom', function (v) {
+        writeSmart({ freedom: v });
+      }));
+
+      aiAdvCard.appendChild(el('<div class="field-label" style="margin-top:16px">主动新增上限</div>'));
+      aiAdvCard.appendChild(el('<p class="muted" style="margin:2px 0 6px;font-size:12px">仅自动安排模式生效，0 表示不主动新增</p>'));
+      var initPl = (sm.proactiveLimit === 0 || sm.proactiveLimit === '0') ? 0 : (Number(sm.proactiveLimit) || 2);
+      aiAdvCard.appendChild(makeSeg([
+        { v: 0, t: '0' },
+        { v: 1, t: '1' },
+        { v: 2, t: '2' },
+        { v: 3, t: '3' },
+        { v: 5, t: '5' }
+      ], initPl, 'ntf-proactive', function (v) {
+        writeSmart({ proactiveLimit: Number(v) });
       }));
 
       var ctxHead = el('<div class="ntf-head" style="margin-top:16px"><span class="field-label" style="margin:0">传给 AI 的上下文</span></div>');

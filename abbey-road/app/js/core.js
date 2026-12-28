@@ -1687,9 +1687,14 @@ function todoLongList() { return todoDailyList(); }
     if (mw !== 0 && mw !== 15 && mw !== 30) { mw = 15; }
     var ar = (m.antiRepeatKeep === 0 || m.antiRepeatKeep === '0') ? 0 : Number(m.antiRepeatKeep);
     if (ar !== 0 && ar !== 5 && ar !== 10) { ar = 5; }
+    var pl = (m.proactiveLimit === 0 || m.proactiveLimit === '0') ? 0 : Number(m.proactiveLimit);
+    if (pl !== 0 && pl !== 1 && pl !== 2 && pl !== 3 && pl !== 5) { pl = 2; }
+    var fr = (m.freedom === 'free') ? 'free' : 'standard';
     return {
       aiEnabled: m.aiEnabled !== false,
       mode: m.mode === 'anchor' ? 'anchor' : 'full',
+      freedom: fr,
+      proactiveLimit: pl,
       tone: tone,
       lastPreset: lastPreset,
       prefText: String(m.prefText || ''),

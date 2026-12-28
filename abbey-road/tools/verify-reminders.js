@@ -683,13 +683,15 @@ runAsyncChecks().then(() => {
       ok('N56b 修改课程备注触发哈希变化并刷新', rNote.ok && !rNote.cached && hashes[0] !== hashes[1], JSON.stringify({ rNote, hashes }));
     }
 
-    // N57: 客户端硬拦截（丢弃静音课/已达标任务、主动新增上限 1 条、撞上静音课的 daily 自动顺延 +5m）
+    // N57: 客户端硬拦截（丢弃静音课/已达标任务、主动上限默认 2 条并支持 0/3、撞上静音课的 daily 自动顺延 +5m）
     {
       const env = makeEnv({ noCourses: true });
       setDaily(env, { times: ['21:00'], quietEnabled: true, quietStart: '23:00', quietEnd: '07:30' });
       const st = env.S.get();
       st.settings.notifications.enabled = true;
       st.settings.notifications.smart = Object.assign(env.S.notifSmart(), { mode: 'full' });
+      const defLimit = env.S.notifSmart().proactiveLimit;
+      const defFreedom = env.S.notifSmart().freedom;
       env.AR.Schedule.dayItems = () => [{ blockId: 'bm', courseId: 'c_mute', start: '14:00', end: '15:30', displayName: '静音课', location: { raw: '操场' }, course: { id: 'c_mute', name: '静音课' } }];
       env.S.notifOverrides().courses['c_mute'] = { leadMin: -1 };
       const doneId = env.S.todoUpsert({ text: '已满任务', goal: { target: 2, unit: '次' }, cadence: { type: 'unlimited' } }).id;
@@ -702,16 +704,80 @@ runAsyncChecks().then(() => {
           { sourceKey: 'course:c_mute:' + KEY_T + ':bm', at: KEY_T + ' 13:45', channel: 'class', title: '静音课', text: '不该出现', target: 'course:c_mute' },
           { sourceKey: 'taskown:' + doneId + ':' + KEY_T + ':1000', at: KEY_T + ' 10:00', channel: 'daily', title: '已满', text: '不该出现', target: 'task:' + doneId },
           { sourceKey: 'proactive-1', at: KEY_T + ' 14:30', channel: 'daily', title: '撞课主动1', text: '应顺延至15:35', target: 'view:today' },
-          { sourceKey: 'proactive-2', at: KEY_T + ' 16:00', channel: 'daily', title: '主动2', text: '超上限应丢弃', target: 'view:today' }
+          { sourceKey: 'proactive-2', at: KEY_T + ' 16:00', channel: 'daily', title: '主动2', text: '默认上限2应放行', target: 'view:today' },
+          { sourceKey: 'proactive-3', at: KEY_T + ' 17:00', channel: 'daily', title: '主动3', text: '超默认上限2应丢弃', target: 'view:today' }
         ]))
       };
       const res = await env.R.refreshAi({ force: true });
       const items = JSON.parse(env.store['allegro.reminders.aiCache.v1'] || '{"items":[]}').items;
       const p1 = items.filter((x) => x.sourceKey === 'proactive-1')[0];
+      const p2 = items.filter((x) => x.sourceKey === 'proactive-2')[0];
       const p1Date = p1 ? new Date(p1.atMs) : null;
-      ok('N57 客户端硬拦截：丢弃静音/已达标、主动上限 1 条、撞上静音课顺延至 15:35',
-        res.ok && items.length === 1 && !!p1 && p1Date.getHours() === 15 && p1Date.getMinutes() === 35,
-        JSON.stringify({ res, items }));
+      ok('N57a 客户端硬拦截：默认 standard/上限2，丢弃静音/已达标/第3条主动，撞课顺延至 15:35',
+        defLimit === 2 && defFreedom === 'standard'
+        && res.ok && items.length === 2 && !!p1 && !!p2 && p1Date.getHours() === 15 && p1Date.getMinutes() === 35,
+        JSON.stringify({ defLimit, defFreedom, res, items }));
+
+      // 上限设为 0 → 全部主动新增被丢弃
+      st.settings.notifications.smart = Object.assign(env.S.notifSmart(), { proactiveLimit: 0 });
+      await env.R.refreshAi({ force: true });
+      const items0 = JSON.parse(env.store['allegro.reminders.aiCache.v1'] || '{"items":[]}').items;
+      // 上限设为 3 → 3 条主动新增全部放行
+      st.settings.notifications.smart = Object.assign(env.S.notifSmart(), { proactiveLimit: 3 });
+      await env.R.refreshAi({ force: true });
+      const items3 = JSON.parse(env.store['allegro.reminders.aiCache.v1'] || '{"items":[]}').items;
+      ok('N57b 主动新增上限自定义 0/3 生效',
+        items0.length === 0 && items3.length === 3,
+        JSON.stringify({ len0: items0.length, len3: items3.length }));
+    }
+
+    // N58: 4 处补传上下文（typeLabel+star、allDayEvents、courseName、periodProgress）与 freedom/proactiveLimit 反映在 prompt/payload/hash
+    {
+      const env = makeEnv({ noCourses: true });
+      const st = env.S.get();
+      st.settings.notifications.enabled = true;
+      st.types = st.types || [];
+      st.types.push({ key: 'club_custom', label: '社团', hex: '#3399ff', mark: '社' });
+      st.courses = st.courses || [];
+      st.courses.push({ id: 'c_math', name: '高等数学', colorKey: 'blue', teacherIds: [] });
+      st.events = [
+        { id: 'ev_timed', title: '乐队排练', type: 'club_custom', date: KEY_T, start: '19:00', end: '20:30', star: true },
+        { id: 'ev_allday', title: '运动会报名截止', type: 'club_custom', date: KEY_T, star: true, note: '填表交团支书' }
+      ];
+      st.tasks = [
+        { id: 'hw_due', text: '第三章习题', courseId: 'c_math', date: KEY_T, due: KEY_T, done: false },
+        { id: 'hw_old', text: '第四章预习', courseId: 'c_math', date: '2026-12-01', due: '', done: false }
+      ];
+      const wkTodo = env.S.todoUpsert({ text: '跑步锻炼', cadence: { type: 'weekly', times: 3 } });
+      env.S.todoAddEntry(wkTodo.id, 1, '');
+      env.S.save(true);
+
+      st.settings.notifications.smart = Object.assign(env.S.notifSmart(), { mode: 'full', freedom: 'standard', proactiveLimit: 2 });
+      const prevStd = env.R.previewAiContext(BASE_T);
+      const sch = prevStd.payload.context.schedule.today;
+      const evTimed = (sch.busyBlocks || []).filter((x) => x.name === '乐队排练')[0];
+      const evAll = (sch.allDayEvents || []).filter((x) => x.title === '运动会报名截止')[0];
+      const impEv = (prevStd.payload.importantItems || []).filter((x) => x.id === 'ev_timed')[0];
+      const impHw = (prevStd.payload.importantItems || []).filter((x) => x.id === 'hw_due')[0];
+      const backHw = (prevStd.payload.context.taskProfile.backlogHomework || []).filter((x) => x.id === 'hw_old')[0];
+      const actTk = (prevStd.payload.context.taskProfile.activeTasks || []).filter((x) => x.id === wkTodo.id)[0];
+
+      st.settings.notifications.smart = Object.assign(env.S.notifSmart(), { mode: 'full', freedom: 'free', proactiveLimit: 5 });
+      const prevFree = env.R.previewAiContext(BASE_T);
+
+      ok('N58 补传 typeLabel+star/allDayEvents/courseName/periodProgress 且 freedom/上限 反映在 prompt 与 payload',
+        !!evTimed && evTimed.typeLabel === '社团' && evTimed.star === true
+        && !!evAll && evAll.typeLabel === '社团' && evAll.star === true
+        && (sch.notes || []).some((n) => n.name === '运动会报名截止' && n.note === '填表交团支书')
+        && !!impEv && impEv.typeLabel === '社团' && impEv.star === true
+        && !!impHw && impHw.courseName === '高等数学'
+        && !!backHw && backHw.courseName === '高等数学'
+        && !!actTk && /本周 1\/3 次/.test(actTk.periodProgress)
+        && prevStd.payload.freedom === 'standard' && prevStd.payload.proactiveLimit === 2
+        && prevStd.systemPrompt.indexOf('标准档') >= 0 && prevStd.systemPrompt.indexOf('主动新增上限为 2') >= 0
+        && prevFree.payload.freedom === 'free' && prevFree.payload.proactiveLimit === 5
+        && prevFree.systemPrompt.indexOf('自由档') >= 0 && prevFree.systemPrompt.indexOf('主动新增上限为 5') >= 0,
+        JSON.stringify({ evTimed, evAll, impEv, impHw, backHw, actTk }));
     }
   })();
 

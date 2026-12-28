@@ -1058,6 +1058,8 @@
         var dl = (evStartK < startK && evEndK >= startK) ? 0 : diffDays(evStartK);
         out.push({
           kind: (ev.type === 'exam' || ev.type === 'quiz') ? 'exam' : 'event',
+          typeLabel: resolveEventTypeLabel(ev.type),
+          star: !!ev.star,
           id: ev.id,
           title: ev.title || '重要日程',
           date: evStartK < startK ? startK : evStartK,
@@ -1114,7 +1116,7 @@
         if (!hDue || !/^\d{4}-\d{2}-\d{2}$/.test(String(hDue))) { continue; }
         var hLeft = diffDays(hDue);
         if (hLeft > daysLimit || hLeft < -14) { continue; }
-        out.push({
+        var hwItem = {
           kind: 'hw',
           id: hw.id,
           title: hw.text || '作业',
@@ -1124,7 +1126,10 @@
           pct: null,
           slow: hLeft <= 2,
           targetRef: 'hw:' + hw.id
-        });
+        };
+        var hwCName = clipTxt(resolveCourseName(hw.courseId), 16);
+        if (hwCName) { hwItem.courseName = hwCName; }
+        out.push(hwItem);
       }
     }
 
@@ -1445,10 +1450,53 @@
     return pad2(Math.floor(v / 60)) + ':' + pad2(v % 60);
   }
 
+  function resolveEventTypeLabel(typeKey) {
+    try {
+      if (AR.Store && AR.Store.eventType) {
+        var et = AR.Store.eventType(typeKey);
+        if (et && et.label) { return clipTxt(et.label, 12); }
+      }
+    } catch (e) { }
+    return '其他';
+  }
+
+  function resolveCourseName(courseId) {
+    if (!courseId) { return ''; }
+    try {
+      if (AR.Store && AR.Store.courseById) {
+        var c = AR.Store.courseById(courseId);
+        if (c && c.name) { return String(c.name); }
+      }
+      var st = AR.Store && AR.Store.get ? AR.Store.get() : null;
+      var list = (st && st.courses) || [];
+      for (var i = 0; i < list.length; i++) {
+        if (list[i] && String(list[i].id) === String(courseId) && list[i].name) {
+          return String(list[i].name);
+        }
+      }
+    } catch (e) { }
+    return '';
+  }
+
+  function formatPeriodProgress(pr) {
+    if (!pr) { return ''; }
+    if (pr.weekly) {
+      return '本周 ' + pr.done + '/' + pr.target + ' ' + (pr.unit || '次');
+    }
+    if (!pr.cumulative && pr.target > 0) {
+      return '今日 ' + pr.done + '/' + pr.target + ' ' + (pr.unit || '次');
+    }
+    if (pr.goalTarget > 0) {
+      return '累计 ' + pr.total + '/' + pr.goalTarget + (pr.goalUnit ? (' ' + pr.goalUnit) : '');
+    }
+    return '';
+  }
+
   function buildDayScheduleContext(day, sm, dl) {
     var U = AR.Util;
     var dayK = U.dateKey(day);
     var busy = [];
+    var allDay = [];
     var notes = [];
     var classesSorted = [];
 
@@ -1482,20 +1530,38 @@
       var rawEvs = (st && st.events) || [];
       for (var ei = 0; ei < rawEvs.length; ei++) {
         var ev = rawEvs[ei];
-        if (!ev || ev.deletedAt || ev.archived || !ev.date || !ev.start) { continue; }
+        if (!ev || ev.deletedAt || ev.archived || !ev.date) { continue; }
         var es = String(ev.date);
         var ee = eventEndKey(ev);
         if (dayK < es || dayK > ee) { continue; }
+        var evMuted = eventLeadEffective(ev) < 0;
+        var evName = clipTxt(ev.title || '日程', 18);
+        var evTypeLabel = resolveEventTypeLabel(ev.type);
+        var evStar = !!ev.star;
+        if (!ev.start) {
+          if (allDay.length < 8) {
+            allDay.push({
+              title: clipTxt(ev.title || '日程', 20),
+              typeLabel: evTypeLabel,
+              star: evStar,
+              muted: evMuted
+            });
+          }
+          if (!evMuted && ev.note && notes.length < 6) {
+            notes.push({ name: evName, note: clipTxt(ev.note, 40) });
+          }
+          continue;
+        }
         var evSMin = hmToMin(ev.start);
         if (evSMin < 0) { continue; }
         var evEMin = hmToMin(ev.end);
         if (evEMin <= evSMin) { evEMin = evSMin + 60; }
-        var evMuted = eventLeadEffective(ev) < 0;
-        var evName = clipTxt(ev.title || '日程', 18);
         busy.push({
           start: ev.start,
           end: minToHm(evEMin),
           kind: (ev.type === 'exam' || ev.type === 'quiz') ? 'exam' : 'event',
+          typeLabel: evTypeLabel,
+          star: evStar,
           name: evName,
           place: clipTxt(ev.place || ev.location || '', 14),
           muted: evMuted
@@ -1551,6 +1617,7 @@
       date: dayK,
       weekday: WEEKDAY_CN[day.getDay()] || '',
       busyBlocks: busy,
+      allDayEvents: allDay,
       notes: notes,
       transitions: transitions,
       freeGaps: freeGaps
@@ -1677,6 +1744,7 @@
         out.activeTasks.push({
           id: t.id,
           text: clipTxt(t.text || '任务', 18),
+          periodProgress: formatPeriodProgress(pr),
           streak: streak,
           last7Days: last7,
           idleDays: idleDays,
@@ -1699,13 +1767,16 @@
         if (!/^\d{4}-\d{2}-\d{2}$/.test(assigned)) { continue; }
         var daysAgo = -diffDaysKey(startMs, assigned);
         if (daysAgo >= 3) {
-          out.backlogHomework.push({
+          var bItem = {
             id: hw.id,
             text: clipTxt(hw.text || '作业', 20),
             assignedDate: assigned,
             daysAgo: daysAgo,
             target: 'hw:' + hw.id
-          });
+          };
+          var bCName = clipTxt(resolveCourseName(hw.courseId), 16);
+          if (bCName) { bItem.courseName = bCName; }
+          out.backlogHomework.push(bItem);
         }
       }
       out.backlogHomework.sort(function (a, b) { return b.daysAgo - a.daysAgo; });
@@ -1804,14 +1875,19 @@
       ctxObj.skipFeedback = buildSkipFeedbackContext(now);
     }
 
+    var pLimPayload = (sm.proactiveLimit === 0 || sm.proactiveLimit === '0') ? 0 : (Number(sm.proactiveLimit) || 2);
+    var freedomVal = (sm.freedom === 'free') ? 'free' : 'standard';
+
     /* 静态字段在前、高频动态字段置底，便于云端 API 命中前缀缓存 */
     var payload = {
       mode: sm.mode,
+      freedom: freedomVal,
+      proactiveLimit: pLimPayload,
       nearHours: sm.nearHours,
       quiet: quietObj,
       prefText: sm.prefText || '',
-      context: ctxObj,
       importantItems: important,
+      context: ctxObj,
       recentCopy: recent,
       nearItems: nearItems,
       weekday: WEEKDAY_CN[now.getDay()] || '',
@@ -1826,6 +1902,8 @@
     var hashInput = JSON.stringify({
       day: U.dateKey(now),
       mode: sm.mode,
+      freedom: freedomVal,
+      proactiveLimit: pLimPayload,
       tone: sm.tone,
       think: sm.thinkingLevel || 'auto',
       nearHours: sm.nearHours,
@@ -1858,6 +1936,8 @@
 
   function buildAiSystemPrompt(sm) {
     var ctxTrim = getActiveContextMd().trim();
+    var pLim = (sm.proactiveLimit === 0 || sm.proactiveLimit === '0') ? 0 : (Number(sm.proactiveLimit) || 2);
+    var isFree = (sm.freedom === 'free');
     var sysParts = [
       '你是 Allegro 的日程提醒编辑。请严格按以下要求整理未来 ' + sm.nearHours + ' 小时的系统通知。',
       '【写法要求】',
@@ -1867,17 +1947,32 @@
       sysParts.push('【作息与背景】');
       sysParts.push(ctxTrim);
     }
+    var rule2 = '';
+    if (isFree) {
+      rule2 = '2. 如果 mode 为 "full" 且 freedom 为 "free"（自由档）：以“最少打扰、最高实用度”为目标全面自主编排——可主动合并 45 分钟内的相邻普通提醒，跳过信息重复或价值低的常规汇总，对临近考试或大任务拆出分阶段推进节点（sourceKey 加 :p1/:p2 后缀，target 保持原目标）；若全天日程撞上早课可顺延或并入早间汇总，仅需遵守静音、已完成与免打扰红线。';
+    } else {
+      rule2 = '2. 如果 mode 为 "full" 且 freedom 为 "standard"（标准档）：正课、考试与标星日程（star: true）默认保底保留不遗漏（除非 prefText 中用户明确要求跳过）；若全天日程默认 08:30 撞上早课，请挪到早课前或课后首个空档，不要直接丢弃；非标星全天日程尽量保留或并入当日汇总。其余日常/任务/作业允许合并相近提醒、微调提前量，或给临近考试/大任务拆出 1 个推进节点（sourceKey 加 :p1 后缀，target 保持原目标）。';
+    }
+    if (pLim > 0) {
+      if (isFree) {
+        rule2 += '当前主动新增上限为 ' + pLim + '：当存在空闲时段（freeGaps）及未覆盖痛点（如积压作业 backlogHomework、断档 stalled 任务、跨楼缓冲或考前冲刺）时，请积极安排 1–' + pLim + ' 条具体可执行的独立主动提醒（sourceKey 用 proactive:<简短英文标识>，target 指向对应 hw:<id>/task:<id> 或 view:today，写明具体空档可做什么），不要全部塞进早晚汇总。';
+      } else {
+        rule2 += '当前主动新增上限为 ' + pLim + '：若存在空闲时段（freeGaps）及明显未覆盖痛点（如积压作业 backlogHomework、连续断档 stalled 任务或高强度换场），优先挑选 1–' + pLim + ' 条实用主动提醒插在合适空档（sourceKey 用 proactive:<简短英文标识>，target 指向对应 hw:<id>/task:<id> 或 view:today）；无明显痛点则可不插。';
+      }
+    } else {
+      rule2 += '当前主动新增上限为 0：严禁新增 nearItems/importantItems 之外的提醒。';
+    }
     sysParts.push(
       '【输出格式】',
       '只返回严格的 JSON 数组，不要解释，不要 markdown 代码块。每项格式：',
       '{"sourceKey":"原样保留","at":"YYYY-MM-DD HH:mm","channel":"urgent|class|daily","title":"简短标题","text":"简短正文","target":"原样保留"}',
       '【硬性规则】',
-      '1. 如果 mode 为 "anchor"，所有课程/考试的 at 必须与 suggestedAt 完全一致。',
-      '2. 如果 mode 为 "full"，可根据用户提醒要求调整提前量、跳过低优先级项，并允许在 context.schedule 的 freeGaps 空档中，为 context.taskProfile.backlogHomework（积压作业）或 stalled 任务（连续断档）主动最多插入 1 条温和提醒。',
+      '1. 如果 mode 为 "anchor"，所有课程/考试的 at 必须与 suggestedAt 完全一致，且不主动新增。',
+      rule2,
       '3. context 其余信息为背景只读：严禁为 muted:true 的课程/日程、已完成或已达标（completedToday）任务、skipFeedback 对应项生成通知。',
       '4. 严禁把 channel 为 "daily" 的提醒排进 context.schedule 的 busyBlocks（含 muted:true）占用时段内。',
-      '5. 可结合 transitions（跨楼换教室）、notes（非静音课程/日程备注）、semester（周次/关键日期）自然贴合实际摩擦，不废话。',
-      '6. 不要复用 recentCopy 里的句式和措辞。',
+      '5. 可结合日程自定义类型（typeLabel）、标星（star）、全天日程（allDayEvents）、作业所属课程（courseName）、任务当期进度（periodProgress）、transitions（跨楼换教室）、notes（非静音课程/日程备注）、semester（周次/关键日期）自然贴合实际摩擦，不废话。',
+      '6. 禁止重复与套话：前后 30 分钟内已有独立提醒的考试/作业/日程，不要在 daily 早晚汇总里重复提同一件事（改提其他未覆盖项或直接省去该条汇总）；也不要复用 recentCopy 里的句式和措辞。',
       '7. 夜间免打扰时段内，除非 quiet.pierceImportant 为 true 且属于考试/早课，否则不要安排通知。'
     );
     return sysParts.join('\n');
@@ -1988,6 +2083,7 @@
       var valid = [];
       var seenSk = {};
       var proactiveCount = 0;
+      var pLim = (sm.proactiveLimit === 0 || sm.proactiveLimit === '0') ? 0 : (Number(sm.proactiveLimit) || 2);
       var pierce = dl.quietPierce !== false;
       var busyIvs = built.busyIntervals || [];
       var allowedKeys = built.allowedKeys || {};
@@ -2005,10 +2101,10 @@
         var cand = { id: 'ai-' + sk + '-' + Math.floor(atMs / 60000), sourceKey: sk, target: tgt, channel: ch, atMs: atMs };
         /* 客户端硬拦截 1：静音/已达标/已完成/已勾选作业直接丢弃 */
         if (isItemBlockedNow(cand, atMs)) { continue; }
-        /* 客户端硬拦截 2：非 nearItems/importantItems 的主动新增（仅 full 模式最多 1 条） */
+        /* 客户端硬拦截 2：非 nearItems/importantItems 的主动新增（仅 full 模式按 proactiveLimit 放行） */
         var isAllowedBase = !!(anch || allowedKeys[sk] || allowedKeys[tgt]);
         if (!isAllowedBase) {
-          if (sm.mode !== 'full' || proactiveCount >= 1) { continue; }
+          if (sm.mode !== 'full' || pLim <= 0 || proactiveCount >= pLim) { continue; }
           proactiveCount++;
         }
         /* 客户端硬拦截 3：daily 提醒撞上正在进行的课程/定时日程（含 muted）自动顺延至结束后 +5 分钟 */
