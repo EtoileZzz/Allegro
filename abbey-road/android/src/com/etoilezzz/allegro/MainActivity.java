@@ -58,6 +58,8 @@ import java.util.List;
 import java.util.Locale;
 import java.util.TimeZone;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -95,6 +97,9 @@ public class MainActivity extends Activity {
     /** 点通知直达的目标：course:<id> / event:<id> / task:<id> / hw:<id> / view:<name> */
     static final String EXTRA_REMINDER_TARGET = "ar_reminder_target";
 
+    private static final String PREF_PENDING_NOTIF_ACTIONS = "ar_pending_notif_actions";
+    private static final ExecutorService sWidgetExecutor = Executors.newSingleThreadExecutor();
+    private static java.lang.ref.WeakReference<MainActivity> sActiveRef = null;
     private WebView web;
     private int lastUiModeNight = Configuration.UI_MODE_NIGHT_UNDEFINED;
     /** 生物识别请求 id（JS 侧生成，回来时回调 __whBioResult） */
@@ -111,6 +116,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        sActiveRef = new java.lang.ref.WeakReference<MainActivity>(this);
 
         web = new WebView(this);
         setContentView(web);
@@ -155,6 +161,7 @@ public class MainActivity extends Activity {
                 super.onPageFinished(view, url);
                 flushPendingView();
                 flushPendingReminderTarget();
+                flushPendingNotificationActions();
                 flushPendingOpen();
             }
 
@@ -440,6 +447,52 @@ public class MainActivity extends Activity {
         if (t == null) { return; }
         pendingReminderTarget = null;
         callJs("window.AR && AR.onOpenReminderTarget && AR.onOpenReminderTarget(" + q(t) + ")");
+    }
+
+    static boolean dispatchNotificationAction(final String payloadJson) {
+        MainActivity act = sActiveRef != null ? sActiveRef.get() : null;
+        if (act == null || act.web == null || act.isFinishing()) { return false; }
+        try {
+            act.runOnUiThread(new Runnable() {
+                @Override public void run() {
+                    MainActivity cur = sActiveRef != null ? sActiveRef.get() : null;
+                    if (cur != null && cur.web != null && !cur.isFinishing()) {
+                        cur.callJs("window.AR && AR.Reminders && AR.Reminders.onNotificationAction && AR.Reminders.onNotificationAction(" + payloadJson + ")");
+                    }
+                }
+            });
+            return true;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    static void queuePendingNotificationAction(android.content.Context ctx, String payloadJson) {
+        if (ctx == null || payloadJson == null || payloadJson.length() == 0) { return; }
+        try {
+            android.content.SharedPreferences sp = ctx.getSharedPreferences("abbeyroad_reminders", MODE_PRIVATE);
+            String raw = sp.getString(PREF_PENDING_NOTIF_ACTIONS, "[]");
+            org.json.JSONArray arr = new org.json.JSONArray(raw);
+            arr.put(payloadJson);
+            while (arr.length() > 16) { arr.remove(0); }
+            sp.edit().putString(PREF_PENDING_NOTIF_ACTIONS, arr.toString()).apply();
+        } catch (Throwable ignored) { }
+    }
+
+    private void flushPendingNotificationActions() {
+        try {
+            android.content.SharedPreferences sp = getSharedPreferences("abbeyroad_reminders", MODE_PRIVATE);
+            String raw = sp.getString(PREF_PENDING_NOTIF_ACTIONS, null);
+            if (raw == null || raw.length() == 0 || "[]".equals(raw)) { return; }
+            sp.edit().remove(PREF_PENDING_NOTIF_ACTIONS).apply();
+            org.json.JSONArray arr = new org.json.JSONArray(raw);
+            for (int i = 0; i < arr.length(); i++) {
+                String p = arr.optString(i, "");
+                if (p.length() > 0) {
+                    callJs("window.AR && AR.Reminders && AR.Reminders.onNotificationAction && AR.Reminders.onNotificationAction(" + p + ")");
+                }
+            }
+        } catch (Throwable ignored) { }
     }
 
     @Override
@@ -1216,6 +1269,16 @@ public class MainActivity extends Activity {
             return notifyNow(title, text);
         }
 
+        @JavascriptInterface
+        public String sendQuietNotification(final String title, final String text) {
+            try {
+                boolean ok = ReminderReceiver.postQuietReceipt(MainActivity.this, title, text);
+                return ok ? "ok" : "error: post failed";
+            } catch (Throwable t) {
+                return "error: " + t.getClass().getSimpleName();
+            }
+        }
+
         /**
          * 排障快照：把「通知权限 / 渠道 / 精确闹钟 / 电池优化 / 已排摘要」一次性交给网页。
          *
@@ -1696,9 +1759,18 @@ public class MainActivity extends Activity {
                     out.put("error", "empty payload");
                     return out.toString();
                 }
-                Context app = getApplicationContext();
-                boolean saved = WidgetData.savePayload(app, json);
-                int count = WidgetRenderer.refresh(app);
+                final Context app = getApplicationContext();
+                final boolean saved = WidgetData.savePayload(app, json);
+                final int count = WidgetRenderer.count(app);
+                sWidgetExecutor.execute(new Runnable() {
+                    public void run() {
+                        try {
+                            WidgetRenderer.refresh(app);
+                        } catch (Exception e) {
+                            Log.w(TAG, "syncWidget async refresh failed", e);
+                        }
+                    }
+                });
                 WidgetData d = WidgetData.load(app);
                 out.put("ok", saved);
                 out.put("count", count);
@@ -2268,6 +2340,7 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        if (sActiveRef != null && sActiveRef.get() == this) { sActiveRef = null; }
         if (pendingFileCallback != null) {
             try { pendingFileCallback.onReceiveValue(null); } catch (Exception ignored) { }
             pendingFileCallback = null;

@@ -37,6 +37,11 @@
   var LAST_SCHED_KEY = 'allegro.reminders.lastsched.v1';
   var AI_CACHE_KEY = 'allegro.reminders.aiCache.v1';
   var ALLDAY_SLOT_KEY = 'allegro.reminders.alldaySlot.v1';
+  var BUSY_COUNT_KEY = 'allegro.reminders.busyCount.v1';
+  var BUSY_OVERRIDES_KEY = 'allegro.reminders.busyOverrides.v1';
+  var MAX_BUSY_PER_DAY = 3;
+  var BUSY_AI_TIMEOUT_MS = 8000;
+  var BUSY_MIN_LEAD_MS = 15 * 60 * 1000;
   var AI_CACHE_MAX_AGE_MS = 24 * 3600 * 1000;
   var AI_FAIL_COOLDOWN_MS = 120 * 1000;
   var transientTestEntry = null;
@@ -3139,9 +3144,452 @@
 
     var applyMergeWin = !usedAi && ((dl.form || 'summary') === 'summary');
     var result = applyPostDedup(merged, { applyMergeWin: applyMergeWin });
+    /* 合并「现在没空」重排覆盖项：剔除同 sourceKey 原条目，注入重排后的新触发时间 */
+    var busyList = loadBusyOverrides(nowMs);
+    if (busyList.length) {
+      var busyKeys = {};
+      for (var bi = 0; bi < busyList.length; bi++) {
+        busyKeys[String(busyList[bi].sourceKey || busyList[bi].id)] = 1;
+      }
+      var filtered = [];
+      for (var fi = 0; fi < result.length; fi++) {
+        var rItem = result[fi];
+        var rSk = String((rItem && (rItem.sourceKey || rItem.id)) || '');
+        if (busyKeys[rSk]) { continue; }
+        filtered.push(rItem);
+      }
+      for (var bi2 = 0; bi2 < busyList.length; bi2++) {
+        if (busyList[bi2].atMs >= nowMs - 120000) {
+          filtered.push(busyList[bi2]);
+        }
+      }
+      result = filtered;
+    }
     result.sort(function (a, b) { return a.atMs - b.atMs; });
     if (result.length > MAX_ENTRIES) { result = result.slice(0, MAX_ENTRIES); }
     return result;
+  }
+
+  /* ── 通知操作：「现在没空」（AI 重排 + 本地避课兜底）/「已完成」 ── */
+  function loadBusyCounts(nowMs) {
+    var U = AR.Util;
+    var todayK = U.dateKey(new Date(nowMs || Date.now()));
+    var raw = loadJson(BUSY_COUNT_KEY, {});
+    var out = {};
+    if (raw && typeof raw === 'object') {
+      for (var k in raw) {
+        if (!Object.prototype.hasOwnProperty.call(raw, k)) { continue; }
+        if (k.indexOf(todayK + '|') === 0) { out[k] = Number(raw[k]) || 0; }
+      }
+    }
+    return out;
+  }
+
+  function saveBusyCounts(map) { saveJson(BUSY_COUNT_KEY, map || {}); }
+
+  function loadBusyOverrides(nowMs) {
+    var minAt = (nowMs || Date.now()) - 120000;
+    var raw = loadJson(BUSY_OVERRIDES_KEY, []);
+    if (!Array.isArray(raw)) { return []; }
+    var out = [];
+    var dirty = false;
+    for (var i = 0; i < raw.length; i++) {
+      var o = raw[i];
+      if (!o || !o.atMs || Number(o.atMs) < minAt) { dirty = true; continue; }
+      out.push(o);
+    }
+    if (dirty) { saveJson(BUSY_OVERRIDES_KEY, out); }
+    return out;
+  }
+
+  function upsertBusyOverride(entry) {
+    var list = loadBusyOverrides(Date.now());
+    var sk = String(entry.sourceKey || entry.id || '');
+    var next = [];
+    for (var i = 0; i < list.length; i++) {
+      if (String(list[i].sourceKey || list[i].id || '') === sk) { continue; }
+      next.push(list[i]);
+    }
+    next.push(entry);
+    saveJson(BUSY_OVERRIDES_KEY, next);
+  }
+
+  function removeBusyOverride(sourceKey) {
+    if (!sourceKey) { return; }
+    var list = loadBusyOverrides(Date.now());
+    var next = [];
+    var changed = false;
+    for (var i = 0; i < list.length; i++) {
+      if (String(list[i].sourceKey || list[i].id || '') === String(sourceKey)) {
+        changed = true;
+        continue;
+      }
+      next.push(list[i]);
+    }
+    if (changed) { saveJson(BUSY_OVERRIDES_KEY, next); }
+  }
+
+  function busyIntervalsForDay(day) {
+    var U = AR.Util;
+    var out = [];
+    var cls = dayClasses(day);
+    for (var i = 0; i < cls.length; i++) {
+      var s = hmToMin(cls[i].start);
+      var e = hmToMin(cls[i].end);
+      if (s >= 0 && e > s) { out.push({ start: s, end: e, label: cls[i].title || '课程' }); }
+    }
+    var dayK = U.dateKey(day);
+    var evs = [];
+    try { evs = scopedEvents() || []; } catch (eEv) { evs = []; }
+    for (var j = 0; j < evs.length; j++) {
+      var ev = evs[j];
+      if (!ev || !ev.start) { continue; }
+      var sK = ev.date || '';
+      var eK = (ev.endDate && ev.endDate > sK) ? ev.endDate : sK;
+      if (!sK || dayK < sK || dayK > eK) { continue; }
+      var es = hmToMin(ev.start);
+      var ee = ev.end ? hmToMin(ev.end) : (es >= 0 ? Math.min(1440, es + 60) : -1);
+      if (es >= 0 && ee > es) { out.push({ start: es, end: ee, label: ev.title || '日程' }); }
+    }
+    out.sort(function (a, b) { return a.start - b.start; });
+    return out;
+  }
+
+  function formatBusyIntervalsForAi(intervals) {
+    var out = [];
+    for (var i = 0; i < intervals.length; i++) {
+      var it = intervals[i];
+      out.push({
+        start: pad2(Math.floor(it.start / 60)) + ':' + pad2(it.start % 60),
+        end: pad2(Math.floor(Math.min(1439, it.end) / 60)) + ':' + pad2(Math.min(1439, it.end) % 60),
+        label: it.label || '忙碌'
+      });
+    }
+    return out;
+  }
+
+  function resolveItemDue(target, sourceKey) {
+    var tStr = String(target || '');
+    var sStr = String(sourceKey || '');
+    var mHw = tStr.match(/^(?:hw|homework):([^:]+)/) || sStr.match(/^(?:hw|homework):([^:]+)/);
+    if (mHw && mHw[1]) {
+      try {
+        var st = AR.Store && AR.Store.get ? AR.Store.get() : null;
+        var tasks = (st && Array.isArray(st.tasks)) ? st.tasks : [];
+        for (var i = 0; i < tasks.length; i++) {
+          if (tasks[i] && String(tasks[i].id) === mHw[1] && !tasks[i].deletedAt) {
+            return tasks[i].due ? String(tasks[i].due) : '';
+          }
+        }
+      } catch (e1) { }
+    }
+    var mTk = tStr.match(/^(?:task|tk):([^:]+)/) || sStr.match(/^(?:task|tk):([^:]+)/);
+    if (mTk && mTk[1]) {
+      try {
+        var rec = (AR.Store && AR.Store.todoById) ? AR.Store.todoById(mTk[1]) : null;
+        if (rec && rec.due) { return String(rec.due); }
+      } catch (e2) { }
+    }
+    var mEv = tStr.match(/^event:([^:]+)/) || sStr.match(/^event:([^:]+)/);
+    if (mEv && mEv[1]) {
+      try {
+        var evs = scopedEvents() || [];
+        for (var j = 0; j < evs.length; j++) {
+          if (evs[j] && String(evs[j].id) === mEv[1]) {
+            var d = evs[j].date || '';
+            return d ? (evs[j].start ? (d + ' ' + evs[j].start) : d) : '';
+          }
+        }
+      } catch (e3) { }
+    }
+    return '';
+  }
+
+  function overlapsBusyMin(startMin, endMin, intervals) {
+    for (var i = 0; i < intervals.length; i++) {
+      if (startMin < intervals[i].end && endMin > intervals[i].start) { return true; }
+    }
+    return false;
+  }
+
+  function isBlockedTimestamp(ms, dl) {
+    var dt = new Date(ms);
+    var hm = pad2(dt.getHours()) + ':' + pad2(dt.getMinutes());
+    if (inQuietWindow(hm, dl)) { return true; }
+    var curMin = dt.getHours() * 60 + dt.getMinutes();
+    var busy = busyIntervalsForDay(dt);
+    return overlapsBusyMin(curMin, curMin + 20, busy);
+  }
+
+  function findNextFreeSlot(nowMs, opts) {
+    var U = AR.Util;
+    nowMs = Number(nowMs) || Date.now();
+    opts = opts || {};
+    var dl = dailyCfg();
+    var minDelayMin = Math.max(15, Number(opts.minDelayMin) || 30);
+    var slotDurMin = Math.max(15, Number(opts.slotDurMin) || 30);
+    var startMs = Math.ceil((nowMs + minDelayMin * 60000) / (5 * 60000)) * (5 * 60000);
+    var quietEndMin = hmToMin(dl.quietEnd || '07:30');
+    if (quietEndMin < 0) { quietEndMin = 7 * 60 + 30; }
+
+    for (var dOff = 0; dOff <= 1; dOff++) {
+      var dayBase = new Date(nowMs);
+      dayBase.setHours(0, 0, 0, 0);
+      dayBase.setDate(dayBase.getDate() + dOff);
+      var busy = busyIntervalsForDay(dayBase);
+      var beginMin = 0;
+      if (dOff === 0) {
+        var stDt = new Date(startMs);
+        if (U.dateKey(stDt) !== U.dateKey(dayBase)) { continue; }
+        beginMin = stDt.getHours() * 60 + stDt.getMinutes();
+      } else {
+        /* 跨天顺延到次日上午合适空档（安静时段结束后至少 08:30） */
+        beginMin = Math.max(quietEndMin + 15, 8 * 60 + 30);
+      }
+      for (var m = beginMin; m <= 23 * 60 + 30; m += 5) {
+        var hm = pad2(Math.floor(m / 60)) + ':' + pad2(m % 60);
+        if (inQuietWindow(hm, dl)) { continue; }
+        var endHm = pad2(Math.floor(Math.min(1439, m + slotDurMin - 1) / 60)) + ':' + pad2(Math.min(1439, m + slotDurMin - 1) % 60);
+        if (inQuietWindow(endHm, dl)) { continue; }
+        if (overlapsBusyMin(m, m + slotDurMin, busy)) { continue; }
+        var cand = new Date(dayBase.getTime());
+        cand.setHours(Math.floor(m / 60), m % 60, 0, 0);
+        if (cand.getTime() < startMs) { continue; }
+        return {
+          atMs: cand.getTime(),
+          crossDay: dOff > 0,
+          reason: dOff > 0 ? '今日已无空档，顺延至次日上午' : '避开课程的下一空档'
+        };
+      }
+    }
+    return { atMs: nowMs + 60 * 60000, crossDay: false, reason: '兜底顺延 1 小时' };
+  }
+
+  function formatReceiptWhen(atMs, nowMs) {
+    var U = AR.Util;
+    var dAt = new Date(atMs);
+    var dNow = new Date(nowMs);
+    var dTom = new Date(nowMs);
+    dTom.setDate(dTom.getDate() + 1);
+    var hm = pad2(dAt.getHours()) + ':' + pad2(dAt.getMinutes());
+    if (U.dateKey(dAt) === U.dateKey(dNow)) { return hm; }
+    if (U.dateKey(dAt) === U.dateKey(dTom)) { return '明天 ' + hm; }
+    return (dAt.getMonth() + 1) + '/' + dAt.getDate() + ' ' + hm;
+  }
+
+  function sendQuietReceipt(title, text) {
+    try {
+      if (AR.Bridge && AR.Bridge.sendQuietNotification) {
+        return AR.Bridge.sendQuietNotification(title, text);
+      }
+      if (AR.UI && AR.UI.toast) {
+        AR.UI.toast(title + (text ? ' · ' + text : ''));
+      }
+    } catch (e) { }
+    return Promise.resolve('noop');
+  }
+
+  function parseBusyAiJson(txt) {
+    if (!txt) { return null; }
+    var s = String(txt).trim();
+    var fence = s.match(/```(?:json)?\s*([\s\S]*?)```/i);
+    if (fence && fence[1]) { s = fence[1].trim(); }
+    var obj = null;
+    try { obj = JSON.parse(s); } catch (e) {
+      var m = s.match(/\{[\s\S]*\}/);
+      if (m) { try { obj = JSON.parse(m[0]); } catch (e2) { obj = null; } }
+    }
+    if (!obj || !obj.at) { return null; }
+    var dm = String(obj.at).trim().match(/^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})/);
+    if (!dm) { return null; }
+    var dt = new Date(Number(dm[1]), Number(dm[2]) - 1, Number(dm[3]), Number(dm[4]), Number(dm[5]), 0, 0);
+    if (isNaN(dt.getTime())) { return null; }
+    return { atMs: dt.getTime(), body: obj.body ? String(obj.body).trim() : '' };
+  }
+
+  function formatDateTimeFull(ms) {
+    var U = AR.Util;
+    var d = new Date(ms);
+    return U.dateKey(d) + ' ' + pad2(d.getHours()) + ':' + pad2(d.getMinutes());
+  }
+
+  function rescheduleBusyWithAI(payload) {
+    var U = AR.Util;
+    payload = payload || {};
+    var nowMs = payload.nowMs ? Number(payload.nowMs) : Date.now();
+    var sourceKey = String(payload.sourceKey || payload.id || payload.target || payload.title || 'reminder');
+    var title = String(payload.title || 'Allegro 提醒');
+    var text = String(payload.text || '');
+    var target = String(payload.target || 'view:today');
+    var channel = String(payload.channel || payload.kind || 'daily');
+    if (channel !== 'urgent' && channel !== 'daily') { channel = 'daily'; }
+
+    var todayK = U.dateKey(new Date(nowMs));
+    var cKey = todayK + '|' + sourceKey;
+    var counts = loadBusyCounts(nowMs);
+    var curCount = Number(counts[cKey] || 0);
+    if (curCount >= MAX_BUSY_PER_DAY) {
+      skipSource(sourceKey, nowMs, '今日重排已达上限', title);
+      removeBusyOverride(sourceKey);
+      sync(true, false);
+      sendQuietReceipt('今日已达重排上限', '「' + clipTxt(title, 18) + '」已推迟 3 次，今天不再打扰');
+      return Promise.resolve({ ok: true, capped: true, count: curCount, sourceKey: sourceKey });
+    }
+
+    var dl = dailyCfg();
+    var fallback = findNextFreeSlot(nowMs, { urgent: channel === 'urgent', minDelayMin: 30, slotDurMin: 30 });
+    var canAi = !!(AR.Vision && typeof AR.Vision.completeText === 'function' && (aiActiveAndReady() || payload._forceAi));
+
+    function commitSlot(atMs, finalBody, usedAi) {
+      var nextCount = curCount + 1;
+      counts[cKey] = nextCount;
+      saveBusyCounts(counts);
+      upsertBusyOverride({
+        id: 'busy-' + sourceKey + '-' + atMs,
+        sourceKey: sourceKey,
+        atMs: atMs,
+        title: title,
+        text: finalBody || text,
+        channel: channel,
+        target: target,
+        updatedAt: nowMs
+      });
+      sync(true, false);
+      var whenStr = formatReceiptWhen(atMs, nowMs);
+      sendQuietReceipt('已重新安排提醒', '将在 ' + whenStr + ' 再提醒你：' + clipTxt(title, 20));
+      return {
+        ok: true,
+        usedAi: !!usedAi,
+        atMs: atMs,
+        when: whenStr,
+        count: nextCount,
+        sourceKey: sourceKey,
+        title: title,
+        text: finalBody || text
+      };
+    }
+
+    if (!canAi) {
+      return Promise.resolve(commitSlot(fallback.atMs, text, false));
+    }
+
+    var todayDt = new Date(nowMs);
+    var tomDt = new Date(nowMs);
+    tomDt.setDate(tomDt.getDate() + 1);
+    var soulMd = '';
+    var ctxMd = '';
+    try { soulMd = String(getActiveSoulMd() || '').trim(); } catch (eS) { }
+    try { ctxMd = String(getActiveContextMd() || '').trim(); } catch (eC) { }
+    var itemDue = resolveItemDue(target, sourceKey);
+    var sysLines = [
+      '你是 Allegro 的日程重排助手。用户刚刚在通知上点了「现在没空」。',
+      '请根据当前时间、剩余课表与定时日程、安静时段、截止时间与重排次数，为这条事项挑选下一个最合适的提醒时间。',
+      '规则：',
+      '1. 提醒时间必须晚于当前时间至少 15 分钟，且避开上课时段、定时日程和夜间安静时段。',
+      '2. 若今天已无合适空档，允许跨天顺延到明天上午；若 channel 为 urgent，尽量安排在今晚安静时段前。',
+      '3. 若 item.due 存在，绝不要顺延超过该截止时间。',
+      '4. 请参考 busyCountToday（今天第几次点「现在没空」）：第 2/3 次可适当多拉开一些间隔。',
+      '5. 只返回严格 JSON：{"at":"YYYY-MM-DD HH:mm","body":"简短正文（贴合写法风格）"}，不要输出多余文字。'
+    ];
+    if (soulMd) { sysLines.push('', '## 文案风格（soul.md）', soulMd); }
+    if (ctxMd) { sysLines.push('', '## 用户作息与偏好（context.md）', ctxMd); }
+    var sysPrompt = sysLines.join('\n');
+    var itemObj = { title: title, text: text, channel: channel, target: target };
+    if (itemDue) { itemObj.due = itemDue; }
+    var userObj = {
+      now: formatDateTimeFull(nowMs),
+      busyCountToday: curCount + 1,
+      maxBusyPerDay: MAX_BUSY_PER_DAY,
+      item: itemObj,
+      quiet: { enabled: dl.quietEnabled !== false, start: dl.quietStart || '23:00', end: dl.quietEnd || '07:30' },
+      todayBusy: formatBusyIntervalsForAi(busyIntervalsForDay(todayDt)),
+      tomorrowBusy: formatBusyIntervalsForAi(busyIntervalsForDay(tomDt)),
+      suggestedFallback: formatDateTimeFull(fallback.atMs)
+    };
+
+    var aiPromise = new Promise(function (resolve) {
+      var settled = false;
+      var tOut = setTimeout(function () {
+        if (settled) { return; }
+        settled = true;
+        resolve(null);
+      }, BUSY_AI_TIMEOUT_MS);
+      Promise.resolve().then(function () {
+        return AR.Vision.completeText(sysPrompt, JSON.stringify(userObj), null, {
+          thinkingLevel: 'off',
+          temperature: 0.3
+        });
+      }).then(function (resp) {
+        if (settled) { return; }
+        settled = true;
+        clearTimeout(tOut);
+        resolve(parseBusyAiJson(resp));
+      }, function () {
+        if (settled) { return; }
+        settled = true;
+        clearTimeout(tOut);
+        resolve(null);
+      });
+    });
+
+    return aiPromise.then(function (parsed) {
+      if (parsed && parsed.atMs >= nowMs + BUSY_MIN_LEAD_MS && parsed.atMs <= nowMs + 36 * 3600000
+          && !isBlockedTimestamp(parsed.atMs, dl)) {
+        return commitSlot(parsed.atMs, parsed.body || text, true);
+      }
+      return commitSlot(fallback.atMs, text, false);
+    });
+  }
+
+  function markNotificationDone(payload) {
+    payload = payload || {};
+    var nowMs = payload.nowMs ? Number(payload.nowMs) : Date.now();
+    var target = String(payload.target || '');
+    var sourceKey = String(payload.sourceKey || payload.id || '');
+    var title = String(payload.title || '');
+    var kind = 'generic';
+    removeBusyOverride(sourceKey || target);
+
+    var mHw = target.match(/^(?:hw|homework):(.+)$/) || sourceKey.match(/^(?:hw|homework):(.+)$/);
+    var mTk = target.match(/^(?:task|tk):(.+)$/) || sourceKey.match(/^(?:task|tk):(.+)$/);
+    var mQt = target.match(/^(?:qt|quicktodo):(.+)$/) || sourceKey.match(/^(?:qt|quicktodo):(.+)$/);
+
+    if (mHw && mHw[1] && AR.Store && AR.Store.setTaskDone) {
+      kind = 'hw';
+      try { AR.Store.setTaskDone(mHw[1], true); } catch (e1) { }
+      try { if (AR.UI && AR.UI.refreshHomework) { AR.UI.refreshHomework(); } } catch (e2) { }
+    } else if (mTk && mTk[1] && AR.Store && AR.Store.todoAddEntry) {
+      kind = 'task';
+      try {
+        var tRec = AR.Store.todoById ? AR.Store.todoById(mTk[1]) : null;
+        if (tRec && (!AR.Store.todoSettled || !AR.Store.todoSettled(tRec, new Date(nowMs)))) {
+          var amt = (Number(tRec.swipeTimes) > 0) ? Number(tRec.swipeTimes) : 1;
+          AR.Store.todoAddEntry(tRec.id, amt, '', { src: 'notif' });
+        }
+      } catch (e3) { }
+      try { if (AR.UI && AR.UI.refreshTasks) { AR.UI.refreshTasks(); } } catch (e4) { }
+    } else if (mQt && mQt[1] && AR.Store && AR.Store.quickTodoToggle) {
+      kind = 'qt';
+      try { AR.Store.quickTodoToggle(mQt[1], true); } catch (e5) { }
+      try { if (AR.UI && AR.UI.renderToday) { AR.UI.renderToday(); } } catch (e6) { }
+    } else {
+      skipSource(sourceKey || target || title || ('notif-' + nowMs), nowMs, '通知已完成', title);
+    }
+
+    sync(true, false);
+    try { if (AR.UI && AR.UI.toast) { AR.UI.toast('已标记完成'); } } catch (e7) { }
+    return { ok: true, kind: kind, sourceKey: sourceKey, target: target };
+  }
+
+  function onNotificationAction(payload) {
+    if (typeof payload === 'string') {
+      try { payload = JSON.parse(payload); } catch (e) { payload = {}; }
+    }
+    payload = payload || {};
+    var act = String(payload.action || '');
+    if (act === 'done') { return Promise.resolve(markNotificationDone(payload)); }
+    if (act === 'busy') { return rescheduleBusyWithAI(payload); }
+    return Promise.resolve({ ok: false, error: 'unknown action' });
   }
 
   function tickNow(now) {
@@ -3196,6 +3644,7 @@
     if (!it) { return null; }
     return {
       id: it.id,
+      sourceKey: it.sourceKey || it.id || '',
       atMs: it.atMs,
       title: it.title,
       text: it.text || '',
@@ -3432,6 +3881,11 @@
       return same;
     },
     sync: sync,
+    onNotificationAction: onNotificationAction,
+    rescheduleBusyWithAI: rescheduleBusyWithAI,
+    markNotificationDone: markNotificationDone,
+    findNextFreeSlot: findNextFreeSlot,
+    MAX_BUSY_PER_DAY: MAX_BUSY_PER_DAY,
     scheduleTestAlarm: scheduleTestAlarm,
     enable: enable,
     cancel: cancel,

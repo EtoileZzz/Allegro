@@ -528,9 +528,10 @@ runAsyncChecks().then(() => {
     };
     const evList = env.R.build(BASE_T).filter((x) => x.id === 'ev-ev_norm-' + keyTmr);
     env.R.sync(true);
-    const leaked = sentArr.some((x) => x && ('sourceKey' in x || '_fromAi' in x || 'eventStartMs' in x || '_mergedKeys' in x));
-    ok('N50 普通日程生成 30 分钟前独立提醒且下发 payload 剥离内部字段',
-      evList.length === 1 && /30 分钟后 · 班会/.test(evList[0].title) && sentArr.length >= 1 && !leaked,
+    const leaked = sentArr.some((x) => x && ('_fromAi' in x || 'eventStartMs' in x || '_mergedKeys' in x));
+    const hasSourceKey = sentArr.length >= 1 && ('sourceKey' in sentArr[0]);
+    ok('N50 普通日程生成 30 分钟前独立提醒且下发 payload 透传 sourceKey 并剥离内部字段',
+      evList.length === 1 && /30 分钟后 · 班会/.test(evList[0].title) && hasSourceKey && !leaked,
       JSON.stringify({ evList, sentKeys: sentArr[0] && Object.keys(sentArr[0]) }));
   }
 
@@ -1390,6 +1391,97 @@ runAsyncChecks().then(() => {
           arkRAt: arkRD && (arkRD.getHours() + ':' + arkRD.getMinutes()),
           patchSummaryText
         }));
+    }
+
+    // N66：通知操作「现在没空 / 已完成」+ AI 重排 + 本地避课/跨天兜底 + 每日 3 次上限 + 静默回执
+    {
+      const envAct = makeEnv({ noCourses: true });
+      const stAct = envAct.S.get();
+      stAct.events = [{ id: 'ev_mtg', title: '组会', date: '2026-12-29', start: '14:30', end: '15:30', type: 'meeting' }];
+      stAct.tasks = [{ id: 'hw_a', text: '写实验报告', date: '2026-12-29', due: '2026-12-30', done: false }];
+      stAct.tasks2 = [{ id: 'tk_a', text: '背单词', swipeTimes: 1, entries: [], plan: { kind: 'daily', times: 1 } }];
+      stAct.quickTodos = [{ id: 'qt_a', text: '买牛奶', done: false }];
+      stAct.settings.notifications = {
+        enabled: true,
+        daily: { enabled: true, quietEnabled: true, quietStart: '23:00', quietEnd: '07:30' }
+      };
+      envAct.S.save(true);
+      const quietCalls = [];
+      let hwDoneCalled = null;
+      let tkEntryCalled = null;
+      let qtDoneCalled = null;
+      envAct.AR.Bridge.sendQuietNotification = (t, b) => {
+        quietCalls.push({ title: t, text: b });
+        return Promise.resolve('ok');
+      };
+      envAct.AR.Store.setTaskDone = (id, d) => { hwDoneCalled = { id, d }; };
+      envAct.AR.Store.todoById = (id) => (id === 'tk_a' ? { id: 'tk_a', swipeTimes: 1 } : null);
+      envAct.AR.Store.todoSettled = () => false;
+      envAct.AR.Store.todoAddEntry = (id, amt) => { tkEntryCalled = { id, amt }; };
+      envAct.AR.Store.quickTodoToggle = (id, d) => { qtDoneCalled = { id, d }; };
+
+      // 1) 夜间临近安静时段 → findNextFreeSlot 跨天顺延到次日上午 ≥08:30
+      const lateNow = new Date(2026, 11, 29, 22, 50, 0, 0).getTime();
+      const lateSlot = envAct.R.findNextFreeSlot(lateNow, { minDelayMin: 30, slotDurMin: 30 });
+      const lateDt = new Date(lateSlot.atMs);
+
+      // 2) 白天 AI 正常返回合法时间，且校验请求上下文含 HH:mm、定时日程、due、busyCountToday 与 soul.md
+      const dayNow = new Date(2026, 11, 29, 14, 0, 0, 0).getTime();
+      let capturedSys = '';
+      let capturedUser = null;
+      envAct.AR.Vision = {
+        completeText: (sysP, usrP) => {
+          capturedSys = String(sysP || '');
+          try { capturedUser = JSON.parse(String(usrP || '{}')); } catch (e) { capturedUser = null; }
+          return Promise.resolve('{"at":"2026-12-29 16:20","body":"下午空档记得完成"}');
+        }
+      };
+      const b1 = await envAct.R.onNotificationAction({
+        action: 'busy', sourceKey: 'hw:hw_a', target: 'hw:hw_a', title: '写实验报告', text: '原正文', channel: 'daily', nowMs: dayNow, _forceAi: true
+      });
+      const b1Dt = new Date(b1.atMs);
+      const ctxOk = !!(capturedUser
+        && capturedUser.busyCountToday === 1
+        && capturedUser.maxBusyPerDay === 3
+        && capturedUser.item && capturedUser.item.due === '2026-12-30'
+        && Array.isArray(capturedUser.todayBusy)
+        && capturedUser.todayBusy.some((x) => x.start === '14:30' && x.end === '15:30' && x.label === '组会')
+        && capturedSys.indexOf('soul.md') >= 0);
+
+      // 3) AI 返回报错 → 降级本地空档兜底
+      envAct.AR.Vision = {
+        completeText: () => Promise.reject(new Error('network'))
+      };
+      const b2 = await envAct.R.onNotificationAction({
+        action: 'busy', sourceKey: 'hw:hw_a', target: 'hw:hw_a', title: '写实验报告', text: '原正文', channel: 'daily', nowMs: dayNow, _forceAi: true
+      });
+
+      // 4) 第 3 次成功，第 4 次触发每日上限 capped
+      const b3 = await envAct.R.onNotificationAction({
+        action: 'busy', sourceKey: 'hw:hw_a', target: 'hw:hw_a', title: '写实验报告', text: '原正文', channel: 'daily', nowMs: dayNow
+      });
+      const b4 = await envAct.R.onNotificationAction({
+        action: 'busy', sourceKey: 'hw:hw_a', target: 'hw:hw_a', title: '写实验报告', text: '原正文', channel: 'daily', nowMs: dayNow
+      });
+
+      // 5) 「已完成」按类型精准落库
+      const dHw = await envAct.R.onNotificationAction({ action: 'done', target: 'hw:hw_a', title: '写实验报告', nowMs: dayNow });
+      const dTk = await envAct.R.onNotificationAction({ action: 'done', target: 'task:tk_a', title: '背单词', nowMs: dayNow });
+      const dQt = await envAct.R.onNotificationAction({ action: 'done', target: 'qt:qt_a', title: '买牛奶', nowMs: dayNow });
+      const dGen = await envAct.R.onNotificationAction({ action: 'done', sourceKey: 'daily:sum:2026-12-29', title: '晚间摘要', nowMs: dayNow });
+
+      ok('N66 现在没空(AI重排/上下文增强/降级兜底/跨天顺延/每日3次上限/静默回执)与已完成按类型落库',
+        ctxOk && lateSlot.crossDay === true && lateDt.getDate() === 30 && lateDt.getHours() >= 8
+        && b1.ok && b1.usedAi === true && b1Dt.getHours() === 16 && b1Dt.getMinutes() === 20 && b1.count === 1
+        && b2.ok && b2.usedAi === false && b2.atMs >= dayNow + 30 * 60000 && b2.count === 2
+        && b3.ok && b3.count === 3
+        && b4.ok && b4.capped === true
+        && quietCalls.length === 4 && quietCalls[0].text.indexOf('16:20') >= 0 && quietCalls[3].title.indexOf('上限') >= 0
+        && dHw.kind === 'hw' && hwDoneCalled && hwDoneCalled.id === 'hw_a'
+        && dTk.kind === 'task' && tkEntryCalled && tkEntryCalled.id === 'tk_a'
+        && dQt.kind === 'qt' && qtDoneCalled && qtDoneCalled.id === 'qt_a'
+        && dGen.kind === 'generic',
+        JSON.stringify({ ctxOk, capturedUser, lateCross: lateSlot.crossDay, lateH: lateDt.getHours(), b1, b2UsedAi: b2.usedAi, b3C: b3.count, b4Cap: b4.capped, quietLen: quietCalls.length, hwDoneCalled, tkEntryCalled, qtDoneCalled }));
     }
   })();
 

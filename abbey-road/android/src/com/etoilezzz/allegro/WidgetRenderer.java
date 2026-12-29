@@ -632,6 +632,22 @@ final class WidgetRenderer {
         return "";
     }
 
+    /** 返回当前已放置在桌面上的卡片总数（不重建 RemoteViews，供异步刷新时快速返回） */
+    static int count(Context ctx) {
+        if (ctx == null) { return 0; }
+        Context app = ctx.getApplicationContext();
+        AppWidgetManager m = AppWidgetManager.getInstance(app);
+        int totalIds = 0;
+        for (int i = 0; i < PROVIDER_CLASSES.length; i++) {
+            try {
+                ComponentName cn = new ComponentName(app, PROVIDER_CLASSES[i]);
+                int[] ids = m.getAppWidgetIds(cn);
+                if (ids != null) { totalIds += ids.length; }
+            } catch (Exception ignored) { }
+        }
+        return totalIds;
+    }
+
     /** 数据变了：把 6 种卡片的实例全部重画一遍，返回当前已放置在桌面上的卡片总数 */
     static int refresh(Context ctx) {
         if (ctx == null) { return 0; }

@@ -2511,17 +2511,17 @@
     if (tocRaf) { cancelAnimationFrame(tocRaf); tocRaf = 0; }
     tocPending = null;
   }
-  function setTocProgress(dir, p) {
+  function setTocProgress(dir, p, cachedWidth) {
     var clamped = Math.max(0, Math.min(1, p));
-    tocPending = { dir: dir, p: clamped };
+    tocPending = { dir: dir, p: clamped, w: cachedWidth || 0 };
     if (tocRaf) { return; }
     tocRaf = requestAnimationFrame(function () {
       tocRaf = 0;
       var v = tocPending;
       if (!v) { return; }
       var el = $('toc');
-      var off = (1 - v.p) * (tocWidth() + 14);
-      el.style.transform = v.dir === 'right' ? 'translateX(' + off.toFixed(1) + 'px)' : 'translateX(' + (-off).toFixed(1) + 'px)';
+      var off = (1 - v.p) * ((v.w || tocWidth()) + 14);
+      el.style.transform = v.dir === 'right' ? 'translate3d(' + off.toFixed(1) + 'px,0,0)' : 'translate3d(' + (-off).toFixed(1) + 'px,0,0)';
       $('tocMask').style.opacity = String(v.p);
     });
   }
@@ -5223,33 +5223,46 @@
   /* ── 下拉即写（在顶部的下拉） ── */
   (function () {
     var body = $('wBody'), hint = $('pullHint');
-    var st = { on: false, x0: 0, y0: 0, dy: 0, active: false, topLockUntil: 0 };
+    var st = { on: false, x0: 0, y0: 0, dy: 0, active: false, topLockUntil: 0, topPx: 56, inner: null, raf: 0, resetTimer: 0, lastReady: null };
     var wWheelDy = 0, wWheelT = null, wWheelCool = 0;
     function setPull(dy) {
+      if (!st.active) {
+        var tb = document.querySelector('#s-whisper .topbar');
+        st.topPx = body.offsetTop || (tb ? Math.round(tb.getBoundingClientRect().height) : 56);
+        st.inner = body.querySelector('.inner') || body;
+        hint.style.top = st.topPx + 'px';
+        hint.classList.add('on');
+        body.classList.add('pulling');
+        st.lastReady = null;
+      }
+      if (st.resetTimer) { clearTimeout(st.resetTimer); st.resetTimer = 0; }
       st.dy = dy;
-      var tb = document.querySelector('#s-whisper .topbar');
-      var topPx = body.offsetTop || (tb ? Math.round(tb.getBoundingClientRect().height) : 56);
-      hint.style.top = topPx + 'px';
-      var k = Math.min(84, Math.max(0, dy - 16) * 0.42);
-      var inner = body.querySelector('.inner') || body;
-      if (inner === body) { body.classList.add('pulling'); body.style.transform = 'translateY(' + k.toFixed(1) + 'px)'; }
-      else { body.classList.add('pulling'); inner.style.transform = 'translateY(' + k.toFixed(1) + 'px)'; }
-      hint.classList.add('on');
-      hint.textContent = dy > 116 ? '松手写一条' : '下拉写一条';
+      if (st.raf) { return; }
+      st.raf = requestAnimationFrame(function () {
+        st.raf = 0;
+        var k = Math.min(84, Math.max(0, st.dy - 16) * 0.42);
+        var tgt = st.inner || body;
+        tgt.style.transform = 'translate3d(0,' + k.toFixed(1) + 'px,0)';
+        var ready = st.dy > 116;
+        if (ready !== st.lastReady) {
+          st.lastReady = ready;
+          hint.textContent = ready ? '松手写一条' : '下拉写一条';
+        }
+      });
     }
     function resetPull() {
-      var inner = body.querySelector('.inner') || body;
+      if (st.raf) { cancelAnimationFrame(st.raf); st.raf = 0; }
+      var inner = st.inner || body.querySelector('.inner') || body;
       body.classList.remove('pulling');
-      if (inner === body) { body.style.transition = 'transform .18s ease-out'; body.style.transform = ''; }
-      else { inner.style.transition = 'transform .18s ease-out'; inner.style.transform = ''; }
-      setTimeout(function () {
-        if (!st.active) {
-          if (inner === body) { body.style.transition = ''; }
-          else { inner.style.transition = ''; }
-        }
+      inner.style.transition = 'transform .18s ease-out';
+      inner.style.transform = '';
+      if (st.resetTimer) { clearTimeout(st.resetTimer); }
+      st.resetTimer = setTimeout(function () {
+        st.resetTimer = 0;
+        if (!st.active) { inner.style.transition = ''; }
       }, 200);
       hint.classList.remove('on');
-      st.dy = 0; st.active = false;
+      st.dy = 0; st.active = false; st.inner = null; st.lastReady = null;
     }
     function canPull() { return body.scrollTop <= 0; }
     body.addEventListener('scroll', function () {
@@ -5340,22 +5353,39 @@
       return !st.busy && shBody.scrollTop <= 0 && currentScreen() === 'shelf' && !(mask && mask.classList.contains('on'));
     }
     function setShPull(dy) {
+      if (!st.active) {
+        var tb = document.querySelector('#s-shelf .topbar');
+        if (tb) { shHint.style.top = Math.round(tb.getBoundingClientRect().height) + 'px'; }
+        shBody.classList.add('pulling');
+        shHint.classList.add('on');
+        st.lastReady = null;
+      }
+      if (st.resetTimer) { clearTimeout(st.resetTimer); st.resetTimer = 0; }
       st.dy = dy;
-      var tb = document.querySelector('#s-shelf .topbar');
-      if (tb) { shHint.style.top = Math.round(tb.getBoundingClientRect().height) + 'px'; }
-      var k = Math.min(84, Math.max(0, dy - 16) * 0.42);
-      shBody.classList.add('pulling');
-      shList.style.transform = 'translateY(' + k.toFixed(1) + 'px)';
-      shHint.classList.add('on');
-      shHint.textContent = dy > 116 ? '松手立即同步' : '下拉同步日记';
+      if (st.raf) { return; }
+      st.raf = requestAnimationFrame(function () {
+        st.raf = 0;
+        var k = Math.min(84, Math.max(0, st.dy - 16) * 0.42);
+        shList.style.transform = 'translate3d(0,' + k.toFixed(1) + 'px,0)';
+        var ready = st.dy > 116;
+        if (ready !== st.lastReady) {
+          st.lastReady = ready;
+          shHint.textContent = ready ? '松手立即同步' : '下拉同步日记';
+        }
+      });
     }
     function resetShPull(keepBusy) {
+      if (st.raf) { cancelAnimationFrame(st.raf); st.raf = 0; }
       shBody.classList.remove('pulling');
       shList.style.transition = 'transform .18s ease-out';
-      shList.style.transform = keepBusy ? 'translateY(36px)' : '';
-      setTimeout(function () { if (!st.active && !st.busy) { shList.style.transition = ''; } }, 200);
+      shList.style.transform = keepBusy ? 'translate3d(0,36px,0)' : '';
+      if (st.resetTimer) { clearTimeout(st.resetTimer); }
+      st.resetTimer = setTimeout(function () {
+        st.resetTimer = 0;
+        if (!st.active && !st.busy) { shList.style.transition = ''; }
+      }, 200);
       if (!keepBusy) { shHint.classList.remove('on'); }
-      st.dy = 0; st.active = false;
+      st.dy = 0; st.active = false; st.lastReady = null;
     }
     function triggerRefresh() {
       if (st.busy) { return; }

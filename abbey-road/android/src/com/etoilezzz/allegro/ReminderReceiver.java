@@ -45,6 +45,9 @@ public class ReminderReceiver extends BroadcastReceiver {
     private static final String DESC_CLASS = "每节课开始前的提醒";
     private static final String NAME_DAILY = "每日提醒";
     private static final String DESC_DAILY = "每日待办、任务与作业到期提醒";
+    static final String CHANNEL_QUIET = "quiet_reminders";
+    private static final String NAME_QUIET = "静默回执";
+    private static final String DESC_QUIET = "重排结果等低打扰无声回执";
 
     @Override
     public void onReceive(Context context, Intent intent) {
@@ -55,6 +58,7 @@ public class ReminderReceiver extends BroadcastReceiver {
             String title = clamp(intent.getStringExtra(ReminderScheduler.EXTRA_TITLE), "上课提醒", 120);
             String text = clamp(intent.getStringExtra(ReminderScheduler.EXTRA_TEXT), "", 800);
             String target = clamp(intent.getStringExtra(ReminderScheduler.EXTRA_TARGET), "", 128);
+            String sourceKey = clamp(intent.getStringExtra(ReminderScheduler.EXTRA_SOURCE_KEY), "", 160);
             long atMs = intent.getLongExtra(ReminderScheduler.EXTRA_AT_MS, 0L);
             int id = intent.getIntExtra(ReminderScheduler.EXTRA_CODE, 1001);
 
@@ -64,10 +68,36 @@ public class ReminderReceiver extends BroadcastReceiver {
                 ReminderScheduler.scheduleSnooze(context, kind, title, text, target, 10L * 60L * 1000L);
                 return;
             }
+            if (ReminderScheduler.ACTION_BUSY.equals(action) || ReminderScheduler.ACTION_DONE.equals(action)) {
+                NotificationManager nm = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
+                if (nm != null) { nm.cancel(id); }
+                String actName = ReminderScheduler.ACTION_BUSY.equals(action) ? "busy" : "done";
+                org.json.JSONObject payload = new org.json.JSONObject();
+                payload.put("action", actName);
+                payload.put("kind", kind == null ? ReminderScheduler.CHANNEL_DAILY : kind);
+                payload.put("channel", kind == null ? ReminderScheduler.CHANNEL_DAILY : kind);
+                payload.put("title", title);
+                payload.put("text", text);
+                payload.put("target", target);
+                payload.put("sourceKey", sourceKey);
+                String pJson = payload.toString();
+                boolean dispatched = MainActivity.dispatchNotificationAction(pJson);
+                if (!dispatched) {
+                    MainActivity.queuePendingNotificationAction(context, pJson);
+                    if ("busy".equals(actName)) {
+                        long delayMs = 30L * 60L * 1000L;
+                        ReminderScheduler.scheduleFallbackBusy(context, kind, title, text, target, sourceKey, delayMs);
+                        java.text.SimpleDateFormat fmt = new java.text.SimpleDateFormat("HH:mm", java.util.Locale.CHINA);
+                        String hm = fmt.format(new java.util.Date(System.currentTimeMillis() + delayMs));
+                        postQuietReceipt(context, "已重新安排提醒", "将在 " + hm + " 再提醒你：" + clamp(title, "提醒", 24));
+                    }
+                }
+                return;
+            }
 
             String channelId = channelIdOf(kind);
             ensureChannel(context, kind);
-            post(context, channelId, kind, id, title, text, target, atMs);
+            post(context, channelId, kind, id, title, text, target, sourceKey, atMs);
         } catch (Throwable t) {
             // 闹钟到点时进程可能刚被拉起，任何异常都不能让系统弹「应用已停止运行」
             Log.w(TAG, "显示提醒失败", t);
@@ -77,7 +107,22 @@ public class ReminderReceiver extends BroadcastReceiver {
     private static String channelIdOf(String kind) {
         if (ReminderScheduler.CHANNEL_URGENT.equals(kind) || CHANNEL_URGENT.equals(kind)) { return CHANNEL_URGENT; }
         if (ReminderScheduler.CHANNEL_DAILY.equals(kind) || CHANNEL_DAILY.equals(kind)) { return CHANNEL_DAILY; }
+        if (ReminderScheduler.CHANNEL_QUIET.equals(kind) || CHANNEL_QUIET.equals(kind)) { return CHANNEL_QUIET; }
         return CHANNEL_CLASS;
+    }
+
+    /** 低打扰无声回执通知（不带按钮）。 */
+    public static boolean postQuietReceipt(Context ctx, String title, String text) {
+        if (ctx == null) { return false; }
+        try {
+            ensureChannel(ctx, ReminderScheduler.CHANNEL_QUIET);
+            int id = 8800 + (int) ((System.currentTimeMillis() / 1000L) % 200);
+            return post(ctx, CHANNEL_QUIET, ReminderScheduler.CHANNEL_QUIET, id,
+                    clamp(title, "已重新安排提醒", 120), clamp(text, "", 800), "", "", System.currentTimeMillis());
+        } catch (Throwable t) {
+            Log.w(TAG, "静默回执通知发送失败", t);
+            return false;
+        }
     }
 
     /** 启动时幂等创建全部三级提醒渠道。 */
@@ -89,6 +134,7 @@ public class ReminderReceiver extends BroadcastReceiver {
         ensureChannel(ctx, ReminderScheduler.CHANNEL_URGENT);
         ensureChannel(ctx, ReminderScheduler.CHANNEL_CLASS);
         ensureChannel(ctx, ReminderScheduler.CHANNEL_DAILY);
+        ensureChannel(ctx, ReminderScheduler.CHANNEL_QUIET);
     }
 
     /**
@@ -113,7 +159,7 @@ public class ReminderReceiver extends BroadcastReceiver {
             ensureChannel(ctx, normKind);
             String t = clamp(title, "Allegro", 120);
             String x = clamp(text, "", 800);
-            return post(ctx, channelId, normKind, id, t, x, "", System.currentTimeMillis());
+            return post(ctx, channelId, normKind, id, t, x, "", "", System.currentTimeMillis());
         } catch (Throwable t) {
             Log.w(TAG, "自检通知发送失败", t);
             return false;
@@ -153,6 +199,14 @@ public class ReminderReceiver extends BroadcastReceiver {
                 ch.setDescription(DESC_DAILY);
                 ch.setShowBadge(true);
                 nm.createNotificationChannel(ch);
+            } else if (ReminderScheduler.CHANNEL_QUIET.equals(kind)) {
+                NotificationChannel ch = new NotificationChannel(
+                        CHANNEL_QUIET, NAME_QUIET, NotificationManager.IMPORTANCE_LOW);
+                ch.setDescription(DESC_QUIET);
+                ch.setSound(null, null);
+                ch.enableVibration(false);
+                ch.setShowBadge(false);
+                nm.createNotificationChannel(ch);
             } else {
                 NotificationChannel ch = new NotificationChannel(
                         CHANNEL_CLASS, NAME_CLASS, NotificationManager.IMPORTANCE_HIGH);
@@ -168,7 +222,7 @@ public class ReminderReceiver extends BroadcastReceiver {
     }
 
     /** 组装并投递通知。返回 false 表示系统没接（没有 NotificationManager）。 */
-    private static boolean post(Context ctx, String channelId, String kind, int id, String title, String text, String target, long atMs) {
+    private static boolean post(Context ctx, String channelId, String kind, int id, String title, String text, String target, String sourceKey, long atMs) {
         NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
         if (nm == null) { return false; }
 
@@ -190,18 +244,38 @@ public class ReminderReceiver extends BroadcastReceiver {
                 .setVisibility(Notification.VISIBILITY_PUBLIC)
                 .setContentIntent(contentIntent(ctx, id, target));
 
-        if (id != ID_SELFTEST_CLASS && id != ID_SELFTEST_DAILY) {
-            Intent snz = new Intent(ctx, ReminderReceiver.class);
-            snz.setAction(ReminderScheduler.ACTION_SNOOZE);
-            snz.putExtra(ReminderScheduler.EXTRA_CODE, id);
-            snz.putExtra(ReminderScheduler.EXTRA_CHANNEL, kind == null ? ReminderScheduler.CHANNEL_CLASS : kind);
-            snz.putExtra(ReminderScheduler.EXTRA_TITLE, title);
-            snz.putExtra(ReminderScheduler.EXTRA_TEXT, text);
-            snz.putExtra(ReminderScheduler.EXTRA_TARGET, target == null ? "" : target);
-            int sFlags = PendingIntent.FLAG_UPDATE_CURRENT;
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) { sFlags |= PendingIntent.FLAG_IMMUTABLE; }
-            PendingIntent piSnz = PendingIntent.getBroadcast(ctx, id ^ 0x5A5A, snz, sFlags);
-            b.addAction(new Notification.Action.Builder(0, "10 分钟后再响", piSnz).build());
+        boolean isQuiet = ReminderScheduler.CHANNEL_QUIET.equals(kind);
+        boolean isClass = (kind == null || kind.length() == 0 || ReminderScheduler.CHANNEL_CLASS.equals(kind));
+        if (isQuiet) {
+            b.setSound(null);
+        }
+        /* 仅非课程、非静默回执且非自检通知挂载「现在没空 / 已完成」 */
+        if (id != ID_SELFTEST_CLASS && id != ID_SELFTEST_DAILY && id != ID_SELFTEST_URGENT && !isClass && !isQuiet) {
+            Intent busy = new Intent(ctx, ReminderReceiver.class);
+            busy.setAction(ReminderScheduler.ACTION_BUSY);
+            busy.putExtra(ReminderScheduler.EXTRA_CODE, id);
+            busy.putExtra(ReminderScheduler.EXTRA_CHANNEL, kind);
+            busy.putExtra(ReminderScheduler.EXTRA_TITLE, title);
+            busy.putExtra(ReminderScheduler.EXTRA_TEXT, text);
+            busy.putExtra(ReminderScheduler.EXTRA_TARGET, target == null ? "" : target);
+            busy.putExtra(ReminderScheduler.EXTRA_SOURCE_KEY, sourceKey == null ? "" : sourceKey);
+            int bFlags = PendingIntent.FLAG_UPDATE_CURRENT;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) { bFlags |= PendingIntent.FLAG_IMMUTABLE; }
+            PendingIntent piBusy = PendingIntent.getBroadcast(ctx, id ^ 0x3C3C, busy, bFlags);
+            b.addAction(new Notification.Action.Builder(0, "现在没空", piBusy).build());
+
+            Intent done = new Intent(ctx, ReminderReceiver.class);
+            done.setAction(ReminderScheduler.ACTION_DONE);
+            done.putExtra(ReminderScheduler.EXTRA_CODE, id);
+            done.putExtra(ReminderScheduler.EXTRA_CHANNEL, kind);
+            done.putExtra(ReminderScheduler.EXTRA_TITLE, title);
+            done.putExtra(ReminderScheduler.EXTRA_TEXT, text);
+            done.putExtra(ReminderScheduler.EXTRA_TARGET, target == null ? "" : target);
+            done.putExtra(ReminderScheduler.EXTRA_SOURCE_KEY, sourceKey == null ? "" : sourceKey);
+            int dFlags = PendingIntent.FLAG_UPDATE_CURRENT;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) { dFlags |= PendingIntent.FLAG_IMMUTABLE; }
+            PendingIntent piDone = PendingIntent.getBroadcast(ctx, id ^ 0x6D6D, done, dFlags);
+            b.addAction(new Notification.Action.Builder(0, "已完成", piDone).build());
         }
 
         Notification n = b.build();

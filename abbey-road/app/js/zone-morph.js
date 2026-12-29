@@ -1,14 +1,14 @@
 /* ──────────────────────────────────────────────────────────────
    Allegro · 今日页三栏布局变形与 FLIP 引擎（AR.ZoneMorph）
 
-   统一四段管线：
+   全 GPU 合成线程 WAAPI 锁步引擎（0 每帧 JS rAF / 0 每帧重排重绘）：
      1) snapshot()      —— 读取三栏当前真实视觉矩形（支持中途打断无缝接续）
      2) prepareTarget() —— 摘出旧内容/幽灵层、清理上轮动画、先把三栏落到目标尺寸，
                            保证随后的 renderToday() 直接按目标宽高渲染表格与 .day-pill
-     3) animate()       —— 锁死 .zone-inner 防内部重排；3 个 .zone 外壳做
-                           translate3d + 真实 width/height 补间（边框/圆角/阴影零压扁）；
-                           同构子卡片做 GPU Box-Scale + 直接子元素 60 步 Counter-Scale
-     4) commit()        —— 收尾取消动画、解锁 .zone-inner、写定最终几何
+     3) animate()       —— 三栏采用 Max-Box + .zone-inner 精确偏移反缩放 WAAPI；
+                           周表全元素共享 FLIP、卡片 Box-Scale + 预采样 2D Counter-Scale
+                           / 右贴边 / 进度条拉伸与 .zone-ring 全部由 GPU 合成线程驱动
+     4) finishBatch()   —— 收尾取消 WAAPI、恢复内联样式、写定最终几何（单次强制回流）
    ────────────────────────────────────────────────────────────── */
 
 var AR = window.AR || (window.AR = {});
@@ -17,6 +17,8 @@ var AR = window.AR || (window.AR = {});
   'use strict';
 
   var ZONE_IDS = { week: 'zoneWeek', today: 'zoneToday', next: 'zoneNext' };
+  var morphSeq = 0;
+  var activeRun = null;
 
   function byId(id) {
     return document.getElementById(id);
@@ -27,40 +29,169 @@ var AR = window.AR || (window.AR = {});
       && Math.abs(a.w - b.w) < 0.5 && Math.abs(a.h - b.h) < 0.5;
   }
 
+  function clamp01(t) {
+    return t <= 0 ? 0 : (t >= 1 ? 1 : t);
+  }
+
+  function easeOutCubic(t) {
+    var v = 1 - clamp01(t);
+    return 1 - v * v * v;
+  }
+
+  function easeInQuad(t) {
+    var v = clamp01(t);
+    return v * v;
+  }
+
+  function mainEase(easeName, u) {
+    var c = clamp01(u);
+    if (c <= 0) { return 0; }
+    if (c >= 1) { return 1; }
+    return (AR.Motion && AR.Motion.cubicAt)
+      ? AR.Motion.cubicAt(easeName, c)
+      : easeOutCubic(c);
+  }
+
   function glassOf(node) {
     var k = node && node.firstElementChild;
     return (k && k.classList && k.classList.contains('zone-glass')) ? k : null;
   }
 
-  /**
-   * 采样 Counter-Scale 关键帧：围绕目标原点精确抵消父框 scale，保持内部文字 1:1 锐利。
-   * keepY 为 true 时仅抵消横向 scaleX（例如左侧竖条 .nh-bar 保持 4px 宽同时贴合卡片高度）。
-   */
-  function buildCounterScaleFrames(sx0, sy0, sx1, sy1, easeName, keepY) {
-    var kf = [];
-    var steps = 60;
+  var EASE_OUT_CUBIC_CSS = 'cubic-bezier(0.33, 1, 0.68, 1)';
+  var EASE_IN_QUAD_CSS = 'cubic-bezier(0.11, 0, 0.5, 0)';
+
+  function stopActiveRun() {
+    if (!activeRun) { return; }
+    activeRun.finished = true;
+    if (activeRun.timer) {
+      try { clearTimeout(activeRun.timer); } catch (e) { }
+      activeRun.timer = 0;
+    }
+    activeRun = null;
+  }
+
+  function cancelNodeAnims(node) {
+    if (!node || !node.__morphAnims) { return; }
+    var list = node.__morphAnims;
+    for (var i = 0; i < list.length; i++) {
+      try {
+        list[i].onfinish = null;
+        list[i].cancel();
+      } catch (e) { }
+    }
+    node.__morphAnims = null;
+  }
+
+  function trackAnim(node, anim) {
+    if (!node || !anim) { return anim; }
+    if (!node.__morphAnims) { node.__morphAnims = []; }
+    node.__morphAnims.push(anim);
+    return anim;
+  }
+
+  function sampleEase(easeName, steps) {
+    var vals = [];
     for (var i = 0; i <= steps; i++) {
-      var u = i / steps;
-      var e = (AR.Motion && AR.Motion.cubicAt)
-        ? AR.Motion.cubicAt(easeName, u)
-        : (1 - Math.pow(1 - u, 3));
+      vals.push(mainEase(easeName, i / steps));
+    }
+    return vals;
+  }
+
+  function buildCounterScaleFrames(sx0, sy0, sx1, sy1, padL, padT, easeVals) {
+    var kf = [];
+    var n = easeVals.length - 1;
+    for (var i = 0; i <= n; i++) {
+      var e = easeVals[i];
       var curSx = Math.max(0.05, sx0 + (sx1 - sx0) * e);
-      var curSy = keepY ? 1 : Math.max(0.05, sy0 + (sy1 - sy0) * e);
+      var curSy = Math.max(0.05, sy0 + (sy1 - sy0) * e);
+      var invX = 1 / curSx;
+      var invY = 1 / curSy;
+      var tx = padL * (invX - 1);
+      var ty = padT * (invY - 1);
       kf.push({
-        offset: u,
-        transform: 'scale(' + (1 / curSx).toFixed(4) + ',' + (1 / curSy).toFixed(4) + ')'
+        offset: i / n,
+        transform: 'translate3d(' + tx.toFixed(2) + 'px,' + ty.toFixed(2) + 'px,0) scale(' + invX.toFixed(5) + ',' + invY.toFixed(5) + ')'
       });
     }
     return kf;
   }
 
+  function buildHeadShiftFrames(startDx, maxLeft, easeVals) {
+    var kf = [];
+    var n = easeVals.length - 1;
+    for (var i = 0; i <= n; i++) {
+      var rawDx = startDx * (1 - easeVals[i]);
+      if (rawDx < 0 && maxLeft != null) {
+        rawDx = -Math.min(-rawDx, maxLeft);
+      }
+      kf.push({ offset: i / n, transform: 'translate3d(' + rawDx.toFixed(2) + 'px,0,0)' });
+    }
+    return kf;
+  }
+
+  function buildCardCsFrames(sx0, sy0, keepX, keepY, pinRight, cardW, minPinOx, easeVals) {
+    var kf = [];
+    var n = easeVals.length - 1;
+    for (var i = 0; i <= n; i++) {
+      var e = easeVals[i];
+      var curSx = Math.max(0.05, sx0 + (1 - sx0) * e);
+      var curSy = Math.max(0.05, sy0 + (1 - sy0) * e);
+      var cInvX = keepX ? '1' : (1 / curSx).toFixed(5);
+      var cInvY = keepY ? '1' : (1 / curSy).toFixed(5);
+      var tr = 'scale(' + cInvX + ',' + cInvY + ')';
+      if (pinRight) {
+        var pinDx = cardW * (curSx - 1);
+        if (pinDx < 0 && minPinOx > 0) {
+          pinDx = Math.max(-(minPinOx - 8), pinDx);
+        }
+        tr += ' translateX(' + pinDx.toFixed(2) + 'px)';
+      }
+      kf.push({ offset: i / n, transform: tr });
+    }
+    return kf;
+  }
+
+  function buildRightPinFrames(sx0, cardW, minPinOx, easeVals) {
+    var kf = [];
+    var n = easeVals.length - 1;
+    for (var i = 0; i <= n; i++) {
+      var curSx = Math.max(0.05, sx0 + (1 - sx0) * easeVals[i]);
+      var pinDx = cardW * (curSx - 1);
+      if (pinDx < 0 && minPinOx > 0) {
+        pinDx = Math.max(-(minPinOx - 8), pinDx);
+      }
+      kf.push({ offset: i / n, transform: 'translateX(' + pinDx.toFixed(2) + 'px)' });
+    }
+    return kf;
+  }
+
+  function buildStretchXFrames(sx0, easeVals) {
+    var kf = [];
+    var n = easeVals.length - 1;
+    for (var i = 0; i <= n; i++) {
+      var curSx = Math.max(0.05, sx0 + (1 - sx0) * easeVals[i]);
+      kf.push({ offset: i / n, transform: 'scaleX(' + curSx.toFixed(5) + ')' });
+    }
+    return kf;
+  }
+
+  function runHasNode(node) {
+    if (!activeRun || !activeRun.jobs || !node) { return false; }
+    for (var i = 0; i < activeRun.jobs.length; i++) {
+      if (activeRun.jobs[i].node === node) { return true; }
+    }
+    return false;
+  }
+
   /**
    * 采集栏内共享元素 [data-fk] 坐标（相对 .zone border-box 左上角）。
-   * 若存在整张周表 wk-table，仅采集 wk-table 本身，跳过内部子课程块。
+   * 若存在整张周表 wk-table，仅采集 wk-table 本身，跳过内部子课程块；
+   * 同时跳过嵌套在其他 [data-fk] 内的子元素，避免父子双重动画互相叠加。
    */
   function collectZoneFks(node, zoneRect) {
     var map = {};
     if (!node || !node.querySelector || !zoneRect) { return map; }
+    var bodyEl = node.querySelector('.zone-body');
     var wkTbl = node.querySelector('.zone-body [data-fk="wk-table"]');
     if (wkTbl) {
       var wr = wkTbl.getBoundingClientRect();
@@ -78,10 +209,17 @@ var AR = window.AR || (window.AR = {});
     }
     var els = node.querySelectorAll('.zone-body [data-fk]');
     var count = 0;
-    for (var i = 0; i < els.length && count < 32; i++) {
+    for (var i = 0; i < els.length && count < 96; i++) {
       var elNode = els[i];
       var key = elNode.getAttribute('data-fk');
       if (!key || Object.prototype.hasOwnProperty.call(map, key)) { continue; }
+      var nested = false;
+      var anc = elNode.parentNode;
+      while (anc && anc !== bodyEl && anc !== node) {
+        if (anc.hasAttribute && anc.hasAttribute('data-fk')) { nested = true; break; }
+        anc = anc.parentNode;
+      }
+      if (nested) { continue; }
       var er = elNode.getBoundingClientRect();
       if (er.width <= 0 || er.height <= 0) { continue; }
       map[key] = {
@@ -111,10 +249,10 @@ var AR = window.AR || (window.AR = {});
     }
     var i, elNode, er, key;
 
-    // 1) 课程色块（最多 16 块）
+    // 1) 课程色块与有时间日程块（放开上限至 80）
     var blocks = body.querySelectorAll('.mg-block[data-fk^="wk-"], .wt-block[data-fk^="wk-"]');
     var bCount = 0;
-    for (i = 0; i < blocks.length && bCount < 16; i++) {
+    for (i = 0; i < blocks.length && bCount < 80; i++) {
       elNode = blocks[i];
       key = elNode.getAttribute('data-fk');
       if (!key || Object.prototype.hasOwnProperty.call(map, key)) { continue; }
@@ -128,7 +266,7 @@ var AR = window.AR || (window.AR = {});
       bCount++;
     }
 
-    // 2) 顶部事件条（跨天迷你块合并外接矩形）
+    // 2) 顶部事件条（跨天迷你块合并外接矩形，同时保存各分段矩形避免中途重读）
     var evChips = body.querySelectorAll('.ev-chip.mini[data-fk^="wk-ev-"], .ev-chip.ev-span[data-fk^="wk-ev-"]');
     for (i = 0; i < evChips.length; i++) {
       elNode = evChips[i];
@@ -145,9 +283,12 @@ var AR = window.AR || (window.AR = {});
         prevEv.x = minX; prevEv.y = minY;
         prevEv.w = maxX - minX; prevEv.h = maxY - minY;
         prevEv.els.push(elNode);
+        prevEv.rects.push({ x: ex, y: ey, w: er.width, h: er.height });
       } else {
         map[key] = {
-          el: elNode, els: [elNode], mode: 'morph', isEvent: true,
+          el: elNode, els: [elNode],
+          rects: [{ x: ex, y: ey, w: er.width, h: er.height }],
+          mode: 'morph', isEvent: true,
           x: ex, y: ey, w: er.width, h: er.height
         };
       }
@@ -192,22 +333,34 @@ var AR = window.AR || (window.AR = {});
       }
     }
 
-    // 5) 左侧节次列（仅在非 mg-thin 且文字可见时做纯 Y 轴位移）
-    var tbl = body.querySelector('.week-table, .mini-table');
-    if (tbl && !tbl.classList.contains('mg-thin')) {
-      var times = body.querySelectorAll('.mg-time[data-wk-time], .wt-time[data-wk-time]');
-      for (i = 0; i < times.length; i++) {
-        elNode = times[i];
-        key = 'time:' + elNode.getAttribute('data-wk-time');
-        if (Object.prototype.hasOwnProperty.call(map, key)) { continue; }
-        er = elNode.getBoundingClientRect();
-        if (!inView(er)) { continue; }
-        map[key] = {
-          el: elNode, els: [elNode], mode: 'translate-y',
-          x: er.left - zoneRect.left, y: er.top - zoneRect.top,
-          w: er.width, h: er.height
-        };
-      }
+    // 4b) 事件行 +N 徽章（纯中心位移不缩放）
+    var evMores = body.querySelectorAll('.ev-more[data-fk^="wk-evmore-"], .ev-more-btn[data-fk^="wk-evmore-"]');
+    for (i = 0; i < evMores.length; i++) {
+      elNode = evMores[i];
+      key = elNode.getAttribute('data-fk');
+      if (!key || Object.prototype.hasOwnProperty.call(map, key)) { continue; }
+      er = elNode.getBoundingClientRect();
+      if (!inView(er)) { continue; }
+      map[key] = {
+        el: elNode, els: [elNode], mode: 'translate-center',
+        x: er.left - zoneRect.left, y: er.top - zoneRect.top,
+        w: er.width, h: er.height
+      };
+    }
+
+    // 5) 左侧节次列（包括 mg-thin 在内始终参与 X+Y 纯位移）
+    var times = body.querySelectorAll('.mg-time[data-wk-time], .wt-time[data-wk-time]');
+    for (i = 0; i < times.length; i++) {
+      elNode = times[i];
+      key = 'time:' + elNode.getAttribute('data-wk-time');
+      if (Object.prototype.hasOwnProperty.call(map, key)) { continue; }
+      er = elNode.getBoundingClientRect();
+      if (!inView(er)) { continue; }
+      map[key] = {
+        el: elNode, els: [elNode], mode: 'translate-center',
+        x: er.left - zoneRect.left, y: er.top - zoneRect.top,
+        w: er.width, h: er.height
+      };
     }
 
     return map;
@@ -226,33 +379,55 @@ var AR = window.AR || (window.AR = {});
     if (node.__extraGhosts && node.__extraGhosts.length) {
       for (var j = 0; j < node.__extraGhosts.length; j++) {
         var eg = node.__extraGhosts[j];
-        if (eg.__egAnim) { try { eg.__egAnim.cancel(); } catch (e) { } eg.__egAnim = null; }
         if (eg.parentNode) { eg.parentNode.removeChild(eg); }
       }
       node.__extraGhosts = null;
     }
   }
 
-  /**
-   * 收尾：取消所有外框 / .zone-inner / 子卡片 Counter-Scale / 共享元素 / 幽灵层动画并恢复自然排版状态。
-   */
-  function clearMorph(node) {
-    if (!node) { return; }
-    node.classList.remove('zone-morphing');
-    node.classList.remove('wk-has-shared');
-    if (node.__morph) { try { node.__morph.cancel(); } catch (e) { } node.__morph = null; }
+  function removeNodeSafe(elNode) {
+    if (elNode && elNode.parentNode) { elNode.parentNode.removeChild(elNode); }
+  }
+
+  function ringOf(node) {
+    if (!node || !node.children) { return null; }
+    for (var i = 0; i < node.children.length; i++) {
+      var k = node.children[i];
+      if (k && k.classList && k.classList.contains('zone-ring')) { return k; }
+    }
+    return null;
+  }
+
+  /** 仅恢复内联样式并清理幽灵层，不触发强制回流；供批量收尾合并为单次 offsetWidth。 */
+  function resetMorphStyles(node) {
+    if (!node) { return false; }
+    var hadMorphing = node.classList.contains('zone-morphing');
+    cancelNodeAnims(node);
     node.style.transform = '';
-    if (node.__fkCsEls && node.__fkCsEls.length) {
-      for (var ci = 0; ci < node.__fkCsEls.length; ci++) {
-        var csEl = node.__fkCsEls[ci];
-        if (csEl.__fkAnim) { try { csEl.__fkAnim.cancel(); } catch (e) { } csEl.__fkAnim = null; }
-        csEl.style.transformOrigin = '';
+    node.style.right = '';
+    node.style.bottom = '';
+    node.style.removeProperty('--zone-ring-op');
+    var ring = ringOf(node);
+    if (ring) { ring.style.opacity = ''; }
+    if (node.__morphTouched && node.__morphTouched.length) {
+      for (var ti = 0; ti < node.__morphTouched.length; ti++) {
+        var item = node.__morphTouched[ti];
+        if (!item || !item.el) { continue; }
+        if (item.isDayPill) {
+          var tx = Number(item.el.__tx) || 0;
+          var ty = Number(item.el.__ty) || 0;
+          item.el.style.transform = 'translate(' + tx + 'px,' + ty + 'px)';
+        } else {
+          item.el.style.transform = '';
+        }
+        item.el.style.opacity = (item.origOpacity != null) ? item.origOpacity : '';
+        item.el.style.transformOrigin = '';
+        item.el.style.willChange = '';
       }
-      node.__fkCsEls = null;
+      node.__morphTouched = null;
     }
     var inner = node.querySelector ? node.querySelector('.zone-inner') : null;
     if (inner) {
-      if (inner.__cScale) { try { inner.__cScale.cancel(); } catch (e) { } inner.__cScale = null; }
       inner.style.position = '';
       inner.style.left = '';
       inner.style.right = '';
@@ -263,22 +438,16 @@ var AR = window.AR || (window.AR = {});
       inner.style.transformOrigin = '';
       var head = inner.querySelector('.zone-head');
       if (head) { head.style.width = ''; }
-      var headR = inner.querySelector('.zone-head-right');
-      if (headR) {
-        if (headR.__hAnim) { try { headR.__hAnim.cancel(); } catch (e) { } headR.__hAnim = null; }
-        if (headR.__toggleAnim) { try { headR.__toggleAnim.cancel(); } catch (e) { } headR.__toggleAnim = null; }
-        var badge = headR.querySelector('.zone-badge');
-        if (badge && badge.__badgeAnim) { try { badge.__badgeAnim.cancel(); } catch (e) { } badge.__badgeAnim = null; }
-      }
       var body = inner.querySelector('.zone-body');
       if (body) {
-        if (body.__bAnim) { try { body.__bAnim.cancel(); } catch (e) { } body.__bAnim = null; }
         body.style.width = '';
         body.style.height = '';
         body.style.flex = '';
         body.style.boxSizing = '';
         body.style.paddingRight = '';
         body.style.transformOrigin = '';
+        body.style.removeProperty('--wk-skel-op');
+        body.style.removeProperty('--wk-text-op');
         body.style.removeProperty('--wk-skel-dur');
         body.style.removeProperty('--wk-skel-delay');
         body.style.removeProperty('--wk-text-dur');
@@ -291,33 +460,24 @@ var AR = window.AR || (window.AR = {});
           wkShared[ws].classList.remove('wk-flip-host');
           wkShared[ws].classList.remove('wk-flip-time-in');
         }
-        var fks = body.querySelectorAll('[data-fk], [data-zone-extra], [data-wk-time], .mg-day, .wt-day, .mg-corner, .wt-corner, .mg-evlabel, .wt-evlabel, .ev-chip, .day-pill, .segmented, .zone-tools, .ev-list, .mini-foot');
-        for (var i = 0; i < fks.length; i++) {
-          if (fks[i].__fkAnim) { try { fks[i].__fkAnim.cancel(); } catch (e) { } fks[i].__fkAnim = null; }
-          fks[i].style.transformOrigin = '';
-        }
       }
     }
     if (node.__morphGhost) {
-      if (node.__morphGhost.__gAnim) { try { node.__morphGhost.__gAnim.cancel(); } catch (e) { } node.__morphGhost.__gAnim = null; }
-      if (node.__morphGhost.parentNode) { node.__morphGhost.parentNode.removeChild(node.__morphGhost); }
+      removeNodeSafe(node.__morphGhost);
       node.__morphGhost = null;
     }
     removeExtraGhosts(node);
     if (node.__toggleGhost) {
-      if (node.__toggleGhost.__tgAnim) { try { node.__toggleGhost.__tgAnim.cancel(); } catch (e) { } node.__toggleGhost.__tgAnim = null; }
-      if (node.__toggleGhost.parentNode) { node.__toggleGhost.parentNode.removeChild(node.__toggleGhost); }
+      removeNodeSafe(node.__toggleGhost);
       node.__toggleGhost = null;
     }
     var gl = glassOf(node);
-    if (gl) {
-      if (gl.__glassAnim) { try { gl.__glassAnim.cancel(); } catch (e) { } gl.__glassAnim = null; }
-      gl.style.transform = '';
-    }
+    if (gl) { gl.style.transform = ''; }
+    return hadMorphing;
   }
 
-  function setRectsOne(node, r) {
-    clearMorph(node);
+  function applyFinalRect(node, r) {
+    if (!node || !r) { return; }
     node.style.left = r.x + 'px';
     node.style.top = r.y + 'px';
     node.style.width = r.w + 'px';
@@ -332,14 +492,51 @@ var AR = window.AR || (window.AR = {});
     }
   }
 
+  /** 批量收尾：全部栏清样式 + 写目标几何 → 仅 1 次强制回流 → 批量移除 .zone-morphing */
+  function finishBatch(pairs) {
+    if (!pairs || !pairs.length) { return; }
+    var anyMorphing = false;
+    var i;
+    for (i = 0; i < pairs.length; i++) {
+      if (resetMorphStyles(pairs[i].node)) { anyMorphing = true; }
+      if (pairs[i].rect) { applyFinalRect(pairs[i].node, pairs[i].rect); }
+    }
+    if (anyMorphing && pairs[0].node) {
+      // 在移除 .zone-morphing 前提交一次样式，避免清空 transform 时误触发子元素 CSS transition
+      void (pairs[0].node.parentNode ? pairs[0].node.parentNode.offsetWidth : pairs[0].node.offsetWidth);
+    }
+    for (i = 0; i < pairs.length; i++) {
+      pairs[i].node.classList.remove('zone-morphing');
+      pairs[i].node.classList.remove('wk-has-shared');
+    }
+  }
+
+  /**
+   * 收尾：停掉锁步 rAF（若包含该栏）、恢复全部内联样式、清除幽灵层与临时类。
+   */
+  function clearMorph(node) {
+    if (!node) { return; }
+    if (runHasNode(node)) { stopActiveRun(); }
+    finishBatch([{ node: node, rect: null }]);
+  }
+
+  function setRectsOne(node, r) {
+    if (!node) { return; }
+    if (runHasNode(node)) { stopActiveRun(); }
+    finishBatch([{ node: node, rect: r }]);
+  }
+
   function setRects(rects) {
+    stopActiveRun();
+    var pairs = [];
     for (var k in ZONE_IDS) {
       if (!Object.prototype.hasOwnProperty.call(ZONE_IDS, k)) { continue; }
       var node = byId(ZONE_IDS[k]);
       var r = rects[k];
       if (!node || !r) { continue; }
-      setRectsOne(node, r);
+      pairs.push({ node: node, rect: r });
     }
+    finishBatch(pairs);
   }
 
   /**
@@ -393,6 +590,7 @@ var AR = window.AR || (window.AR = {});
       zones[k] = {
         compact: z.classList.contains('compact'),
         wasCompact: z.classList.contains('compact'),
+        wasExpanded: z.classList.contains('expanded'),
         widthCls: wCls,
         wasNarrowMini: (k === 'week') && (wCls === 'w-xs'),
         wasNarrowSimple: (k === 'today') && (wCls === 'w-xs') && !z.classList.contains('expanded'),
@@ -435,7 +633,9 @@ var AR = window.AR || (window.AR = {});
     var nextWidthCls = opts.nextWidthCls || {};
     var targetRects = opts.targetRects || null;
 
+    stopActiveRun();
     if (snap && snap.zones) {
+      var batchPairs = [];
       for (var k in ZONE_IDS) {
         if (!Object.prototype.hasOwnProperty.call(ZONE_IDS, k)) { continue; }
         var zNode = byId(ZONE_IDS[k]);
@@ -445,9 +645,7 @@ var AR = window.AR || (window.AR = {});
         var targetCls = nextWidthCls[k] || zSnap.widthCls;
         var oldBody = zNode.querySelector('.zone-body');
         var weekStructFlip = (k === 'week') && (((prevEx === 'week') !== (nextEx === 'week')) || (zSnap.wasNarrowMini !== (targetCls === 'w-xs')));
-        var todayDensityFlip = (k === 'today') && (zSnap.wasNarrowSimple !== ((targetCls === 'w-xs') && nextEx !== 'today'));
-        var structFlip = weekStructFlip || todayDensityFlip;
-
+        var structFlip = weekStructFlip;
         if (oldBody && (zSnap.compact !== nextCompact || structFlip) && oldBody.firstChild) {
           var ghost = document.createElement('div');
           ghost.className = 'zone-ghost' + (zSnap.compact ? ' is-compact' : '');
@@ -496,57 +694,102 @@ var AR = window.AR || (window.AR = {});
           zSnap.toggleGhostEl = tGhost;
         }
 
-        // 先彻底清掉上轮残留动画与旧 ghost，再写入目标矩形供 renderToday 直接按终态布局
-        clearMorph(zNode);
-        if (targetRects && targetRects[k]) {
-          var tr = targetRects[k];
-          zNode.style.left = tr.x + 'px';
-          zNode.style.top = tr.y + 'px';
-          zNode.style.width = tr.w + 'px';
-          zNode.style.height = tr.h + 'px';
-        }
+        batchPairs.push({ node: zNode, rect: (targetRects && targetRects[k]) ? targetRects[k] : null });
       }
+      finishBatch(batchPairs);
     } else if (targetRects) {
       setRects(targetRects);
     }
   }
 
-  /**
-   * 采集卡片直接子元素，用于 Box-Scale 时的 60 步 Counter-Scale 抵消（0 文字压扁）。
-   */
-  function collectCsChildren(cardEl, cardRect) {
-    var list = [];
-    if (!cardEl || !cardEl.children || !cardRect) { return list; }
-    for (var i = 0; i < cardEl.children.length; i++) {
-      var ch = cardEl.children[i];
-      if (!ch || ch.nodeType !== 1) { continue; }
-      var cs = getComputedStyle(ch);
-      if (cs.display === 'none' || cs.display === 'inline') { continue; }
-      var cr = ch.getBoundingClientRect();
-      if (cr.width <= 0 || cr.height <= 0) { continue; }
-      var keepY = ch.classList && ch.classList.contains('nh-bar');
-      list.push({
-        el: ch,
-        ox: cr.left - cardRect.left,
-        oy: cr.top - cardRect.top,
-        keepY: !!keepY
-      });
+  var RIGHT_PIN_SEL = '.nh-day, .st-when, .st-badges, .hw-head > .hw-n, .hw-sum > .hw-n, .hw-sum > .hw-chev, .hw-group > .hw-group-n, .hw-row > .hw-due, .hw-done-head > .hw-done-hint, .hw-done-head > .hw-chev, .tk-sum > .tk-n, .tk-sum > .tk-chev, .tk-sumhead > .tk-n, .tk-sumhead > .tk-chev, .tk-l1 > .tk-marks, .tk-l1 > .tk-ddl, .tk-done > .tk-dtail, .tk-donehead > .tk-chev, .qt-n, .qt-chev, .card-row.between > :last-child';
+
+  function matchesRightPin(elNode, cardEl) {
+    if (!elNode || !elNode.matches) { return false; }
+    if (cardEl && cardEl.classList && cardEl.classList.contains('now-line') && elNode.classList && elNode.classList.contains('label')) {
+      return true;
     }
-    return list;
+    try { return elNode.matches(RIGHT_PIN_SEL); } catch (e) { return false; }
   }
 
   /**
-   * 阶段 3 & 4：锁死 .zone-inner + 外框 translate3d/width/height + 子元素 FLIP + 干净收尾。
+   * 采集卡片直接子元素（分轴保留色条/横线拉伸）与右对齐叶子节点（实时贴边 0 回弹），
+   * 用于 Box-Scale 时的解析精确 1/curSx Counter-Scale 抵消（0 文字压扁）。
+   */
+  function collectCsInfo(cardEl, cardRect) {
+    var list = [];
+    var rightPins = [];
+    var stretchXs = [];
+    var minPinOx = Infinity;
+    if (!cardEl || !cardEl.children || !cardRect) {
+      return { csChildren: list, rightPins: rightPins, stretchXs: stretchXs, minPinOx: 0 };
+    }
+    var isNowLine = cardEl.classList && cardEl.classList.contains('now-line');
+    var i, ch, cs, cr, keepY, keepX, pinDirect;
+    for (i = 0; i < cardEl.children.length; i++) {
+      ch = cardEl.children[i];
+      if (!ch || ch.nodeType !== 1) { continue; }
+      cs = getComputedStyle(ch);
+      if (cs.display === 'none' || cs.display === 'inline') { continue; }
+      cr = ch.getBoundingClientRect();
+      if (cr.width <= 0 || cr.height <= 0) { continue; }
+      keepY = !!(ch.classList && (ch.classList.contains('nh-bar') || ch.classList.contains('st-bar') || ch.classList.contains('card-accent')));
+      keepX = !!(isNowLine && ch.classList && ch.classList.contains('line'));
+      pinDirect = !keepX && !keepY && matchesRightPin(ch, cardEl) && (cr.right >= cardRect.right - 36);
+      var ox = cr.left - cardRect.left;
+      if (pinDirect && ox < minPinOx) { minPinOx = ox; }
+      list.push({
+        el: ch,
+        ox: ox,
+        oy: cr.top - cardRect.top,
+        keepY: keepY,
+        keepX: keepX,
+        pinRight: pinDirect
+      });
+      if (!keepX && !keepY && ch.querySelectorAll) {
+        var nestedPins = ch.querySelectorAll(RIGHT_PIN_SEL);
+        for (var pi = 0; pi < nestedPins.length; pi++) {
+          var pn = nestedPins[pi];
+          if (!pn || pn.nodeType !== 1) { continue; }
+          var pRect = pn.getBoundingClientRect();
+          if (pRect.width <= 0 || pRect.height <= 0) { continue; }
+          if (pRect.right < cardRect.right - 80 || pRect.left < cardRect.left + cardRect.width * 0.35) { continue; }
+          var pOx = pRect.left - cardRect.left;
+          if (pOx < minPinOx) { minPinOx = pOx; }
+          rightPins.push({ el: pn, ox: pOx });
+        }
+        var tracks = ch.querySelectorAll('.tk-ltrack');
+        for (var tri = 0; tri < tracks.length; tri++) {
+          var trEl = tracks[tri];
+          if (trEl && trEl.nodeType === 1) {
+            stretchXs.push(trEl);
+          }
+        }
+      }
+    }
+    return {
+      csChildren: list,
+      rightPins: rightPins,
+      stretchXs: stretchXs,
+      minPinOx: minPinOx < Infinity ? minPinOx : 0
+    };
+  }
+
+  /**
+   * 阶段 3 & 4：全 GPU 合成线程 WAAPI 锁步驱动三栏 Max-Box + .zone-inner 反缩放
+   * + 全部周表 FLIP 子元素 + 卡片 2D Counter-Scale（0 每帧 JS rAF / 0 每帧重排重绘）。
    */
   function animate(from, to, opts) {
     opts = opts || {};
+    stopActiveRun();
     var speed = Number(opts.animationSpeed || 1) || 1;
     var collapse = !!opts.collapse;
     var style = AR.Motion ? AR.Motion.dir('zoneFocus', collapse ? 'out' : 'in') : null;
     var dur = Math.round(((style && style.dur != null) ? style.dur : (collapse ? 260 : 420)) / speed);
     var easeName = (style && style.ease) || (collapse ? 'quint' : 'emphasized');
-    var ease = AR.Motion ? AR.Motion.ease(easeName) : 'cubic-bezier(.05,.70,.10,1)';
-    if (!dur) {
+    var ease = (AR.Motion && AR.Motion.ease) ? AR.Motion.ease(easeName) : 'cubic-bezier(.05,.70,.10,1)';
+    var canWaapi = (typeof Element !== 'undefined' && typeof Element.prototype.animate === 'function');
+    if (!dur || !canWaapi) {
       setRects(to);
       if (opts.onAllFinish) { opts.onAllFinish(); }
       return;
@@ -560,13 +803,14 @@ var AR = window.AR || (window.AR = {});
     /* 3a) 批量读阶段：三栏已经在 prepareTarget 中位于目标矩形，直接精确采集终态 */
     var metricsMap = {};
     var activeKeys = [];
+    var staticPairs = [];
     for (var rk in ZONE_IDS) {
       if (!Object.prototype.hasOwnProperty.call(ZONE_IDS, rk)) { continue; }
       var rn = byId(ZONE_IDS[rk]);
       var ra = from[rk], rb = to[rk];
       if (!rn || !ra || !rb) { continue; }
-      if (sameRect(ra, rb) || !rn.animate) {
-        setRectsOne(rn, rb);
+      if (sameRect(ra, rb)) {
+        staticPairs.push({ node: rn, rect: rb });
         continue;
       }
       var rcs = getComputedStyle(rn);
@@ -583,6 +827,8 @@ var AR = window.AR || (window.AR = {});
       var bh = bT + (parseFloat(rcs.borderBottomWidth) || 0);
       var contentW = Math.max(40, rb.w - bw - padL - padR);
       var contentH = Math.max(40, rb.h - bh - padT - padB);
+      var mw = Math.max(ra.w, rb.w);
+      var mh = Math.max(ra.h, rb.h);
       var zSnap = snap && snap.zones && snap.zones[rk];
       var isSameStruct = !!(zSnap && !zSnap.ghostEl && zSnap.compact === rn.classList.contains('compact'));
       var headR = rHead ? rHead.querySelector('.zone-head-right') : null;
@@ -594,22 +840,26 @@ var AR = window.AR || (window.AR = {});
       var nRect = rn.getBoundingClientRect();
       var curBadge = headR ? headR.querySelector('.zone-badge') : null;
       var curToggle = headR ? headR.querySelector('.zone-toggle') : null;
+      var curToggleSvg = curToggle ? curToggle.querySelector('.zt-svg') : null;
       var curBadgeLeft = (curBadge && curBadge.offsetWidth > 0) ? (curBadge.getBoundingClientRect().left - nRect.left) : null;
       var curToggleVisible = !!(curToggle && curToggle.offsetWidth > 0);
       var targetHeadUsed = rHead ? ((rHead.offsetHeight || 28) + (parseFloat(getComputedStyle(rHead).marginBottom) || 0)) : 0;
       var bodyH = Math.max(40, contentH - targetHeadUsed);
 
       var m = {
-        node: rn, a: ra, b: rb,
+        node: rn, a: ra, b: rb, mw: mw, mh: mh,
         inner: rInner, head: rHead, body: rBody, headR: headR,
         padL: padL, padR: padR, padT: padT, padB: padB,
         contentW: contentW, contentH: contentH, bodyH: bodyH,
         headGap: headGap, curBadgeLeft: curBadgeLeft, curToggleVisible: curToggleVisible,
+        toggleSvg: curToggleSvg, ringEl: ringOf(rn), zoneRect: nRect,
+        wasExpanded: !!(zSnap && zSnap.wasExpanded),
+        isExpanded: rn.classList.contains('expanded'),
         zSnap: zSnap, isSameStruct: isSameStruct,
         newWeekBlocks: null, newDayPill: null
       };
 
-      if (rk === 'week' && !isSameStruct && zSnap && zSnap.weekBlocks && rBody && !rn.classList.contains('compact') && !rBody.querySelector('.month-grid, .month-cal')) {
+      if (rk === 'week' && zSnap && zSnap.weekBlocks && rBody && !rn.classList.contains('compact') && !rBody.querySelector('.month-grid, .month-cal')) {
         m.newWeekBlocks = collectWeekBlocks(rn, nRect);
         m.newDayPill = collectWeekDayPill(rn, nRect);
         if (!m.newDayPill) {
@@ -628,6 +878,7 @@ var AR = window.AR || (window.AR = {});
     }
 
     if (!activeKeys.length) {
+      finishBatch(staticPairs);
       if (opts.onAllFinish) { opts.onAllFinish(); }
       return;
     }
@@ -638,35 +889,54 @@ var AR = window.AR || (window.AR = {});
         var fkKey = activeKeys[j];
         var fm = metricsMap[fkKey];
         if (!fm.isSameStruct) { continue; }
-        var fMap = collectZoneFks(fm.node, fm.node.getBoundingClientRect());
+        if (fkKey === 'week' && fm.zSnap && fm.zSnap.weekBlocks && fm.newWeekBlocks) { continue; }
+        var fMap = collectZoneFks(fm.node, fm.zoneRect);
         var oldFkMap = (fm.zSnap && fm.zSnap.fks) || {};
         for (var cf in fMap) {
           if (!Object.prototype.hasOwnProperty.call(fMap, cf)) { continue; }
           var cItem = fMap[cf];
           var oItem = oldFkMap[cf];
-          if (oItem && !cItem.scaleFk && (Math.abs(oItem.w - cItem.w) > 1 || Math.abs(oItem.h - cItem.h) > 1)) {
-            cItem.csChildren = collectCsChildren(cItem.el, cItem.el.getBoundingClientRect());
+          var isCompactFk = (cf === 'zc-main') || !!(cItem.el && cItem.el.classList && cItem.el.classList.contains('zone-compact'));
+          if (oItem && !cItem.scaleFk && !isCompactFk && (Math.abs(oItem.w - cItem.w) > 1 || Math.abs(oItem.h - cItem.h) > 1)) {
+            cItem.csInfo = collectCsInfo(cItem.el, cItem.el.getBoundingClientRect());
           }
         }
         newFksMap[fkKey] = fMap;
       }
     }
 
-    /* 3b) 批量写阶段：锁死 .zone-inner 到目标宽高（绝对定位 + contain），挂回幽灵层 */
+    /* 3b) 批量写阶段：先落定静止栏，再设 Max-Box 外框 + 锁死 .zone-inner 到目标宽高，挂回幽灵层 */
+    if (staticPairs.length) { finishBatch(staticPairs); }
+    var activeNodes = [];
     for (var i = 0; i < activeKeys.length; i++) {
       var ak = activeKeys[i];
       var am = metricsMap[ak];
       var zNode = am.node;
+      cancelNodeAnims(zNode);
       zNode.classList.add('zone-morphing');
+      if (am.ringEl) {
+        am.ringEl.style.opacity = am.wasExpanded ? '1' : '0';
+      } else {
+        zNode.style.setProperty('--zone-ring-op', am.wasExpanded ? '1' : '0');
+      }
+      zNode.style.left = am.b.x.toFixed(2) + 'px';
+      zNode.style.right = '';
+      zNode.style.top = am.b.y.toFixed(2) + 'px';
+      zNode.style.bottom = '';
+      zNode.style.width = am.mw.toFixed(2) + 'px';
+      zNode.style.height = am.mh.toFixed(2) + 'px';
       if (am.inner) {
         am.inner.style.position = 'absolute';
         am.inner.style.left = am.padL + 'px';
-        am.inner.style.right = am.padR + 'px';
+        am.inner.style.right = '';
+        am.inner.style.width = am.contentW + 'px';
         am.inner.style.top = am.padT + 'px';
         am.inner.style.height = am.contentH + 'px';
+        am.inner.style.transformOrigin = '0 0';
       }
-      var extraClipR = (am.padR || 0) + Math.max(0, Math.ceil(am.a.w - am.b.w));
-      var extraClipB = am.isSameStruct ? Math.max(0, Math.ceil(am.a.h - am.b.h)) : 0;
+      var isCompactZone = zNode.classList.contains('compact');
+      var extraClipR = isCompactZone ? 0 : ((am.padR || 0) + Math.max(0, Math.ceil(am.a.w - am.b.w)));
+      var extraClipB = (!isCompactZone && am.isSameStruct) ? Math.max(0, Math.ceil(am.a.h - am.b.h)) : 0;
       if (am.body) {
         am.body.style.boxSizing = 'border-box';
         am.body.style.paddingRight = extraClipR ? (extraClipR + 'px') : '';
@@ -688,93 +958,309 @@ var AR = window.AR || (window.AR = {});
         am.inner.appendChild(am.zSnap.toggleGhostEl);
         zNode.__toggleGhost = am.zSnap.toggleGhostEl;
       }
+      activeNodes.push(zNode);
     }
 
-    for (var fIdx = 0; fIdx < activeKeys.length; fIdx++) {
-      void metricsMap[activeKeys[fIdx]].node.offsetWidth;
+    // 单次批量提交起点布局，避免每栏逐次触发强制回流
+    void (activeNodes[0].parentNode ? activeNodes[0].parentNode.offsetWidth : activeNodes[0].offsetWidth);
+
+    // 整轮仅采样一次缓动曲线供全部反缩放共享
+    var easeVals32 = sampleEase(easeName, 32);
+    var easeVals24 = sampleEase(easeName, 24);
+
+    /* 3c) 启动阶段：全部动画交给 GPU 合成线程 WAAPI 同步起跑 */
+    var maxEnd = 0;
+    var primaryAnim = null;
+    var primaryEnd = -1;
+    var donePairs = [];
+
+    function launchWeekFlip(pm, matchedWeekKeys, growing, bodyDelay, bodyDur, delay, touch, markEnd, sameStruct) {
+      var node = pm.node;
+      node.classList.add('wk-has-shared');
+      var skelFrom = sameStruct ? 0.35 : 0;
+      var skelDur = sameStruct ? Math.max(90, Math.round(dur * 0.45)) : Math.max(120, Math.round(dur * 0.52));
+      var skelOff = sameStruct ? 0 : Math.max(28, Math.round(dur * 0.14));
+
+      var newTbl = pm.body.querySelector('.week-table, .mini-table');
+      if (newTbl) {
+        newTbl.classList.add('wk-flipping');
+      }
+
+      for (var mwi = 0; mwi < matchedWeekKeys.length; mwi++) {
+        var mKey = matchedWeekKeys[mwi];
+        var prevB = pm.zSnap.weekBlocks[mKey];
+        var curB = pm.newWeekBlocks[mKey];
+        if (!prevB || !curB || curB.w < 2 || curB.h < 2) { continue; }
+        if (!sameStruct) {
+          var prevEls = prevB.els || (prevB.el ? [prevB.el] : []);
+          for (var pei = 0; pei < prevEls.length; pei++) {
+            if (prevEls[pei]) { prevEls[pei].style.opacity = '0'; }
+          }
+        }
+        var curEls = curB.els || (curB.el ? [curB.el] : []);
+        var mode = curB.mode || 'morph';
+        for (var cei = 0; cei < curEls.length; cei++) {
+          var cEl = curEls[cei];
+          if (!cEl) { continue; }
+          cEl.classList.add('wk-flip-shared');
+          if (curB.isEvent && cEl.parentNode && cEl.parentNode.classList) {
+            cEl.parentNode.classList.add('wk-flip-host');
+          }
+          if (mode === 'translate-center') {
+            if (!sameStruct && cEl.classList.contains('wt-time')) { cEl.classList.add('wk-flip-time-in'); }
+            var tcx = (prevB.x + prevB.w / 2) - (curB.x + curB.w / 2);
+            var tcy = (prevB.y + prevB.h / 2) - (curB.y + curB.h / 2);
+            trackAnim(node, cEl.animate(
+              [
+                { transform: 'translate3d(' + tcx.toFixed(2) + 'px,' + tcy.toFixed(2) + 'px,0)' },
+                { transform: 'translate3d(0,0,0)' }
+              ],
+              { duration: dur, delay: delay, easing: ease, fill: 'both' }
+            ));
+            touch(cEl);
+          } else if (mode === 'translate-y') {
+            if (!sameStruct && cEl.classList.contains('wt-time')) { cEl.classList.add('wk-flip-time-in'); }
+            var tyOff = (prevB.y + prevB.h / 2) - (curB.y + curB.h / 2);
+            trackAnim(node, cEl.animate(
+              [
+                { transform: 'translate3d(0,' + tyOff.toFixed(2) + 'px,0)' },
+                { transform: 'translate3d(0,0,0)' }
+              ],
+              { duration: dur, delay: delay, easing: ease, fill: 'both' }
+            ));
+            touch(cEl);
+          } else {
+            var erItem = (curEls.length > 1 && curB.rects && curB.rects[cei]) ? curB.rects[cei] : null;
+            var tx = erItem ? erItem.x : curB.x;
+            var ty = erItem ? erItem.y : curB.y;
+            var tw = erItem ? erItem.w : curB.w;
+            var th = erItem ? erItem.h : curB.h;
+            if (tw < 2 || th < 2) { continue; }
+            if (!sameStruct && (cEl.classList.contains('wt-block') || cEl.classList.contains('ev-span'))) {
+              cEl.classList.add('wk-flip-text-in');
+            }
+            cEl.style.transformOrigin = '0 0';
+            var mfx = prevB.x - tx;
+            var mfy = prevB.y - ty;
+            var msx = prevB.w / tw;
+            var msy = prevB.h / th;
+            trackAnim(node, cEl.animate(
+              [
+                { transform: 'translate3d(' + mfx.toFixed(2) + 'px,' + mfy.toFixed(2) + 'px,0) scale(' + msx.toFixed(4) + ',' + msy.toFixed(4) + ')' },
+                { transform: 'translate3d(0,0,0) scale(1,1)' }
+              ],
+              { duration: dur, delay: delay, easing: ease, fill: 'both' }
+            ));
+            touch(cEl);
+          }
+        }
+      }
+
+      if (pm.zSnap.weekDayPill && pm.newDayPill && pm.newDayPill.el && pm.newDayPill.w > 2 && pm.newDayPill.h > 2) {
+        if (!sameStruct && pm.zSnap.weekDayPill.el) { pm.zSnap.weekDayPill.el.style.opacity = '0'; }
+        var dpEl = pm.newDayPill.el;
+        dpEl.style.transformOrigin = '0 0';
+        var curTx = Number(dpEl.__tx) || 0;
+        var curTy = Number(dpEl.__ty) || 0;
+        var dpFx = pm.zSnap.weekDayPill.x - pm.newDayPill.x;
+        var dpFy = pm.zSnap.weekDayPill.y - pm.newDayPill.y;
+        var dpSx = pm.zSnap.weekDayPill.w / pm.newDayPill.w;
+        var dpSy = pm.zSnap.weekDayPill.h / pm.newDayPill.h;
+        trackAnim(node, dpEl.animate(
+          [
+            { transform: 'translate3d(' + (curTx + dpFx).toFixed(2) + 'px,' + (curTy + dpFy).toFixed(2) + 'px,0) scale(' + dpSx.toFixed(4) + ',' + dpSy.toFixed(4) + ')' },
+            { transform: 'translate3d(' + curTx.toFixed(2) + 'px,' + curTy.toFixed(2) + 'px,0) scale(1,1)' }
+          ],
+          { duration: dur, delay: delay, easing: ease, fill: 'both' }
+        ));
+        touch(dpEl, true);
+      }
+
+      // 骨架非共享元素与文字淡入：直接走 WAAPI opacity，零逐帧 CSS 变量写入
+      if (newTbl && newTbl.children) {
+        var skelCount = 0;
+        for (var skI = 0; skI < newTbl.children.length; skI++) {
+          var skEl = newTbl.children[skI];
+          if (!skEl || skEl.nodeType !== 1 || !skEl.classList) { continue; }
+          if (skEl.classList.contains('wk-flip-shared') || skEl.classList.contains('wk-flip-host') || skEl.classList.contains('day-pill')) { continue; }
+          trackAnim(node, skEl.animate(
+            [{ opacity: skelFrom }, { opacity: 1 }],
+            { duration: skelDur, delay: delay + skelOff, easing: EASE_OUT_CUBIC_CSS, fill: 'both' }
+          ));
+          touch(skEl);
+          skelCount++;
+        }
+        if (skelCount > 0) { markEnd(delay + skelOff + skelDur); }
+      }
+      if (!sameStruct) {
+        var txtNodes = pm.body.querySelectorAll('.wt-block.wk-flip-text-in > span, .ev-chip.wk-flip-text-in > .txt, .wt-time.wk-flip-time-in > .t, .wt-time.wk-flip-time-in > .range-line');
+        for (var txI = 0; txI < txtNodes.length; txI++) {
+          var tn = txtNodes[txI];
+          trackAnim(node, tn.animate(
+            [
+              { opacity: 0, offset: 0 },
+              { opacity: 0, offset: 0.38 },
+              { opacity: 1, offset: 1 }
+            ],
+            { duration: dur, delay: delay, easing: EASE_OUT_CUBIC_CSS, fill: 'both' }
+          ));
+          touch(tn);
+        }
+        var sibs = pm.body.querySelectorAll('.segmented, .zone-tools, .ev-list, .mini-foot');
+        var sibY = growing ? 4 : -4;
+        for (var si = 0; si < sibs.length; si++) {
+          trackAnim(node, sibs[si].animate(
+            [
+              { opacity: 0, transform: 'translate3d(0,' + sibY + 'px,0)' },
+              { opacity: 1, transform: 'translate3d(0,0,0)' }
+            ],
+            { duration: bodyDur, delay: delay + bodyDelay, easing: EASE_OUT_CUBIC_CSS, fill: 'both' }
+          ));
+          touch(sibs[si]);
+        }
+        if (sibs.length) { markEnd(delay + bodyDelay + bodyDur); }
+      }
     }
 
-    /* 3c) WAAPI 同批起跑 */
-    var totalAnims = activeKeys.length;
-    var finishedAnims = 0;
     for (var p = 0; p < activeKeys.length; p++) {
       var pk = activeKeys[p];
       var pm = metricsMap[pk];
       var node = pm.node, a = pm.a, b = pm.b;
       var delay = stagger * p;
-      var dx = a.x - b.x, dy = a.y - b.y;
+      var touched = [];
+      function touch(elNode, isDayPill) {
+        if (!elNode) { return; }
+        touched.push({ el: elNode, isDayPill: !!isDayPill, origOpacity: elNode.style.opacity });
+      }
+      function markEnd(endMs) {
+        if (endMs > maxEnd) { maxEnd = endMs; }
+      }
 
-      // 外壳同线程插值 left / top / width / height（消除主线程 width 与合成线程 transform 差 1 帧导致的右边缘闪烁）
-      node.__morph = node.animate(
+      var dx = a.x - b.x;
+      var dy = a.y - b.y;
+      var sx0 = Math.max(0.05, a.w / pm.mw);
+      var sy0 = Math.max(0.05, a.h / pm.mh);
+      var sx1 = Math.max(0.05, b.w / pm.mw);
+      var sy1 = Math.max(0.05, b.h / pm.mh);
+
+      var zAnim = trackAnim(node, node.animate(
         [
-          { left: a.x.toFixed(1) + 'px', top: a.y.toFixed(1) + 'px', width: a.w.toFixed(1) + 'px', height: a.h.toFixed(1) + 'px' },
-          { left: b.x.toFixed(1) + 'px', top: b.y.toFixed(1) + 'px', width: b.w.toFixed(1) + 'px', height: b.h.toFixed(1) + 'px' }
+          { transform: 'translate3d(' + dx.toFixed(2) + 'px,' + dy.toFixed(2) + 'px,0) scale(' + sx0.toFixed(5) + ',' + sy0.toFixed(5) + ')' },
+          { transform: 'translate3d(0,0,0) scale(' + sx1.toFixed(5) + ',' + sy1.toFixed(5) + ')' }
         ],
         { duration: dur, delay: delay, easing: ease, fill: 'both' }
-      );
+      ));
+      var zEnd = delay + dur;
+      markEnd(zEnd);
+      if (zEnd > primaryEnd) {
+        primaryEnd = zEnd;
+        primaryAnim = zAnim;
+      }
 
-      if (pm.headR && pm.headR.animate && pm.zSnap && pm.zSnap.toggleVisible !== pm.curToggleVisible && pm.zSnap.badgeLeft != null && pm.curBadgeLeft != null) {
-        var shiftX = (pm.zSnap.badgeLeft - a.w) - (pm.curBadgeLeft - b.w);
-        var maxLeft = (pm.headGap != null) ? Math.max(0, pm.headGap - 8) : Math.abs(shiftX);
-        if (shiftX < 0) { shiftX = -Math.min(-shiftX, maxLeft); }
-        if (Math.abs(shiftX) > 0.5) {
-          pm.headR.__hAnim = pm.headR.animate(
-            [
-              { transform: 'translate3d(' + shiftX.toFixed(1) + 'px,0,0)' },
-              { transform: 'translate3d(0,0,0)' }
-            ],
-            { duration: dur, delay: delay, easing: ease, fill: 'both' }
-          );
+      // .zone-inner 精确偏移反缩放（0 文字变形 / 0 padding 漂移）
+      if (pm.inner) {
+        var needInnerCs = Math.abs(sx0 - 1) > 0.0005 || Math.abs(sy0 - 1) > 0.0005
+          || Math.abs(sx1 - 1) > 0.0005 || Math.abs(sy1 - 1) > 0.0005;
+        if (needInnerCs) {
+          trackAnim(node, pm.inner.animate(
+            buildCounterScaleFrames(sx0, sy0, sx1, sy1, pm.padL, pm.padT, easeVals32),
+            { duration: dur, delay: delay, easing: 'linear', fill: 'both' }
+          ));
         }
+      }
+
+      // 展开态高亮描边（.zone-ring z-index: 10 恒在最上层，0 闪烁）
+      if (pm.wasExpanded !== pm.isExpanded && pm.ringEl) {
+        trackAnim(node, pm.ringEl.animate(
+          [{ opacity: pm.wasExpanded ? 1 : 0 }, { opacity: pm.isExpanded ? 1 : 0 }],
+          { duration: dur, delay: delay, easing: ease, fill: 'both' }
+        ));
+      }
+
+      // 栏头实时贴边跟踪
+      if (pm.headR) {
+        var toggleShift = 0;
+        if (pm.zSnap && pm.zSnap.toggleVisible !== pm.curToggleVisible && pm.zSnap.badgeLeft != null && pm.curBadgeLeft != null) {
+          toggleShift = (pm.zSnap.badgeLeft - a.w) - (pm.curBadgeLeft - b.w);
+        }
+        var startDx = (a.w - b.w) + toggleShift;
+        if (Math.abs(a.w - b.w) >= 0.5 || Math.abs(toggleShift) > 0.5) {
+          var maxLeft = (pm.headGap != null) ? Math.max(0, pm.headGap - 6) : null;
+          if (startDx < 0 && maxLeft != null && -startDx > maxLeft) {
+            trackAnim(node, pm.headR.animate(
+              buildHeadShiftFrames(startDx, maxLeft, easeVals24),
+              { duration: dur, delay: delay, easing: 'linear', fill: 'both' }
+            ));
+          } else {
+            trackAnim(node, pm.headR.animate(
+              [
+                { transform: 'translate3d(' + startDx.toFixed(2) + 'px,0,0)' },
+                { transform: 'translate3d(0,0,0)' }
+              ],
+              { duration: dur, delay: delay, easing: ease, fill: 'both' }
+            ));
+          }
+          touch(pm.headR);
+        }
+      }
+
+      if (pm.wasExpanded !== pm.isExpanded && pm.toggleSvg) {
+        var tsDur = Math.max(80, Math.min(dur, Math.round(260 / speed)));
+        trackAnim(node, pm.toggleSvg.animate(
+          [
+            { transform: 'scale(0.74) rotate(-25deg)' },
+            { transform: 'scale(1) rotate(0deg)' }
+          ],
+          { duration: tsDur, delay: delay, easing: EASE_OUT_CUBIC_CSS, fill: 'both' }
+        ));
+        touch(pm.toggleSvg);
+        markEnd(delay + tsDur);
       }
 
       if (pm.zSnap && !pm.zSnap.toggleVisible && pm.curToggleVisible && pm.headR) {
         var headToggle = pm.headR.querySelector('.zone-toggle');
-        if (headToggle && headToggle.animate) {
-          pm.headR.__toggleAnim = headToggle.animate(
+        if (headToggle) {
+          var htDur = Math.max(100, Math.round(dur * 0.60));
+          var htOff = Math.round(dur * 0.25);
+          trackAnim(node, headToggle.animate(
             [
               { opacity: 0, transform: 'scale(0.75)' },
               { opacity: 1, transform: 'scale(1)' }
             ],
-            {
-              duration: Math.max(100, Math.round(dur * 0.60)),
-              delay: delay + Math.round(dur * 0.25),
-              easing: 'ease-out',
-              fill: 'both'
-            }
-          );
+            { duration: htDur, delay: delay + htOff, easing: EASE_OUT_CUBIC_CSS, fill: 'both' }
+          ));
+          touch(headToggle);
+          markEnd(delay + htOff + htDur);
         }
       }
 
-      if (node.__toggleGhost && node.__toggleGhost.animate) {
+      if (node.__toggleGhost) {
+        var tgDur = Math.round(110 / speed);
         var tgEl = node.__toggleGhost;
-        tgEl.__tgAnim = tgEl.animate(
+        var tgAnim = trackAnim(node, tgEl.animate(
           [
             { opacity: 1, transform: 'scale(1)' },
             { opacity: 0, transform: 'scale(0.82)' }
           ],
-          { duration: Math.round(110 / speed), delay: delay, easing: 'ease-out', fill: 'forwards' }
-        );
-        tgEl.__tgAnim.onfinish = (function (elOut, zRef) {
-          return function () {
-            if (elOut.parentNode) { elOut.parentNode.removeChild(elOut); }
-            if (zRef.__toggleGhost === elOut) { zRef.__toggleGhost = null; }
-          };
-        })(tgEl, node);
+          { duration: tgDur, delay: delay, easing: EASE_OUT_CUBIC_CSS, fill: 'forwards' }
+        ));
+        tgAnim.onfinish = (function (elOut) {
+          return function () { elOut.style.visibility = 'hidden'; };
+        })(tgEl);
+        markEnd(delay + tgDur);
       }
 
       if (pm.zSnap && pm.zSnap.badgeLeft == null && pm.curBadgeLeft != null && pm.headR) {
         var headBadge = pm.headR.querySelector('.zone-badge');
-        if (headBadge && headBadge.animate) {
-          headBadge.__badgeAnim = headBadge.animate(
+        if (headBadge) {
+          var hbDur = Math.max(100, Math.round(dur * 0.52));
+          var hbOff = Math.round(dur * 0.14);
+          trackAnim(node, headBadge.animate(
             [{ opacity: 0 }, { opacity: 1 }],
-            {
-              duration: Math.max(100, Math.round(dur * 0.52)),
-              delay: delay + Math.round(dur * 0.14),
-              easing: 'ease-out',
-              fill: 'both'
-            }
-          );
+            { duration: hbDur, delay: delay + hbOff, easing: EASE_OUT_CUBIC_CSS, fill: 'both' }
+          ));
+          touch(headBadge);
+          markEnd(delay + hbOff + hbDur);
         }
       }
 
@@ -783,7 +1269,7 @@ var AR = window.AR || (window.AR = {});
         var ghostCompact = node.__morphGhost.classList.contains('is-compact');
         var bodyCompact = node.classList.contains('compact');
         var ghostDur = Math.max(90, Math.round(dur * 0.36));
-        var bodyDelay = delay + Math.max(24, Math.round(dur * 0.10));
+        var bodyDelay = Math.max(24, Math.round(dur * 0.10));
         var bodyDur = Math.max(120, Math.round(dur * 0.50));
         var matchedWeekKeys = [];
         if (pk === 'week' && pm.zSnap.weekBlocks && pm.newWeekBlocks) {
@@ -795,244 +1281,220 @@ var AR = window.AR || (window.AR = {});
           }
         }
 
-        node.__morphGhost.style.transformOrigin = ghostCompact ? 'center center' : 'top center';
-        node.__morphGhost.__gAnim = node.__morphGhost.animate(
+        var gEl = node.__morphGhost;
+        gEl.style.transformOrigin = ghostCompact ? 'center center' : 'top center';
+        var gAnim = trackAnim(node, gEl.animate(
           [
             { opacity: 1, transform: 'scale(1)' },
             { opacity: 0, transform: 'scale(0.992)' }
           ],
-          { duration: ghostDur, delay: delay, easing: 'ease-in', fill: 'forwards' }
-        );
-        node.__morphGhost.__gAnim.onfinish = (function (gEl, zRef) {
-          return function () {
-            if (gEl.parentNode) { gEl.parentNode.removeChild(gEl); }
-            if (zRef.__morphGhost === gEl) { zRef.__morphGhost = null; }
-          };
-        })(node.__morphGhost, node);
+          { duration: ghostDur, delay: delay, easing: EASE_IN_QUAD_CSS, fill: 'forwards' }
+        ));
+        gAnim.onfinish = (function (elOut) {
+          return function () { elOut.style.visibility = 'hidden'; };
+        })(gEl);
+        markEnd(delay + ghostDur);
 
         if (matchedWeekKeys.length > 0) {
-          node.classList.add('wk-has-shared');
-          pm.body.style.setProperty('--wk-skel-dur', Math.max(120, Math.round(dur * 0.52)) + 'ms');
-          pm.body.style.setProperty('--wk-skel-delay', (delay + Math.max(28, Math.round(dur * 0.14))) + 'ms');
-          pm.body.style.setProperty('--wk-text-dur', dur + 'ms');
-          var newTbl = pm.body.querySelector('.week-table, .mini-table');
-          if (newTbl) { newTbl.classList.add('wk-flipping'); }
-          var sibs = pm.body.querySelectorAll('.segmented, .zone-tools, .ev-list, .mini-foot');
-          for (var si = 0; si < sibs.length; si++) {
-            if (sibs[si].animate) {
-              sibs[si].__fkAnim = sibs[si].animate(
-                [
-                  { opacity: 0, transform: 'translate3d(0,' + (growing ? 4 : -4) + 'px,0)' },
-                  { opacity: 1, transform: 'translate3d(0,0,0)' }
-                ],
-                { duration: bodyDur, delay: bodyDelay, easing: 'ease-out', fill: 'both' }
-              );
-            }
-          }
-          for (var mwi = 0; mwi < matchedWeekKeys.length; mwi++) {
-            var mKey = matchedWeekKeys[mwi];
-            var prevB = pm.zSnap.weekBlocks[mKey];
-            var curB = pm.newWeekBlocks[mKey];
-            if (!prevB || !curB || curB.w < 2 || curB.h < 2) { continue; }
-            var prevEls = prevB.els || (prevB.el ? [prevB.el] : []);
-            for (var pei = 0; pei < prevEls.length; pei++) {
-              if (prevEls[pei]) { prevEls[pei].style.opacity = '0'; }
-            }
-            var curEls = curB.els || (curB.el ? [curB.el] : []);
-            var mode = curB.mode || 'morph';
-            for (var cei = 0; cei < curEls.length; cei++) {
-              var cEl = curEls[cei];
-              if (!cEl || !cEl.animate) { continue; }
-              cEl.classList.add('wk-flip-shared');
-              if (curB.isEvent && cEl.parentNode && cEl.parentNode.classList) {
-                cEl.parentNode.classList.add('wk-flip-host');
-              }
-              if (mode === 'translate-center') {
-                var cfx = (prevB.x + prevB.w / 2) - (curB.x + curB.w / 2);
-                var cfy = (prevB.y + prevB.h / 2) - (curB.y + curB.h / 2);
-                cEl.__fkAnim = cEl.animate(
-                  [
-                    { transform: 'translate3d(' + cfx.toFixed(1) + 'px,' + cfy.toFixed(1) + 'px,0)' },
-                    { transform: 'translate3d(0,0,0)' }
-                  ],
-                  { duration: dur, delay: delay, easing: ease, fill: 'both' }
-                );
-              } else if (mode === 'translate-y') {
-                var tfy = (prevB.y + prevB.h / 2) - (curB.y + curB.h / 2);
-                if (cEl.classList.contains('wt-time')) { cEl.classList.add('wk-flip-time-in'); }
-                cEl.__fkAnim = cEl.animate(
-                  [
-                    { transform: 'translate3d(0,' + tfy.toFixed(1) + 'px,0)' },
-                    { transform: 'translate3d(0,0,0)' }
-                  ],
-                  { duration: dur, delay: delay, easing: ease, fill: 'both' }
-                );
-              } else {
-                var erItem = (curEls.length > 1) ? cEl.getBoundingClientRect() : null;
-                var tzRect = erItem ? node.getBoundingClientRect() : null;
-                var tx = erItem ? (erItem.left - tzRect.left) : curB.x;
-                var ty = erItem ? (erItem.top - tzRect.top) : curB.y;
-                var tw = erItem ? erItem.width : curB.w;
-                var th = erItem ? erItem.height : curB.h;
-                if (tw < 2 || th < 2) { continue; }
-                if (cEl.classList.contains('wt-block') || cEl.classList.contains('ev-span')) {
-                  cEl.classList.add('wk-flip-text-in');
-                }
-                var wfx = prevB.x - tx;
-                var wfy = prevB.y - ty;
-                var wfsx = prevB.w / tw;
-                var wfsy = prevB.h / th;
-                cEl.style.transformOrigin = '0 0';
-                cEl.__fkAnim = cEl.animate(
-                  [
-                    { transform: 'translate3d(' + wfx.toFixed(1) + 'px,' + wfy.toFixed(1) + 'px,0) scale(' + wfsx.toFixed(4) + ',' + wfsy.toFixed(4) + ')' },
-                    { transform: 'translate3d(0,0,0) scale(1,1)' }
-                  ],
-                  { duration: dur, delay: delay, easing: ease, fill: 'both' }
-                );
-              }
-            }
-          }
-          if (pm.zSnap.weekDayPill && pm.newDayPill && pm.newDayPill.el && pm.newDayPill.w > 2 && pm.newDayPill.h > 2) {
-            if (pm.zSnap.weekDayPill.el) { pm.zSnap.weekDayPill.el.style.opacity = '0'; }
-            var curPTx = Number(pm.newDayPill.el.__tx) || 0;
-            var curPTy = Number(pm.newDayPill.el.__ty) || 0;
-            var pfx = pm.zSnap.weekDayPill.x - pm.newDayPill.x;
-            var pfy = pm.zSnap.weekDayPill.y - pm.newDayPill.y;
-            var pfsx = pm.zSnap.weekDayPill.w / pm.newDayPill.w;
-            var pfsy = pm.zSnap.weekDayPill.h / pm.newDayPill.h;
-            pm.newDayPill.el.style.transformOrigin = '0 0';
-            pm.newDayPill.el.__fkAnim = pm.newDayPill.el.animate(
-              [
-                { transform: 'translate3d(' + (curPTx + pfx).toFixed(1) + 'px,' + (curPTy + pfy).toFixed(1) + 'px,0) scale(' + pfsx.toFixed(4) + ',' + pfsy.toFixed(4) + ')' },
-                { transform: 'translate3d(' + curPTx.toFixed(1) + 'px,' + curPTy.toFixed(1) + 'px,0) scale(1,1)' }
-              ],
-              { duration: dur, delay: delay, easing: ease, fill: 'both' }
-            );
-          }
+          launchWeekFlip(pm, matchedWeekKeys, growing, bodyDelay, bodyDur, delay, touch, markEnd, false);
         } else {
           pm.body.style.transformOrigin = bodyCompact ? 'center center' : 'top center';
           var inY = growing ? 4 : -3;
-          pm.body.__bAnim = pm.body.animate(
+          trackAnim(node, pm.body.animate(
             [
               { opacity: 0, transform: 'translate3d(0,' + inY + 'px,0)' },
               { opacity: 1, transform: 'translate3d(0,0,0)' }
             ],
-            { duration: bodyDur, delay: bodyDelay, easing: 'ease-out', fill: 'both' }
-          );
+            { duration: bodyDur, delay: delay + bodyDelay, easing: EASE_OUT_CUBIC_CSS, fill: 'both' }
+          ));
+          touch(pm.body);
+          markEnd(delay + bodyDelay + bodyDur);
         }
       } else if (pm.isSameStruct) {
         if (node.__extraGhosts && node.__extraGhosts.length) {
           for (var gi = 0; gi < node.__extraGhosts.length; gi++) {
             var egNode = node.__extraGhosts[gi];
-            egNode.__egAnim = egNode.animate(
+            var egAnim = trackAnim(node, egNode.animate(
               [
                 { opacity: 1, transform: 'translate3d(0,0,0)' },
                 { opacity: 0, transform: 'translate3d(0,-4px,0)' }
               ],
-              { duration: extraOutDur, delay: delay, easing: 'ease-in', fill: 'forwards' }
-            );
-            egNode.__egAnim.onfinish = (function (elOut, zRef) {
-              return function () {
-                if (elOut.parentNode) { elOut.parentNode.removeChild(elOut); }
-                if (zRef.__extraGhosts) {
-                  zRef.__extraGhosts = zRef.__extraGhosts.filter(function (x) { return x !== elOut; });
-                }
-              };
-            })(egNode, node);
+              { duration: extraOutDur, delay: delay, easing: EASE_IN_QUAD_CSS, fill: 'forwards' }
+            ));
+            egAnim.onfinish = (function (elOut) {
+              return function () { elOut.style.visibility = 'hidden'; };
+            })(egNode);
+          }
+          markEnd(delay + extraOutDur);
+        }
+        var sameWkKeys = [];
+        if (pk === 'week' && pm.zSnap && pm.zSnap.weekBlocks && pm.newWeekBlocks) {
+          for (var swk in pm.newWeekBlocks) {
+            if (Object.prototype.hasOwnProperty.call(pm.newWeekBlocks, swk)
+              && Object.prototype.hasOwnProperty.call(pm.zSnap.weekBlocks, swk)) {
+              sameWkKeys.push(swk);
+            }
           }
         }
-        if (useFlipSync && pm.zSnap && pm.zSnap.fks && pm.body) {
+        if (sameWkKeys.length > 0) {
+          launchWeekFlip(pm, sameWkKeys, (b.w * b.h) >= (a.w * a.h), 0, dur, delay, touch, markEnd, true);
+        } else if (useFlipSync && pm.zSnap && pm.zSnap.fks && pm.body) {
           var oldMap = pm.zSnap.fks;
           var curMap = newFksMap[pk] || {};
-          var fkDelta = {};
-          for (var dk in curMap) {
-            if (!Object.prototype.hasOwnProperty.call(curMap, dk)) { continue; }
-            var dPrev = oldMap[dk], dCur = curMap[dk];
-            if (!dPrev || !dCur) { continue; }
-            fkDelta[dk] = { dx: dPrev.x - dCur.x, dy: dPrev.y - dCur.y };
-          }
-          var csTracked = [];
           for (var fk in curMap) {
             if (!Object.prototype.hasOwnProperty.call(curMap, fk)) { continue; }
             var prevFk = oldMap[fk], curFk = curMap[fk];
             if (!prevFk || !curFk) { continue; }
-            var fx = fkDelta[fk].dx, fy = fkDelta[fk].dy;
-            var pFkEl = (curFk.el && curFk.el.parentNode && curFk.el.parentNode.closest)
-              ? curFk.el.parentNode.closest('[data-fk]') : null;
-            if (pFkEl) {
-              var pFkKey = pFkEl.getAttribute('data-fk');
-              if (pFkKey && Object.prototype.hasOwnProperty.call(fkDelta, pFkKey) && curMap[pFkKey] && !curMap[pFkKey].scaleFk) {
-                fx -= fkDelta[pFkKey].dx;
-                fy -= fkDelta[pFkKey].dy;
-              }
-            }
+            var fx = prevFk.x - curFk.x, fy = prevFk.y - curFk.y;
             var fsx = curFk.w > 4 ? (prevFk.w / curFk.w) : 1;
             var fsy = curFk.h > 4 ? (prevFk.h / curFk.h) : 1;
-            if (!curFk.scaleFk && curFk.csChildren && curFk.csChildren.length && curFk.w > 4 && curFk.h > 4) {
+            var isCompactCard = (fk === 'zc-main') || !!(curFk.el && curFk.el.classList && curFk.el.classList.contains('zone-compact'));
+            if (isCompactCard) {
+              var cfx = (prevFk.x + prevFk.w / 2) - (curFk.x + curFk.w / 2);
+              var cfy = (prevFk.y + prevFk.h / 2) - (curFk.y + curFk.h / 2);
+              if (Math.abs(cfx) > 0.5 || Math.abs(cfy) > 0.5) {
+                trackAnim(node, curFk.el.animate(
+                  [
+                    { transform: 'translate3d(' + cfx.toFixed(2) + 'px,' + cfy.toFixed(2) + 'px,0)' },
+                    { transform: 'translate3d(0,0,0)' }
+                  ],
+                  { duration: dur, delay: delay, easing: ease, fill: 'both' }
+                ));
+                touch(curFk.el);
+              }
+              continue;
+            }
+            var info = curFk.csInfo;
+            if (!curFk.scaleFk && info && info.csChildren && info.csChildren.length && curFk.w > 4 && curFk.h > 4) {
               curFk.el.style.transformOrigin = '0 0';
-              curFk.el.__fkAnim = curFk.el.animate(
+              trackAnim(node, curFk.el.animate(
                 [
-                  { transform: 'translate3d(' + fx.toFixed(1) + 'px,' + fy.toFixed(1) + 'px,0) scale(' + fsx.toFixed(4) + ',' + fsy.toFixed(4) + ')' },
+                  { transform: 'translate3d(' + fx.toFixed(2) + 'px,' + fy.toFixed(2) + 'px,0) scale(' + fsx.toFixed(5) + ',' + fsy.toFixed(5) + ')' },
                   { transform: 'translate3d(0,0,0) scale(1,1)' }
                 ],
                 { duration: dur, delay: delay, easing: ease, fill: 'both' }
-              );
-              for (var csi = 0; csi < curFk.csChildren.length; csi++) {
-                var cEntry = curFk.csChildren[csi];
-                if (!cEntry.el || !cEntry.el.animate) { continue; }
+              ));
+              touch(curFk.el);
+              var minPinOx = info.minPinOx || 0;
+              for (var csi = 0; csi < info.csChildren.length; csi++) {
+                var cEntry = info.csChildren[csi];
+                if (!cEntry.el) { continue; }
                 cEntry.el.style.transformOrigin = (-cEntry.ox).toFixed(1) + 'px ' + (-cEntry.oy).toFixed(1) + 'px';
-                cEntry.el.__fkAnim = cEntry.el.animate(
-                  buildCounterScaleFrames(fsx, fsy, 1, 1, easeName, cEntry.keepY),
+                trackAnim(node, cEntry.el.animate(
+                  buildCardCsFrames(fsx, fsy, cEntry.keepX, cEntry.keepY, cEntry.pinRight, curFk.w, minPinOx, easeVals24),
                   { duration: dur, delay: delay, easing: 'linear', fill: 'both' }
-                );
-                csTracked.push(cEntry.el);
+                ));
+                touch(cEntry.el);
+              }
+              if (Math.abs(fsx - 1) > 0.002) {
+                if (info.rightPins && info.rightPins.length) {
+                  var rpFrames = buildRightPinFrames(fsx, curFk.w, minPinOx, easeVals24);
+                  for (var rpi = 0; rpi < info.rightPins.length; rpi++) {
+                    var rpEntry = info.rightPins[rpi];
+                    if (!rpEntry.el) { continue; }
+                    trackAnim(node, rpEntry.el.animate(
+                      rpFrames,
+                      { duration: dur, delay: delay, easing: 'linear', fill: 'both' }
+                    ));
+                    touch(rpEntry.el);
+                  }
+                }
+                if (info.stretchXs && info.stretchXs.length) {
+                  var sxFrames = buildStretchXFrames(fsx, easeVals24);
+                  for (var sxi = 0; sxi < info.stretchXs.length; sxi++) {
+                    var sxEl = info.stretchXs[sxi];
+                    if (!sxEl) { continue; }
+                    sxEl.style.transformOrigin = '0 50%';
+                    trackAnim(node, sxEl.animate(
+                      sxFrames,
+                      { duration: dur, delay: delay, easing: 'linear', fill: 'both' }
+                    ));
+                    touch(sxEl);
+                  }
+                }
+              }
+              if (fsy < 0.72 && curFk.el.querySelectorAll) {
+                var dExtras = curFk.el.querySelectorAll('[data-detail-extra="1"]');
+                var deDur = Math.max(120, Math.round(dur * 0.55));
+                var deOff = Math.round(dur * 0.16);
+                for (var dei = 0; dei < dExtras.length; dei++) {
+                  touch(dExtras[dei]);
+                  dExtras[dei].style.opacity = '0';
+                  trackAnim(node, dExtras[dei].animate(
+                    [{ opacity: 0 }, { opacity: 1 }],
+                    { duration: deDur, delay: delay + deOff, easing: EASE_OUT_CUBIC_CSS, fill: 'both' }
+                  ));
+                }
+                if (dExtras.length) { markEnd(delay + deOff + deDur); }
               }
             } else if (curFk.scaleFk && curFk.w > 4 && curFk.h > 4) {
               curFk.el.style.transformOrigin = '0 0';
-              curFk.el.__fkAnim = curFk.el.animate(
+              trackAnim(node, curFk.el.animate(
                 [
-                  { transform: 'translate3d(' + fx.toFixed(1) + 'px,' + fy.toFixed(1) + 'px,0) scale(' + fsx.toFixed(4) + ',' + fsy.toFixed(4) + ')' },
+                  { transform: 'translate3d(' + fx.toFixed(2) + 'px,' + fy.toFixed(2) + 'px,0) scale(' + fsx.toFixed(5) + ',' + fsy.toFixed(5) + ')' },
                   { transform: 'translate3d(0,0,0) scale(1,1)' }
                 ],
                 { duration: dur, delay: delay, easing: ease, fill: 'both' }
-              );
+              ));
+              touch(curFk.el);
             } else if (Math.abs(fx) > 1 || Math.abs(fy) > 1) {
-              curFk.el.__fkAnim = curFk.el.animate(
+              trackAnim(node, curFk.el.animate(
                 [
-                  { transform: 'translate3d(' + fx.toFixed(1) + 'px,' + fy.toFixed(1) + 'px,0)' },
+                  { transform: 'translate3d(' + fx.toFixed(2) + 'px,' + fy.toFixed(2) + 'px,0)' },
                   { transform: 'translate3d(0,0,0)' }
                 ],
                 { duration: dur, delay: delay, easing: ease, fill: 'both' }
-              );
+              ));
+              touch(curFk.el);
             }
           }
-          if (csTracked.length) { node.__fkCsEls = csTracked; }
           var extrasIn = pm.body.querySelectorAll('[data-zone-extra="1"]');
+          var eiDur = Math.max(100, Math.round(dur * 0.60));
+          var eiOff = Math.round(dur * 0.30);
           for (var eiIn = 0; eiIn < extrasIn.length; eiIn++) {
-            extrasIn[eiIn].__fkAnim = extrasIn[eiIn].animate(
+            trackAnim(node, extrasIn[eiIn].animate(
               [
                 { opacity: 0, transform: 'translate3d(0,-6px,0)' },
                 { opacity: 1, transform: 'translate3d(0,0,0)' }
               ],
-              {
-                duration: Math.max(100, Math.round(dur * 0.60)),
-                delay: delay + Math.round(dur * 0.30),
-                easing: 'ease-out',
-                fill: 'both'
-              }
-            );
+              { duration: eiDur, delay: delay + eiOff, easing: EASE_OUT_CUBIC_CSS, fill: 'both' }
+            ));
+            touch(extrasIn[eiIn]);
           }
+          if (extrasIn.length) { markEnd(delay + eiOff + eiDur); }
         }
       }
 
-      node.__morph.onfinish = (function (target, rect) {
-        return function () {
-          setRectsOne(target, rect);
-          finishedAnims++;
-          if (finishedAnims >= totalAnims && opts.onAllFinish) { opts.onAllFinish(); }
-        };
-      })(node, b);
+      node.__morphTouched = touched;
+      donePairs.push({ node: node, rect: b });
+    }
+
+    var mySeq = ++morphSeq;
+    var run = {
+      timer: 0,
+      seq: mySeq,
+      finished: false,
+      jobs: donePairs,
+      onAllFinish: opts.onAllFinish || null
+    };
+    activeRun = run;
+
+    function finishOnce() {
+      if (!activeRun || activeRun.seq !== mySeq || activeRun.finished) { return; }
+      activeRun.finished = true;
+      if (activeRun.timer) {
+        try { clearTimeout(activeRun.timer); } catch (e) { }
+        activeRun.timer = 0;
+      }
+      var finCb = activeRun.onAllFinish;
+      activeRun = null;
+      finishBatch(donePairs);
+      if (finCb) { finCb(); }
+    }
+
+    run.timer = setTimeout(finishOnce, maxEnd + 24);
+    if (primaryAnim && maxEnd <= primaryEnd + 4) {
+      primaryAnim.onfinish = finishOnce;
     }
   }
 

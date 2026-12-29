@@ -1269,7 +1269,7 @@ if (fs.existsSync(macPlistPath)) {
       && visionJs.indexOf('allegro.vision.cfg.v1') >= 0);
 
     const remJs2 = fs.readFileSync(path.join(appDir, 'js/reminders.js'), 'utf8');
-    ok('C250 AI 通知重构契约（统一 AI 接口 / soul.md 预设 / 5 层去重 / 30 天重要事项 / 三级通道与 10 分钟推迟）',
+    ok('C250 AI 通知重构契约（统一 AI 接口 / soul.md 预设 / 5 层去重 / 30 天重要事项 / 三级通道与现在没空/已完成重排）',
       visionJs.indexOf('completeText') >= 0
       && visionJs.indexOf('notifyModel') >= 0
       && coreSrc3.indexOf('notifSmart') >= 0
@@ -1280,13 +1280,18 @@ if (fs.existsSync(macPlistPath)) {
       && remJs2.indexOf('effectiveList') >= 0
       && remJs2.indexOf('allegro.reminders.ledger.v1') >= 0
       && remJs2.indexOf('urgent') >= 0
+      && remJs2.indexOf('onNotificationAction') >= 0
+      && remJs2.indexOf('rescheduleBusyWithAI') >= 0
+      && remJs2.indexOf('sendQuietNotification') >= 0
       && panels5.indexOf('安排方式') >= 0
       && panels5.indexOf('自动安排') >= 0
       && panels5.indexOf('按原时间') >= 0
       && panels5.indexOf('写法与作息') >= 0
       && recvJava.indexOf('urgent_reminders') >= 0
-      && schedJava.indexOf('ACTION_SNOOZE') >= 0
-      && appDelM.indexOf('allegro_snooze_10m') >= 0
+      && schedJava.indexOf('ACTION_BUSY') >= 0
+      && schedJava.indexOf('ACTION_DONE') >= 0
+      && appDelM.indexOf('allegro_busy') >= 0
+      && appDelM.indexOf('allegro_done') >= 0
       && appDelM.indexOf('onOpenReminderTarget') >= 0);
   }
 

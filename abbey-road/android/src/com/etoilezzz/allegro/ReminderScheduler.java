@@ -43,20 +43,24 @@ final class ReminderScheduler {
 
     static final String ACTION_REMIND = "com.etoilezzz.allegro.action.REMIND";
     static final String ACTION_SNOOZE = "com.etoilezzz.allegro.action.SNOOZE";
+    static final String ACTION_BUSY = "com.etoilezzz.allegro.action.BUSY";
+    static final String ACTION_DONE = "com.etoilezzz.allegro.action.DONE";
 
     static final String EXTRA_ID = "reminder_id";
     static final String EXTRA_CODE = "reminder_code";
     static final String EXTRA_TITLE = "reminder_title";
     static final String EXTRA_TEXT = "reminder_text";
     static final String EXTRA_AT_MS = "reminder_at_ms";
-    /** 这条提醒该进哪个通知渠道：urgent / class / daily（老 payload 没有这个字段，按 class 处理）。 */
+    /** 这条提醒该进哪个通知渠道：urgent / class / daily / quiet（老 payload 没有这个字段，按 class 处理）。 */
     static final String EXTRA_CHANNEL = "reminder_channel";
     static final String EXTRA_TARGET = "reminder_target";
+    static final String EXTRA_SOURCE_KEY = "reminder_source_key";
 
     /** 和 ReminderReceiver 的渠道 id 一一对应；这里只存「逻辑名字」，不直接存渠道 id。 */
     static final String CHANNEL_URGENT = "urgent";
     static final String CHANNEL_CLASS = "class";
     static final String CHANNEL_DAILY = "daily";
+    static final String CHANNEL_QUIET = "quiet";
 
     private static final String PREFS = "abbeyroad_reminders";
     private static final String KEY_CODES = "codes";
@@ -142,6 +146,7 @@ final class ReminderScheduler {
                 String channel = normalizeChannel(o.optString("channel", ""));
                 String target = clamp(o.optString("target", ""), 128);
                 String key = (id == null || id.trim().length() == 0) ? ("reminder-" + atMs) : id.trim();
+                String sourceKey = clamp(o.optString("sourceKey", key), 160);
                 int code = key.hashCode();
 
                 Intent intent = baseIntent(ctx);
@@ -152,6 +157,7 @@ final class ReminderScheduler {
                 intent.putExtra(EXTRA_AT_MS, atMs);
                 intent.putExtra(EXTRA_CHANNEL, channel);
                 intent.putExtra(EXTRA_TARGET, target);
+                intent.putExtra(EXTRA_SOURCE_KEY, sourceKey);
 
                 if (setAlarm(ctx, code, atMs, intent)) {
                     codes.add(code);
@@ -475,11 +481,32 @@ final class ReminderScheduler {
         return ok;
     }
 
-    /** "urgent" → urgent，"daily" → daily，其余（含 null / 空 / 未知值）→ class。 */
+    /** 通知栏「现在没空」离线兜底提醒（30 分钟后），独立 requestCode，避免被常规重排误删。 */
+    static boolean scheduleFallbackBusy(Context ctx, String channel, String title, String text, String target, String sourceKey, long delayMs) {
+        if (ctx == null) { return false; }
+        long atMs = System.currentTimeMillis() + Math.max(60000L, delayMs);
+        String key = "busy-fb-" + atMs;
+        int code = key.hashCode();
+        Intent intent = baseIntent(ctx);
+        intent.putExtra(EXTRA_ID, key);
+        intent.putExtra(EXTRA_CODE, code);
+        intent.putExtra(EXTRA_TITLE, clamp(title, 120));
+        intent.putExtra(EXTRA_TEXT, clamp(text, 800));
+        intent.putExtra(EXTRA_AT_MS, atMs);
+        intent.putExtra(EXTRA_CHANNEL, normalizeChannel(channel));
+        intent.putExtra(EXTRA_TARGET, clamp(target, 128));
+        intent.putExtra(EXTRA_SOURCE_KEY, clamp(sourceKey, 160));
+        boolean ok = setAlarm(ctx, code, atMs, intent);
+        if (ok) { recordSnoozeCode(ctx, code); }
+        return ok;
+    }
+
+    /** "urgent" → urgent，"daily" → daily，"quiet" → quiet，其余 → class。 */
     private static String normalizeChannel(String raw) {
         if (raw == null) { return CHANNEL_CLASS; }
         String v = raw.trim().toLowerCase(Locale.US);
         if (CHANNEL_URGENT.equals(v)) { return CHANNEL_URGENT; }
+        if (CHANNEL_QUIET.equals(v)) { return CHANNEL_QUIET; }
         return CHANNEL_DAILY.equals(v) ? CHANNEL_DAILY : CHANNEL_CLASS;
     }
 

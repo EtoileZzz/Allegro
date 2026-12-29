@@ -2641,6 +2641,10 @@
     function finishAll() {
       if (settleDone) { return; }
       settleDone = true;
+      for (var ai = 0; ai < tlFlipAnims.length; ai++) {
+        try { tlFlipAnims[ai].onfinish = null; tlFlipAnims[ai].cancel(); } catch (e) { }
+      }
+      tlFlipAnims = [];
       if (tlFlipCleanup === cleanupOverlays) { tlFlipCleanup = null; }
       cleanupOverlays();
     }
@@ -4446,21 +4450,39 @@
     if (!sc || !inner || !hint) { return; }
     var inFolder = ui.scope.indexOf('folder:') === 0;
     function canPull() { return !pullState.busy && sc.scrollTop <= 0; }
+    var pullRaf = 0, pullResetT = 0, pullLastReady = null;
     function setPull(dy) {
+      if (pullResetT) { clearTimeout(pullResetT); pullResetT = 0; }
+      if (!pullState.active) {
+        sc.classList.add('pulling');
+        hint.classList.add('on');
+        pullLastReady = null;
+      }
       pullState.dy = dy;
-      var k = Math.min(78, Math.max(0, dy - 16) * 0.42);
-      sc.classList.add('pulling');
-      inner.style.transform = 'translateY(' + k.toFixed(1) + 'px)';
-      hint.classList.add('on');
-      hint.textContent = inFolder ? (dy > 110 ? '松手添加' : '下拉添加') : (dy > 110 ? '松手同步' : '下拉同步');
+      if (pullRaf) { return; }
+      pullRaf = requestAnimationFrame(function () {
+        pullRaf = 0;
+        var k = Math.min(78, Math.max(0, pullState.dy - 16) * 0.42);
+        inner.style.transform = 'translate3d(0,' + k.toFixed(1) + 'px,0)';
+        var ready = pullState.dy > 110;
+        if (ready !== pullLastReady) {
+          pullLastReady = ready;
+          hint.textContent = inFolder ? (ready ? '松手添加' : '下拉添加') : (ready ? '松手同步' : '下拉同步');
+        }
+      });
     }
     function resetPull(keep) {
+      if (pullRaf) { cancelAnimationFrame(pullRaf); pullRaf = 0; }
       sc.classList.remove('pulling');
       inner.style.transition = 'transform .18s ease-out';
-      inner.style.transform = keep ? 'translateY(32px)' : '';
-      setTimeout(function () { if (!pullState.active && !pullState.busy) { inner.style.transition = ''; } }, 200);
+      inner.style.transform = keep ? 'translate3d(0,32px,0)' : '';
+      if (pullResetT) { clearTimeout(pullResetT); }
+      pullResetT = setTimeout(function () {
+        pullResetT = 0;
+        if (!pullState.active && !pullState.busy) { inner.style.transition = ''; }
+      }, 200);
       if (!keep) { hint.classList.remove('on'); }
-      pullState.dy = 0; pullState.active = false;
+      pullState.dy = 0; pullState.active = false; pullLastReady = null;
     }
     function fire() {
       if (inFolder) { resetPull(false); createNewEntry(null, ui.scope.slice(7)); return; }
@@ -5252,7 +5274,7 @@
         rootEl.style.setProperty('--pk-kb', kb + 'px');
       };
       window.visualViewport.addEventListener('resize', updateKbInset);
-      window.visualViewport.addEventListener('scroll', updateKbInset);
+      window.visualViewport.addEventListener('scroll', updateKbInset, { passive: true });
     }
     return rootEl;
   }
@@ -5424,9 +5446,6 @@
         incomingCols.push(col);
       });
     }
-
-    // 提交首帧几何位置（避免 Chrome/WebView 在同一帧丢弃起始帧）
-    rootEl.offsetWidth;
 
     if (expanding) {
       for (var g = 0; g < ghosts.length; g++) {

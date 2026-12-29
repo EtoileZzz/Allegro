@@ -299,12 +299,7 @@ body[data-tab-pill="outline"] .tabbar .tab-pill {
   display: flex; flex-direction: column;
   padding: var(--zone-pad);
   overflow: hidden;
-  transition: left var(--dur-focus) var(--ease-emphasized),
-              top var(--dur-focus) var(--ease-emphasized),
-              width var(--dur-focus) var(--ease-emphasized),
-              height var(--dur-focus) var(--ease-emphasized),
-              padding var(--dur-standard) var(--ease-standard),
-              box-shadow var(--dur-standard) var(--ease-standard);
+  transition: none;
 }
 .zone-head {
   display: flex; align-items: center; justify-content: space-between;
@@ -1114,6 +1109,7 @@ body[data-reduce-motion="on"] *::after {
   display: grid;
   grid-template-rows: 0fr;
   padding: 0; margin: 0; border: 0;
+  contain: layout style;
   transition: grid-template-rows calc(280ms * var(--motion-scale, 1)) cubic-bezier(.22, 1, .36, 1);
 }
 .ar-acc.is-open {
@@ -1316,7 +1312,7 @@ body[data-reduce-motion="on"] .ar-acc > .ar-acc-in {
   position: absolute; left: 0; top: 0; z-index: 4; pointer-events: none;
   border-radius: 8px; background: var(--accent-soft);
   box-shadow: inset 0 0 0 1.25px var(--accent), 0 3px 10px var(--accent-glow);
-  will-change: transform, width, height;
+  will-change: transform;
 }
 .mg-day { position: relative; z-index: 2; }
 /**
@@ -2294,9 +2290,8 @@ body[data-theme="dark"] .modal-layer.is-sub > .modal-scrim { background: rgba(0,
   opacity: 0;
   transform: translate3d(0, var(--pop-shift), 0) scale(.985);
   transition: opacity var(--dur-pop) var(--ease-pop),
-              transform var(--dur-pop) var(--ease-pop),
-              max-height var(--dur-pop) var(--ease-pop);
-  will-change: transform;
+              transform var(--dur-pop) var(--ease-pop);
+  will-change: auto;
 }
 .modal-root.open .modal-card,
 .modal-layer.open > .modal-card,
@@ -2970,41 +2965,62 @@ body.dev-outline .segmented, body.dev-outline .btn, body.dev-outline .chip-btn {
   overflow: hidden;
   transform-origin: 0 0;
 }
-/* 展开态高亮描边独立成纯 GPU 伪层，只做 0 模糊锐利描边的 opacity 过渡，无内侧雾边、无第 0 帧跳变 */
-.layout .zone::after {
-  content: "";
+/* 展开态高亮描边独立成纯 GPU 节点（.zone-ring），只做 0 模糊锐利描边的 opacity 过渡，
+   直接改 ringEl.style.opacity 避免在 .zone 上写入继承自定义属性引发整棵子树重算 */
+.layout .zone > .zone-ring {
   position: absolute;
   inset: 0;
   border-radius: inherit;
   pointer-events: none;
-  z-index: 2;
+  z-index: 10;
   border: 1.5px solid var(--accent-soft);
   box-shadow: none;
   opacity: 0;
   transition: opacity 220ms var(--ease-standard);
 }
-.layout .zone.expanded::after { opacity: 1; }
-.layout .zone.zone-morphing { contain: none; }
+.layout .zone.expanded > .zone-ring { opacity: 1; }
+.layout .zone.zone-morphing { contain: layout style; }
+.layout .zone.zone-morphing > .zone-ring {
+  transition: none !important;
+}
 .layout .zone.zone-morphing > .zone-inner > .zone-body { contain: layout style; }
+.layout .zone.zone-morphing .zone-inner *,
+.layout .zone.zone-morphing .zone-inner *::before,
+.layout .zone.zone-morphing .zone-inner *::after {
+  transition: none !important;
+}
+.layout .zone.zone-morphing .zone-toggle.zt-anim .zt-svg {
+  animation: none !important;
+}
+/* 踩坑记录：任务条目缩放白条根因与修复
+   右侧「最近的课」里，任务卡（tkTaskCard）通过 wrapAccordion 把 .tk-body 包裹在
+   带 overflow: hidden 的 .ar-acc > .ar-acc-in 内（作业卡无此包裹）；
+   栏缩窄时 .ar-acc 被反缩放在较窄的终态宽度，.ar-acc-in 的 overflow: hidden 会截断
+   横向同步缩放的 .tk-ltrack 进度条与贴边的 .tk-marks / .tk-ddl 徽章，
+   且 .tk-row 常驻 will-change: transform 在 WebKit 下会露出独立合成层裁切白边；
+   外层 .tk-card 本身已有随实时宽度缩放的 overflow: hidden，无需内层重复裁切。
+   因此动画期将已展开的 .ar-acc.is-open / .ar-acc-in 放开为 overflow: visible，
+   并将 .tk-row 的 will-change 收敛为 auto。 */
+.layout .zone.zone-morphing .ar-acc.is-open,
+.layout .zone.zone-morphing .ar-acc.is-open > .ar-acc-in {
+  overflow: visible;
+}
+.layout .zone.zone-morphing .tk-row {
+  will-change: auto;
+}
 body[data-perf="min"] .layout .zone.zone-morphing { box-shadow: none; }
 .layout .zone.zone-morphing.wk-has-shared > .zone-inner > .zone-body { z-index: 3; }
 .layout .zone.zone-morphing .wt-scroll { overflow: visible; }
-@keyframes wkSkeletonIn {
-  0% { opacity: 0; }
-}
-@keyframes wkTextIn {
-  0%, 38% { opacity: 0; }
-}
 .zone-morphing #weekBody .wk-flipping > :not(.wk-flip-shared):not(.wk-flip-host):not(.day-pill) {
-  animation: wkSkeletonIn var(--wk-skel-dur, 240ms) ease-out var(--wk-skel-delay, 90ms) both;
+  opacity: var(--wk-skel-op, 1);
 }
 .zone-morphing #weekBody .wt-block.wk-flip-text-in > span,
 .zone-morphing #weekBody .ev-chip.wk-flip-text-in > .txt {
-  animation: wkTextIn var(--wk-text-dur, 420ms) ease-out both;
+  opacity: var(--wk-text-op, 1);
 }
 .zone-morphing #weekBody .wt-time.wk-flip-time-in > .t,
 .zone-morphing #weekBody .wt-time.wk-flip-time-in > .range-line {
-  animation: wkTextIn var(--wk-text-dur, 420ms) ease-out both;
+  opacity: var(--wk-text-op, 1);
 }
 .zone-morphing #weekBody .wk-flip-shared { z-index: 6; }
 .zone-morphing #weekBody .mg-block.wk-flip-shared,
@@ -3150,10 +3166,11 @@ body[data-perf="min"] .layout .zone.zone-morphing { box-shadow: none; }
 .hw-row.done { overflow: hidden; }
 .hw-row.done.lp-wait { box-shadow: inset 0 0 0 1.5px var(--accent); border-color: transparent; }
 .hw-row.done.lp-wait::after {
-  content: ""; position: absolute; left: 0; bottom: 0; height: 2px;
-  background: var(--accent); animation: hwHold 600ms linear forwards;
+  content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 2px;
+  background: var(--accent); transform-origin: left center;
+  animation: hwHold 600ms linear forwards;
 }
-@keyframes hwHold { from { width: 0; } to { width: 100%; } }
+@keyframes hwHold { from { transform: scaleX(0); } to { transform: scaleX(1); } }
 .hw-tick { flex: 0 0 auto; color: var(--accent); font-size: 12px; }
 .hw-when { margin-left: auto; flex: 0 0 auto; font-size: 10.5px; color: var(--text-tertiary); }
 .hw-more { padding: 4px 2px; font-size: 11.5px; color: var(--accent); }
@@ -3415,10 +3432,10 @@ button.cm-line { cursor: pointer; }
 .pk-opt .pk-tick { flex: 0 0 auto; opacity: 0; color: var(--accent); }
 .pk-opt.on .pk-tick { opacity: 1; }
 
-/* 滑块：位置/尺寸每帧都在写，提前提层，避免大卡片里跟着重绘 */
-.seg-pill { will-change: transform, width, height; }
+/* 滑块：仅保留 GPU 合成属性 transform，移除无效的 width/height 提层 */
+.seg-pill { will-change: transform; }
 .rail-nav .tab-pill,
-.tabbar .tab-pill { will-change: transform, width, height; }
+.tabbar .tab-pill { will-change: transform; }
 
 /* ══════════════════════════════════════════════════════════════
    切换主题的揭示层（.theme-snap）
@@ -3469,6 +3486,10 @@ body[data-perf] .modal-card,
 body[data-perf] .modal-card > .modal-glass,
 body[data-perf] .modal-card .modal-head,
 body[data-perf] .modal-card .modal-actions,
+body[data-perf] .cmd-mask,
+body[data-perf] .cmd-card,
+body[data-perf] .chart-tip,
+body[data-perf] .dt-halo,
 body[data-glass="off"] .rail,
 body[data-glass="off"] .tabbar,
 body[data-glass="off"] .ob-card,
@@ -3478,6 +3499,10 @@ body[data-glass="off"] .modal-card,
 body[data-glass="off"] .modal-card > .modal-glass,
 body[data-glass="off"] .modal-card .modal-head,
 body[data-glass="off"] .modal-card .modal-actions,
+body[data-glass="off"] .cmd-mask,
+body[data-glass="off"] .cmd-card,
+body[data-glass="off"] .chart-tip,
+body[data-glass="off"] .dt-halo,
 body[data-degraded="on"] .rail,
 body[data-degraded="on"] .tabbar,
 body[data-degraded="on"] .ob-card,
@@ -3486,7 +3511,11 @@ body[data-degraded="on"] .dev-preview-card,
 body[data-degraded="on"] .modal-card,
 body[data-degraded="on"] .modal-card > .modal-glass,
 body[data-degraded="on"] .modal-card .modal-head,
-body[data-degraded="on"] .modal-card .modal-actions {
+body[data-degraded="on"] .modal-card .modal-actions,
+body[data-degraded="on"] .cmd-mask,
+body[data-degraded="on"] .cmd-card,
+body[data-degraded="on"] .chart-tip,
+body[data-degraded="on"] .dt-halo {
   -webkit-backdrop-filter: none !important;
   backdrop-filter: none !important;
 }
@@ -3979,6 +4008,7 @@ body[data-theme="dark"] .cm-star-pill.near { background: rgba(229, 133, 128, 0.1
   background: transparent;
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
+  will-change: auto;
 }
 .modal-card > .modal-glass {
   position: absolute; inset: 0; z-index: 0;
@@ -4241,11 +4271,11 @@ body[data-degraded="on"][data-theme="dark"] .modal-card.is-scrolled-bottom .moda
 .tk-body { padding: 0 8px 8px; }
 .tk-empty { padding: 16px 12px; text-align: center; color: var(--text-secondary); font-size: 12.5px; }
 
-/* 任务行 */
+/* 任务行（仅 swiping 拖拽态提升合成层，平时不常驻 will-change 避免 GPU 纹理膨胀） */
 .tk-row {
   position: relative; display: flex; align-items: center; gap: 8px;
   padding: 9px 10px 9px 12px; border-radius: 11px; background: var(--bg-subtle);
-  margin: 4px 0; will-change: transform; touch-action: pan-y;
+  margin: 4px 0; touch-action: pan-y;
 }
 .tk-row.swiping, .tk-row.swipe-ok { background: var(--accent-soft); }
   .tk-row.swiping { transition: none; will-change: transform; }
@@ -4768,7 +4798,7 @@ body[data-perf] .tk-statpage .tk-spark polyline { stroke-dasharray: none; stroke
   -webkit-mask-image: linear-gradient(to right, transparent 0, rgba(0, 0, 0, 1) 18px, rgba(0, 0, 0, 1) calc(100% - 18px), transparent 100%);
   mask-image: linear-gradient(to right, transparent 0, rgba(0, 0, 0, 1) 18px, rgba(0, 0, 0, 1) calc(100% - 18px), transparent 100%);
 }
-.tk-yr-hmain { display: inline-block; min-width: 0; transform-origin: left top; will-change: transform; }
+.tk-yr-hmain { display: inline-block; min-width: 0; transform-origin: left top; }
 .tk-yr-hg.is-fit .tk-yr-hscroll { overflow-x: hidden; cursor: default; }
 .tk-yr-hmonths { display: flex; gap: 3px; height: 12px; margin-bottom: 2px; font-size: 10px; color: var(--text-tertiary); }
 .tk-yr-hmonths span { flex: 0 0 10px; white-space: nowrap; }

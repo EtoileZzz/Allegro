@@ -466,29 +466,53 @@ var AR = window.AR || (window.AR = {});
   /** 曲线名 → cubic-bezier 字符串 */
   function ease(name) { return EASE[name] || EASE.quint; }
 
+  var _cubicCache = {};
+  function _bezVal(t, a, b) {
+    var u = 1 - t;
+    return 3 * u * u * t * a + 3 * u * t * t * b + t * t * t;
+  }
+  function _bezDeriv(t, a, b) {
+    var u = 1 - t;
+    return 3 * u * u * a + 6 * u * t * (b - a) + 3 * t * t * (1 - b);
+  }
+  function _parseCubic(str) {
+    var cached = _cubicCache[str];
+    if (cached !== undefined) { return cached; }
+    var m = /cubic-bezier\(([^)]+)\)/.exec(str);
+    if (!m) { _cubicCache[str] = null; return null; }
+    var parts = m[1].split(',');
+    if (parts.length < 4) { _cubicCache[str] = null; return null; }
+    var arr = [parseFloat(parts[0]), parseFloat(parts[1]), parseFloat(parts[2]), parseFloat(parts[3])];
+    _cubicCache[str] = arr;
+    return arr;
+  }
+
   /**
-   * 在某个进度上求曲线值 —— 给"不归浏览器管"的插值用（比如主题切换的颜色渐变：
-   * CSS 变量没法交给 CSS transition，只能自己逐帧算，但曲线必须和别处同一条）。
-   * 二分求 x(t)=p 的 t，再算 y(t)，24 次迭代精度足够（误差 < 1e-6）。
+   * 在某个进度上求曲线值 —— 缓存解析后的控制点 + 4 步 Newton-Raphson + 二分兜底，
+   * 消除每帧正则与临时数组分配（误差 < 1e-6）。
    */
   function cubicAt(nameOrCurve, p) {
     if (!(p > 0)) { return 0; }
     if (p >= 1) { return 1; }
     var str = EASE[nameOrCurve] || nameOrCurve || 'linear';
-    var m = /cubic-bezier\(([^)]+)\)/.exec(str);
-    if (!m) { return p; }                       // linear
-    var v = m[1].split(',').map(function (s) { return parseFloat(s); });
-    if (v.length < 4) { return p; }
-    function bez(t, a, b) {
-      var u = 1 - t;
-      return 3 * u * u * t * a + 3 * u * t * t * b + t * t * t;
+    var v = _parseCubic(str);
+    if (!v) { return p; }                       // linear
+    var x1 = v[0], y1 = v[1], x2 = v[2], y2 = v[3];
+    var t = p;
+    for (var n = 0; n < 4; n++) {
+      var err = _bezVal(t, x1, x2) - p;
+      if (Math.abs(err) < 1e-6) { return _bezVal(t, y1, y2); }
+      var d = _bezDeriv(t, x1, x2);
+      if (Math.abs(d) < 1e-5) { break; }
+      t -= err / d;
+      if (t <= 0 || t >= 1) { break; }
     }
     var lo = 0, hi = 1, mid = p;
-    for (var i = 0; i < 24; i++) {
-      mid = (lo + hi) / 2;
-      if (bez(mid, v[0], v[2]) < p) { lo = mid; } else { hi = mid; }
+    for (var i = 0; i < 16; i++) {
+      mid = (lo + hi) * 0.5;
+      if (_bezVal(mid, x1, x2) < p) { lo = mid; } else { hi = mid; }
     }
-    return bez(mid, v[1], v[3]);
+    return _bezVal(mid, y1, y2);
   }
 
   /**

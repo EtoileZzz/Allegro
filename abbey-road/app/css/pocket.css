@@ -71,7 +71,6 @@ body[data-theme="dark"] .pocket-root:not([data-pk-theme="paper"]),
 }
 
 .pocket-root[hidden] { display: none; }
-.pocket-root *, .pocket-root *::before, .pocket-root *::after { box-sizing: border-box; }
 .pocket-root .ico { display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto; line-height: 0; }
 .pocket-root .ico svg { display: block; }
 
@@ -359,7 +358,7 @@ body[data-theme="dark"] .pocket-root:not([data-pk-theme="paper"]),
   min-height: 0;
   padding-top: env(safe-area-inset-top, 0px);
   padding-bottom: env(safe-area-inset-bottom, 0px);
-  will-change: transform, opacity;
+  contain: layout style;
 }
 .pocket-root .pk-mid-top {
   padding: 12px 14px 10px;
@@ -573,7 +572,6 @@ body[data-theme="dark"] .pocket-root .pk-tl-sort button.on,
   align-items: center;
   height: 30px;
   padding-right: 6px;
-  will-change: transform, opacity;
 }
 .pocket-root .pk-tl-day-lbl {
   flex: 1 1 auto;
@@ -586,7 +584,6 @@ body[data-theme="dark"] .pocket-root .pk-tl-sort button.on,
   letter-spacing: .5px;
   color: var(--pk-mid);
   padding-left: 4px;
-  will-change: transform;
 }
 .pocket-root .pk-tl-day-lbl::after { content: ""; flex: 1 1 auto; height: 1px; background: var(--pk-line); }
 
@@ -598,7 +595,6 @@ body[data-theme="dark"] .pocket-root .pk-tl-sort button.on,
   display: flex;
   align-items: stretch;
   border-radius: 10px;
-  will-change: transform, opacity;
 }
 .pocket-root .pk-tl-row.on { background: var(--pk-wash); }
 
@@ -635,11 +631,10 @@ body[data-theme="dark"] .pocket-root .pk-tl-sort button.on,
   flex-direction: column;
   justify-content: center;
   transition: background .14s ease, opacity .16s ease;
-  will-change: transform;
 }
 .pocket-root .pk-tl-body-btn:hover { background: var(--pk-hover); }
 
-.pocket-root .pk-tl-svg { display: block; overflow: visible; will-change: transform; }
+.pocket-root .pk-tl-svg { display: block; overflow: visible; }
 .pocket-root .pk-tl-title { font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .pocket-root .pk-tl-meta {
   margin-top: 2px;
@@ -753,7 +748,7 @@ body[data-theme="dark"] .pocket-root .pk-tl-wrap.hl-active .pk-tl-lane-el,
   position: relative;
   padding-top: env(safe-area-inset-top, 0px);
   padding-bottom: env(safe-area-inset-bottom, 0px);
-  will-change: transform, opacity;
+  contain: layout style;
 }
 .pocket-root .pk-morph-out,
 .pocket-root .pk-mid.pk-morph-out,
@@ -1238,17 +1233,25 @@ body[data-theme="dark"] .pocket-root .pk-tl-wrap.hl-active .pk-tl-lane-el,
 .pocket-root .pk-att-info span { font-size: 11px; color: var(--pk-mid); }
 .pocket-root .pk-prog { height: 3px; border-radius: 2px; background: var(--pk-line); overflow: hidden; margin-top: 5px; }
 .pocket-root .pk-prog i {
+  position: relative;
+  overflow: hidden;
   display: block;
   height: 100%;
   border-radius: 2px;
-  background: linear-gradient(90deg, var(--pk-a1) 0%, #b8e3e8 50%, var(--pk-a1) 100%);
-  background-size: 200% 100%;
+  background: var(--pk-a1);
   transition: width 260ms var(--pk-ease);
+}
+.pocket-root .pk-prog i::after {
+  content: "";
+  position: absolute;
+  top: 0; left: 0;
+  width: 200%; height: 100%;
+  background: linear-gradient(90deg, transparent 0%, rgba(184, 227, 232, .85) 50%, transparent 100%);
   animation: pkProgSheen 1.4s linear infinite;
 }
 @keyframes pkProgSheen {
-  0% { background-position: 200% 0; }
-  100% { background-position: 0 0; }
+  0% { transform: translate3d(-50%, 0, 0); }
+  100% { transform: translate3d(50%, 0, 0); }
 }
 
 .pocket-root .pk-link-inline { display: flex; flex-wrap: wrap; gap: 6px; padding: 10px 0; border-bottom: 1px solid var(--pk-line); }

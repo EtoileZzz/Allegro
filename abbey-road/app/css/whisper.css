@@ -11,7 +11,7 @@
   width:100%;max-width:430px;height:min(880px,calc(100vh - 28px));position:relative;border-radius:26px;overflow:hidden;
   background:var(--w-bg);color:var(--w-fg);border:1px solid rgba(0,0,0,.08);box-shadow:0 24px 60px rgba(0,0,0,.5)
 }
-.wh-root .screen{position:absolute;inset:0;display:flex;flex-direction:column;background:var(--w-bg);color:var(--w-fg)}
+.wh-root .screen{position:absolute;inset:0;display:flex;flex-direction:column;background:var(--w-bg);color:var(--w-fg);contain:layout style}
 .wh-root .screen[hidden]{display:none}
 .wh-root .in{animation:fade .22s ease both}
 @keyframes fade{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
@@ -23,8 +23,8 @@
 .wh-root .tabbar{display:flex;gap:4px;padding:8px 10px calc(8px + env(safe-area-inset-bottom,0px));border-top:1px solid #232832;background:rgba(14,16,19,.86)}
 .wh-root .tabbar button{flex:1 1 0;border:0;background:transparent;color:#9aa3b0;font:inherit;font-size:11.5px;padding:8px 4px;border-radius:12px;cursor:pointer;position:relative}
 .wh-root .tabbar button .ic{display:block;font-size:15px;margin-bottom:2px;opacity:.9}
-.wh-root .tabbar button.hold::after{content:"";position:absolute;left:50%;bottom:2px;transform:translateX(-50%);width:0;height:2px;border-radius:2px;background:#5b8def;animation:holdbar .52s linear forwards}
-@keyframes holdbar{to{width:26px}}
+.wh-root .tabbar button.hold::after{content:"";position:absolute;left:50%;bottom:2px;width:26px;height:2px;margin-left:-13px;border-radius:2px;background:#5b8def;transform-origin:center center;transform:scaleX(0);animation:holdbar .52s linear forwards}
+@keyframes holdbar{to{transform:scaleX(1)}}
 .wh-root .topbar{display:flex;align-items:center;gap:8px;padding:calc(15px + env(safe-area-inset-top,0px)) 14px 12px;border-bottom:1px solid var(--w-subtle);flex:0 0 auto}
 .wh-root .topbar .btn{border:0;background:transparent;color:var(--w-mid);font:inherit;font-size:17px;width:30px;height:30px;padding:0;line-height:1;flex:0 0 auto;border-radius:10px;cursor:pointer;display:flex;align-items:center;justify-content:center}
 .wh-root .topbar .wh-top-svg{width:18px;height:18px;display:block;flex:0 0 auto}
@@ -88,8 +88,8 @@
 .wh-root .linkrow{border:0;background:transparent;color:var(--w-a2);font:inherit;font-size:12px;cursor:pointer;padding:6px}
 .wh-root .sheet-mask{position:absolute;inset:0;background:rgba(20,20,19,.36);opacity:0;pointer-events:none;transition:opacity .18s;z-index:10}
 .wh-root .sheet-mask.on{opacity:1;pointer-events:auto}
-.wh-root .sheet{--sh-x:0px;position:absolute;left:0;right:0;bottom:0;background:var(--w-bg);color:var(--w-fg);border-top:1px solid var(--w-subtle);border-radius:20px 20px 0 0;padding:12px 16px calc(16px + env(safe-area-inset-bottom,0px));transform:translate3d(var(--sh-x),104%,0);opacity:0;transition:transform .26s cubic-bezier(.22,1,.36,1),opacity .2s ease;max-height:88%;overflow-y:auto;z-index:11;box-shadow:0 -18px 40px rgba(0,0,0,.12);will-change:transform,opacity}
-.wh-root .sheet.on{transform:translate3d(var(--sh-x),0,0);opacity:1}
+.wh-root .sheet{--sh-x:0px;position:absolute;left:0;right:0;bottom:0;background:var(--w-bg);color:var(--w-fg);border-top:1px solid var(--w-subtle);border-radius:20px 20px 0 0;padding:12px 16px calc(16px + env(safe-area-inset-bottom,0px));transform:translate3d(var(--sh-x),104%,0);opacity:0;transition:transform .26s cubic-bezier(.22,1,.36,1),opacity .2s ease;max-height:88%;overflow-y:auto;z-index:11;box-shadow:0 -18px 40px rgba(0,0,0,.12)}
+.wh-root .sheet.on{transform:translate3d(var(--sh-x),0,0);opacity:1;will-change:transform,opacity}
 .wh-root .sheet.on.sheet-kb-wait{transform:translate3d(var(--sh-x),28px,0);opacity:0;transition:none;pointer-events:none}
 .wh-root .sheet.sheet-flip{transition:none!important}
 .wh-root .sheet h3{margin:2px 0 10px;font-size:13px;font-weight:650}
@@ -124,14 +124,14 @@
 .wh-root .toc{position:absolute;top:calc(10px + env(safe-area-inset-top,0px));bottom:calc(10px + env(safe-area-inset-bottom,0px));width:64%;max-width:252px;background:var(--w-bg);color:var(--w-fg);
   z-index:9;display:flex;flex-direction:column;border-radius:18px;overflow:hidden;
   border:1px solid var(--w-subtle);box-shadow:0 24px 60px rgba(0,0,0,.22);
-  transition:transform .25s cubic-bezier(.16,.9,.3,1.05);will-change:transform;touch-action:pan-y}
+  transition:transform .25s cubic-bezier(.16,.9,.3,1.05);touch-action:pan-y}
 .wh-root .toc.from-right{right:10px;transform:translateX(calc(100% + 10px))}
 .wh-root .toc.from-left{left:10px;transform:translateX(calc(-100% - 10px))}
-.wh-root .toc.on{transform:none}
+.wh-root .toc.on{transform:none;will-change:transform}
 .wh-root .toc.dragging{transition:none;box-shadow:none;will-change:transform}
 .wh-root .toc.noanim{transition:none!important}
-.wh-root .paper, .wh-root .cards{touch-action:pan-y}
-.wh-root .toc-mask{will-change:opacity}
+.wh-root .paper, .wh-root .cards{touch-action:pan-y;contain:layout style}
+.wh-root .toc-mask.on{will-change:opacity}
 .wh-root .toc .th{display:flex;align-items:center;gap:8px;padding:12px 12px 10px 14px;border-bottom:1px solid var(--w-subtle)}
 .wh-root .toc .th .tt{flex:1 1 auto;min-width:0}
 .wh-root .toc .th b{display:block;font-size:12.5px;font-weight:650;letter-spacing:.3px}
@@ -287,7 +287,7 @@ body[data-reduce-motion="on"] .wh-root .toc button.m.m-toggle .m-cnt{transition:
 .wh-root .personachips button{font-family:var(--font-serif);border:1px solid var(--w-subtle);background:transparent;color:var(--w-mid);font:inherit;font-size:11.5px;padding:5px 10px;border-radius:999px;cursor:pointer;display:inline-flex;align-items:center;gap:5px}
 .wh-root .personachips button.on{border-color:var(--w-a1);color:var(--w-a1)}
 .wh-root .composer .save{border:0;border-radius:12px;background:var(--w-a1);color:#fff;font:inherit;font-size:13px;font-weight:600;padding:12px;cursor:pointer;width:100%;margin-top:10px}
-.wh-root .toast{position:absolute;left:50%;bottom:100px;transform:translate(-50%,10px);background:var(--w-fg);color:var(--w-bg);font-size:12px;padding:9px 14px;border-radius:12px;opacity:0;visibility:hidden;pointer-events:none;transition:.2s;animation:none!important;z-index:30;max-width:80%;display:flex;align-items:center}
+.wh-root .toast{position:absolute;left:50%;bottom:100px;transform:translate(-50%,10px);background:var(--w-fg);color:var(--w-bg);font-size:12px;padding:9px 14px;border-radius:12px;opacity:0;visibility:hidden;pointer-events:none;transition:opacity .2s ease,transform .2s ease,visibility .2s ease;animation:none!important;z-index:30;max-width:80%;display:flex;align-items:center}
 .wh-root .toast:empty{padding:0;border:0}
 .wh-root .toast.on{opacity:1;visibility:visible;transform:translate(-50%,0);pointer-events:auto;animation:none!important}
 .wh-root .topbar .title b{font-family:var(--font-serif);font-size:15px;letter-spacing:.3px}
@@ -347,9 +347,11 @@ body[data-reduce-motion="on"] .wh-root .toc button.m.m-toggle .m-cnt{transition:
 .wh-root .enterfx .topbar .title b{animation:efx .34s cubic-bezier(.16,1,.3,1) both}
 .wh-root .enterfx .shelf-empty, .wh-root .enterfx .hero{animation:efx .36s cubic-bezier(.16,1,.3,1) .05s both}
 .wh-root .enterfx .shelf-empty .k, .wh-root .enterfx .shelf-empty .t, .wh-root .enterfx .shelf-empty .s, .wh-root .enterfx .shelf-empty .b{animation:efx .38s cubic-bezier(.16,1,.3,1) .08s both}
-.wh-root .enterfx .books .book{animation:efx .38s cubic-bezier(.16,1,.3,1) .1s both}
+.wh-root .enterfx .books .book{animation:efx-lite .32s cubic-bezier(.16,1,.3,1) .06s both}
+.wh-root .enterfx .books .book:nth-child(-n+8){animation:efx .38s cubic-bezier(.16,1,.3,1) .1s both}
 .wh-root .enterfx .paper .dayhead, .wh-root .enterfx .cards .dayhead{animation:efx .36s cubic-bezier(.16,1,.3,1) .04s both}
-.wh-root .enterfx .paper .entry, .wh-root .enterfx .cards .entry{animation:efx .38s cubic-bezier(.16,1,.3,1) .08s both}
+.wh-root .enterfx .paper .entry, .wh-root .enterfx .cards .entry{animation:efx-lite .32s cubic-bezier(.16,1,.3,1) .06s both}
+.wh-root .enterfx .paper .entry:nth-child(-n+8), .wh-root .enterfx .cards .entry:nth-child(-n+8){animation:efx .38s cubic-bezier(.16,1,.3,1) .08s both}
 @keyframes efx{0%{opacity:.25;filter:blur(6px);transform:translateY(4px)}60%{opacity:.9;filter:blur(1.2px)}100%{opacity:1;filter:blur(0);transform:none}}
 @keyframes efx-lite{0%{opacity:0;transform:translateY(5px)}100%{opacity:1;transform:none}}
 body[data-perf="lite"] .wh-root .enterfx .topbar .title b,
@@ -464,12 +466,14 @@ body.wh-open{overflow:hidden}
 
 .wh-root .wh-lightbox{position:absolute;inset:0;z-index:25;background:transparent;display:flex;flex-direction:column;color:#faf9f5}
 .wh-root .wh-lightbox[hidden]{display:none!important}
-.wh-root .wh-lb-bg{position:absolute;inset:0;z-index:0;background:rgba(12,12,11,.94);opacity:1;will-change:opacity;transition:opacity .26s cubic-bezier(.22,1,.36,1);pointer-events:none}
+.wh-root .wh-lb-bg{position:absolute;inset:0;z-index:0;background:rgba(12,12,11,.94);opacity:1;transition:opacity .26s cubic-bezier(.22,1,.36,1);pointer-events:none}
+.wh-root .wh-lightbox:not([hidden]) .wh-lb-bg{will-change:opacity}
 .wh-root .wh-lb-top{display:flex;align-items:center;gap:8px;padding:14px;position:relative;z-index:2;transition:opacity .2s ease}
 .wh-root .wh-lb-top span{font-size:12px;color:#b0aea5;margin-right:auto}
 .wh-root .wh-lb-top button{border:1px solid rgba(255,255,255,.22);background:transparent;color:#faf9f5;font:inherit;font-size:12px;padding:5px 11px;border-radius:999px;cursor:pointer}
 .wh-root .wh-lb-stage{flex:1 1 auto;min-height:0;display:flex;align-items:center;justify-content:center;padding:10px 14px 20px;position:relative;z-index:1;overflow:hidden;touch-action:none;-webkit-user-select:none;user-select:none}
-.wh-root .wh-lb-stage img{max-width:100%;max-height:100%;object-fit:contain;border-radius:6px;transform-origin:center center;opacity:1;will-change:transform,opacity,clip-path;touch-action:none;-webkit-user-select:none;user-select:none;-webkit-user-drag:none}
+.wh-root .wh-lb-stage img{max-width:100%;max-height:100%;object-fit:contain;border-radius:6px;transform-origin:center center;opacity:1;touch-action:none;-webkit-user-select:none;user-select:none;-webkit-user-drag:none}
+.wh-root .wh-lightbox:not([hidden]) .wh-lb-stage img{will-change:transform,opacity}
 .wh-root .wh-lb-nav{display:flex;justify-content:space-between;padding:0 16px 18px;position:relative;z-index:2;transition:opacity .2s ease}
 .wh-root .wh-lb-nav button{border:1px solid rgba(255,255,255,.22);background:rgba(255,255,255,.08);color:#faf9f5;font:inherit;font-size:12px;padding:7px 14px;border-radius:10px;cursor:pointer}
 .wh-root .wh-lightbox.lb-chrome-hidden .wh-lb-top,

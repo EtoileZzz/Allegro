@@ -2533,8 +2533,11 @@ var AR = window.AR || (window.AR = {});
         );
         el.__setAnim = anim;
         var clean = function () {
+          anim.onfinish = null;
+          anim.oncancel = null;
           el.style.willChange = '';
           if (el.__setAnim === anim) { el.__setAnim = null; }
+          try { anim.cancel(); } catch (e) { }
         };
         anim.onfinish = clean;
         anim.oncancel = clean;
@@ -6797,24 +6800,38 @@ var AR = window.AR || (window.AR = {});
         try { if (drag.setPointerCapture && ev.pointerId != null) { drag.setPointerCapture(ev.pointerId); } } catch (eCap) { }
         AR.Bridge.haptic('light', drag);
 
-        function onMove(mv) {
+        var mvRaf = 0;
+        var lastMoveY = startY;
+        var sibMids = [];
+        function refreshSibMids() {
+          sibMids = [];
+          var list = modList.querySelectorAll('.mine-item[data-mod]');
+          for (var mi = 0; mi < list.length; mi++) {
+            var s = list[mi];
+            if (s === item) { continue; }
+            var rc = s.getBoundingClientRect();
+            sibMids.push({ el: s, mid: rc.top + rc.height / 2 });
+          }
+        }
+        refreshSibMids();
+
+        function applyDragMove() {
+          mvRaf = 0;
           if (!active) { return; }
-          var y = mv.clientY;
+          var y = lastMoveY;
           var dy = y - startY;
           item.style.transition = 'none';
           item.style.transform = 'translate3d(0,' + dy + 'px,0) scale(1.015)';
-          var sibs = modList.querySelectorAll('.mine-item[data-mod]');
-          for (var si = 0; si < sibs.length; si++) {
-            var sib = sibs[si];
-            if (sib === item) { continue; }
-            var rc = sib.getBoundingClientRect();
-            var mid = rc.top + rc.height / 2;
+          for (var si = 0; si < sibMids.length; si++) {
+            var sib = sibMids[si].el;
+            var mid = sibMids[si].mid;
             var rel = item.compareDocumentPosition(sib);
             if ((rel & 4) && y > mid) {
               mineFlipSwap(modList, item, function () { modList.insertBefore(sib, item); });
               var newTop = item.getBoundingClientRect().top - dy;
               startY += (newTop - baseTop);
               baseTop = newTop;
+              refreshSibMids();
               AR.Bridge.haptic('light', item);
               break;
             }
@@ -6823,14 +6840,24 @@ var AR = window.AR || (window.AR = {});
               var newTop2 = item.getBoundingClientRect().top - dy;
               startY += (newTop2 - baseTop);
               baseTop = newTop2;
+              refreshSibMids();
               AR.Bridge.haptic('light', item);
               break;
             }
           }
         }
+        function onMove(mv) {
+          if (!active) { return; }
+          lastMoveY = mv.clientY;
+          if (!mvRaf) {
+            if (typeof requestAnimationFrame === 'function') { mvRaf = requestAnimationFrame(applyDragMove); }
+            else { applyDragMove(); }
+          }
+        }
         function onEnd() {
           if (!active) { return; }
           active = false;
+          if (mvRaf && typeof cancelAnimationFrame === 'function') { cancelAnimationFrame(mvRaf); mvRaf = 0; }
           window.removeEventListener('pointermove', onMove);
           window.removeEventListener('pointerup', onEnd);
           window.removeEventListener('pointercancel', onEnd);

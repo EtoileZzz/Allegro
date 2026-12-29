@@ -497,6 +497,13 @@ var AR = window.AR || (window.AR = {});
     if (!isNative()) { return Promise.resolve('unsupported'); }
     return call('notify', [String(title || 'Allegro'), String(text || '')]);
   }
+  function sendQuietNotification(title, text) {
+    if (!isNative()) {
+      try { if (AR.UI && AR.UI.toast) { AR.UI.toast(String(title || '') + (text ? ' · ' + String(text) : '')); } } catch (e) { }
+      return Promise.resolve('toast');
+    }
+    return call('sendQuietNotification', [String(title || 'Allegro'), String(text || '')]);
+  }
   function reminderDiagnostics() {
     if (!hasAndroid && PLATFORM !== 'macos') { return Promise.resolve(null); }
     return call('reminderDiagnostics', []);
@@ -652,6 +659,7 @@ var AR = window.AR || (window.AR = {});
     requestNotificationPermission: requestNotificationPermission,
     /* v0.5.2 排障 / 后台保护 */
     notifyNow: notifyNow,
+    sendQuietNotification: sendQuietNotification,
     reminderDiagnostics: reminderDiagnostics,
     openNotificationSettings: openNotificationSettings,
     openExactAlarmSettings: openExactAlarmSettings,

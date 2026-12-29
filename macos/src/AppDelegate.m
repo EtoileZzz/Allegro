@@ -32,6 +32,7 @@ static const unsigned long long kMaxImportBytes = 8ULL * 1024ULL * 1024ULL;
 @property (nonatomic, assign) BOOL webViewLoaded;
 @property (nonatomic, copy) NSString *pendingOpenView;
 @property (nonatomic, copy) NSString *pendingReminderTarget;
+@property (nonatomic, strong) NSMutableArray<NSString *> *pendingReminderActions;
 @property (nonatomic, assign) NSInteger lastScheduledCount;
 @property (nonatomic, assign) long long lastNextAtMs;
 @property (nonatomic, copy) NSString *lastScheduleResult;
@@ -44,14 +45,25 @@ static const unsigned long long kMaxImportBytes = 8ULL * 1024ULL * 1024ULL;
     @try {
         UNUserNotificationCenter *center = [UNUserNotificationCenter currentNotificationCenter];
         center.delegate = self;
-        UNNotificationAction *snoozeAct = [UNNotificationAction actionWithIdentifier:@"allegro_snooze_10m"
-                                                                               title:@"10 分钟后再响"
-                                                                             options:UNNotificationActionOptionNone];
-        UNNotificationCategory *cat = [UNNotificationCategory categoryWithIdentifier:@"allegro_reminder"
-                                                                             actions:@[snoozeAct]
-                                                                   intentIdentifiers:@[]
-                                                                             options:UNNotificationCategoryOptionNone];
-        [center setNotificationCategories:[NSSet setWithObject:cat]];
+        UNNotificationAction *busyAct = [UNNotificationAction actionWithIdentifier:@"allegro_busy"
+                                                                              title:@"现在没空"
+                                                                            options:UNNotificationActionOptionNone];
+        UNNotificationAction *doneAct = [UNNotificationAction actionWithIdentifier:@"allegro_done"
+                                                                              title:@"已完成"
+                                                                            options:UNNotificationActionOptionNone];
+        UNNotificationCategory *catGeneral = [UNNotificationCategory categoryWithIdentifier:@"allegro_reminder"
+                                                                                    actions:@[busyAct, doneAct]
+                                                                          intentIdentifiers:@[]
+                                                                                    options:UNNotificationCategoryOptionNone];
+        UNNotificationCategory *catClass = [UNNotificationCategory categoryWithIdentifier:@"allegro_reminder_class"
+                                                                                  actions:@[]
+                                                                        intentIdentifiers:@[]
+                                                                                  options:UNNotificationCategoryOptionNone];
+        UNNotificationCategory *catQuiet = [UNNotificationCategory categoryWithIdentifier:@"allegro_reminder_quiet"
+                                                                                  actions:@[]
+                                                                        intentIdentifiers:@[]
+                                                                                  options:UNNotificationCategoryOptionNone];
+        [center setNotificationCategories:[NSSet setWithObjects:catGeneral, catClass, catQuiet, nil]];
     } @catch (NSException *ex) { }
 
     NSRect frame = NSMakeRect(0, 0, 1320, 860);
@@ -236,6 +248,14 @@ static const unsigned long long kMaxImportBytes = 8ULL * 1024ULL * 1024ULL;
     NSString *view = self.pendingOpenView;
     self.pendingReminderTarget = nil;
     self.pendingOpenView = nil;
+    if (self.pendingReminderActions.count > 0) {
+        NSArray<NSString *> *acts = [self.pendingReminderActions copy];
+        [self.pendingReminderActions removeAllObjects];
+        for (NSString *payloadJson in acts) {
+            NSString *jsAct = [NSString stringWithFormat:@"try{if(window.AR&&AR.Reminders&&AR.Reminders.onNotificationAction){AR.Reminders.onNotificationAction(%@);}}catch(e){}", payloadJson];
+            [self evalWhenARReady:jsAct attemptsLeft:10];
+        }
+    }
     if (target.length > 0) {
         NSData *jd = [NSJSONSerialization dataWithJSONObject:@[target] options:0 error:nil];
         NSString *arrStr = jd ? [[NSString alloc] initWithData:jd encoding:NSUTF8StringEncoding] : @"[\"\"]";
@@ -485,6 +505,8 @@ completionHandler:(void (^)(NSArray<NSURL *> * _Nullable))completionHandler {
         [self replyToId:msgId result:@"ok" error:nil];
     } else if ([m isEqualToString:@"notify"]) {
         [self handleNotifyTitle:[self strArg:args at:0] body:[self strArg:args at:1] msgId:msgId];
+    } else if ([m isEqualToString:@"sendquietnotification"]) {
+        [self handleSendQuietTitle:[self strArg:args at:0] body:[self strArg:args at:1] msgId:msgId];
     } else if ([m isEqualToString:@"schedulereminders"]) {
         [self handleScheduleReminders:[self strArg:args at:0] msgId:msgId];
     } else if ([m isEqualToString:@"cancelreminders"]) {
@@ -954,6 +976,24 @@ completionHandler:(void (^)(NSArray<NSURL *> * _Nullable))completionHandler {
     [self replyToId:msgId result:@"ok" error:nil];
 }
 
+- (void)handleSendQuietTitle:(NSString *)title body:(NSString *)body msgId:(NSString *)msgId {
+    @try {
+        UNUserNotificationCenter *center = [UNUserNotificationCenter currentNotificationCenter];
+        UNMutableNotificationContent *content = [[UNMutableNotificationContent alloc] init];
+        content.title = title.length ? title : @"已重新安排提醒";
+        content.body = body ?: @"";
+        content.sound = nil;
+        content.categoryIdentifier = @"allegro_reminder_quiet";
+        if (@available(macOS 12.0, *)) {
+            content.interruptionLevel = UNNotificationInterruptionLevelPassive;
+        }
+        NSString *sid = [@"allegro_quiet_" stringByAppendingString:[[NSUUID UUID] UUIDString]];
+        UNNotificationRequest *req = [UNNotificationRequest requestWithIdentifier:sid content:content trigger:nil];
+        [center addNotificationRequest:req withCompletionHandler:nil];
+    } @catch (NSException *ex) { }
+    [self replyToId:msgId result:@"ok" error:nil];
+}
+
 - (void)handleRequestNotifPermission:(NSString *)msgId {
     @try {
         UNUserNotificationCenter *center = [UNUserNotificationCenter currentNotificationCenter];
@@ -1020,6 +1060,7 @@ completionHandler:(void (^)(NSArray<NSURL *> * _Nullable))completionHandler {
             double atSec = atMs / 1000.0;
             if (atSec <= nowSec + 5.0) { continue; }
             NSString *rid = [d[@"id"] isKindOfClass:[NSString class]] ? d[@"id"] : [[NSUUID UUID] UUIDString];
+            NSString *sourceKey = [d[@"sourceKey"] isKindOfClass:[NSString class]] ? d[@"sourceKey"] : rid;
             NSString *title = [d[@"title"] isKindOfClass:[NSString class]] ? d[@"title"] : @"Allegro 提醒";
             NSString *text = [d[@"text"] isKindOfClass:[NSString class]] ? d[@"text"] : @"";
             NSString *channel = [d[@"channel"] isKindOfClass:[NSString class]] ? d[@"channel"] : @"class";
@@ -1031,9 +1072,19 @@ completionHandler:(void (^)(NSArray<NSURL *> * _Nullable))completionHandler {
             UNMutableNotificationContent *content = [[UNMutableNotificationContent alloc] init];
             content.title = title.length ? title : @"Allegro 提醒";
             content.body = text ?: @"";
-            content.sound = [UNNotificationSound defaultSound];
-            content.categoryIdentifier = @"allegro_reminder";
+            if ([channel isEqualToString:@"quiet"]) {
+                content.sound = nil;
+                content.categoryIdentifier = @"allegro_reminder_quiet";
+            } else if ([channel isEqualToString:@"class"]) {
+                content.sound = [UNNotificationSound defaultSound];
+                content.categoryIdentifier = @"allegro_reminder_class";
+            } else {
+                content.sound = [UNNotificationSound defaultSound];
+                content.categoryIdentifier = @"allegro_reminder";
+            }
             content.userInfo = @{
+                @"id": rid ?: @"",
+                @"sourceKey": sourceKey ?: @"",
                 @"target": target ?: @"",
                 @"channel": channel ?: @"class",
                 @"title": content.title,
@@ -1042,6 +1093,8 @@ completionHandler:(void (^)(NSArray<NSURL *> * _Nullable))completionHandler {
             if (@available(macOS 12.0, *)) {
                 if ([channel isEqualToString:@"urgent"]) {
                     content.interruptionLevel = UNNotificationInterruptionLevelTimeSensitive;
+                } else if ([channel isEqualToString:@"quiet"]) {
+                    content.interruptionLevel = UNNotificationInterruptionLevelPassive;
                 } else {
                     content.interruptionLevel = UNNotificationInterruptionLevelActive;
                 }
@@ -1209,21 +1262,41 @@ didReceiveNotificationResponse:(UNNotificationResponse *)response
          withCompletionHandler:(void (^)(void))completionHandler {
     NSString *actionId = response.actionIdentifier ?: @"";
     NSDictionary *info = response.notification.request.content.userInfo ?: @{};
-    if ([actionId isEqualToString:@"allegro_snooze_10m"]) {
-        UNMutableNotificationContent *c = [[UNMutableNotificationContent alloc] init];
-        c.title = [info[@"title"] isKindOfClass:[NSString class]] ? info[@"title"] : (response.notification.request.content.title ?: @"Allegro 提醒");
-        c.body = [info[@"body"] isKindOfClass:[NSString class]] ? info[@"body"] : (response.notification.request.content.body ?: @"");
-        c.sound = [UNNotificationSound defaultSound];
-        c.categoryIdentifier = @"allegro_reminder";
-        c.userInfo = info;
-        if (@available(macOS 12.0, *)) {
-            NSString *ch = [info[@"channel"] isKindOfClass:[NSString class]] ? info[@"channel"] : @"class";
-            c.interruptionLevel = [ch isEqualToString:@"urgent"] ? UNNotificationInterruptionLevelTimeSensitive : UNNotificationInterruptionLevelActive;
-        }
-        UNTimeIntervalNotificationTrigger *trig = [UNTimeIntervalNotificationTrigger triggerWithTimeInterval:600 repeats:NO];
-        NSString *sid = [@"allegro_snooze_" stringByAppendingString:[[NSUUID UUID] UUIDString]];
-        UNNotificationRequest *req = [UNNotificationRequest requestWithIdentifier:sid content:c trigger:trig];
-        [center addNotificationRequest:req withCompletionHandler:nil];
+    if ([actionId isEqualToString:@"allegro_busy"] || [actionId isEqualToString:@"allegro_done"]) {
+        NSString *actName = [actionId isEqualToString:@"allegro_busy"] ? @"busy" : @"done";
+        NSDictionary *payload = @{
+            @"action": actName,
+            @"id": [info[@"id"] isKindOfClass:[NSString class]] ? info[@"id"] : @"",
+            @"sourceKey": [info[@"sourceKey"] isKindOfClass:[NSString class]] ? info[@"sourceKey"] : @"",
+            @"kind": [info[@"channel"] isKindOfClass:[NSString class]] ? info[@"channel"] : @"daily",
+            @"channel": [info[@"channel"] isKindOfClass:[NSString class]] ? info[@"channel"] : @"daily",
+            @"title": [info[@"title"] isKindOfClass:[NSString class]] ? info[@"title"] : (response.notification.request.content.title ?: @"Allegro 提醒"),
+            @"text": [info[@"body"] isKindOfClass:[NSString class]] ? info[@"body"] : (response.notification.request.content.body ?: @""),
+            @"target": [info[@"target"] isKindOfClass:[NSString class]] ? info[@"target"] : @""
+        };
+        NSData *pd = [NSJSONSerialization dataWithJSONObject:payload options:0 error:nil];
+        NSString *pJson = pd ? [[NSString alloc] initWithData:pd encoding:NSUTF8StringEncoding] : @"{}";
+        dispatch_async(dispatch_get_main_queue(), ^{
+            /* 静默后台处理，绝不把窗口拉到前台打断用户 */
+            if (self.webViewLoaded && self.webView) {
+                NSString *js = [NSString stringWithFormat:@"try{if(window.AR&&AR.Reminders&&AR.Reminders.onNotificationAction){AR.Reminders.onNotificationAction(%@);}}catch(e){}", pJson];
+                [self evalWhenARReady:js attemptsLeft:6];
+            } else {
+                if (!self.pendingReminderActions) { self.pendingReminderActions = [NSMutableArray array]; }
+                [self.pendingReminderActions addObject:pJson];
+                if ([actName isEqualToString:@"busy"]) {
+                    UNMutableNotificationContent *fc = [[UNMutableNotificationContent alloc] init];
+                    fc.title = payload[@"title"];
+                    fc.body = payload[@"text"];
+                    fc.sound = [UNNotificationSound defaultSound];
+                    fc.categoryIdentifier = @"allegro_reminder";
+                    fc.userInfo = info;
+                    UNTimeIntervalNotificationTrigger *trig = [UNTimeIntervalNotificationTrigger triggerWithTimeInterval:1800 repeats:NO];
+                    NSString *sid = [@"allegro_busy_fb_" stringByAppendingString:[[NSUUID UUID] UUIDString]];
+                    [center addNotificationRequest:[UNNotificationRequest requestWithIdentifier:sid content:fc trigger:trig] withCompletionHandler:nil];
+                }
+            }
+        });
         completionHandler();
         return;
     }

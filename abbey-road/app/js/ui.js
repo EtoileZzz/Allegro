@@ -3153,7 +3153,7 @@ var AR = window.AR || (window.AR = {});
       if (!hasCourses) {
         for (var ei0 = 0; ei0 < dayEvents.length; ei0++) { body.appendChild(eventStrip(dayEvents[ei0])); }
         eventsRendered = true;
-        var empNew = el('<div class="empty"><div class="big"><svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 10h18"/></svg></div>'
+        var empNew = el('<div class="empty" data-fk="td-empty"><div class="big"><svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 10h18"/></svg></div>'
           + '<div class="t">还没有导入课表</div>'
           + '<div class="muted">导入已有课表，或手动添加第一节课</div>'
           + '<div class="row gap" style="justify-content:center;margin-top:12px">'
@@ -3173,10 +3173,10 @@ var AR = window.AR || (window.AR = {});
         if (dayEvents.length > 0) {
           for (var ei1 = 0; ei1 < dayEvents.length; ei1++) { body.appendChild(eventStrip(dayEvents[ei1])); }
           eventsRendered = true;
-          body.appendChild(el('<div class="muted" style="text-align:center;font-size:12px;padding:10px 4px 4px">'
+          body.appendChild(el('<div class="muted" data-fk="td-empty-note" style="text-align:center;font-size:12px;padding:10px 4px 4px">'
             + noClassTxt + '</div>'));
         } else {
-          body.appendChild(el('<div class="empty"><div class="big"><svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 8h1a4 4 0 0 1 0 8h-1"/><path d="M2 8h16v9a4 4 0 0 1-4 4H6a4 4 0 0 1-4-4V8z"/><path d="M6 2v3M10 2v3M14 2v3"/></svg></div><div class="t">' + noClassTxt
+          body.appendChild(el('<div class="empty" data-fk="td-empty"><div class="big"><svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 8h1a4 4 0 0 1 0 8h-1"/><path d="M2 8h16v9a4 4 0 0 1-4 4H6a4 4 0 0 1-4-4V8z"/><path d="M6 2v3M10 2v3M14 2v3"/></svg></div><div class="t">' + noClassTxt
             + '</div><div class="muted">' + (isToday ? '去「周表」看看这周的其他安排' : '点左上角「今天」可回到今天') + '</div></div>'));
         }
       }
@@ -3262,8 +3262,8 @@ var AR = window.AR || (window.AR = {});
     /* 右侧：最近的课 */
     renderNextPanel(now, ex === 'next', nextCompact);
 
-    /* 桌面卡片：把最新快照交给原生外壳（防抖 400ms，渲染期间不打扰） */
-    if (AR.WidgetData && AR.WidgetData.sync) { AR.WidgetData.sync(); }
+    /* 桌面卡片：把最新快照交给原生外壳（防抖 400ms，渲染期间不打扰）；缩放动画期间跳过避免抢占主线程与原生桥 */
+    if (!opts.fromExpand && AR.WidgetData && AR.WidgetData.sync) { AR.WidgetData.sync(); }
   }
 
   /**
@@ -3405,13 +3405,16 @@ var AR = window.AR || (window.AR = {});
       + '</div>'
       + (tags ? '<div class="st-tags">' + tags + '</div>' : '')
       + '</div>');
-    node.appendChild(infoStack(item, {
+    var dStack = infoStack(item, {
+      fkPrefix: fk + '-',
       day: item.date,
       period: item.periodLabel || '未设置',
       teachers: teachers,
       weeks: AR.Schedule.weeksLabel(item.block, sem ? sem.weekCount : 20)
-    }));
-    var tools = el('<div class="zone-tools"><button class="chip-btn" type="button" data-act="edit">编辑全部信息</button>'
+    });
+    dStack.setAttribute('data-detail-extra', '1');
+    node.appendChild(dStack);
+    var tools = el('<div class="zone-tools" data-detail-extra="1"><button class="chip-btn" type="button" data-act="edit">编辑全部信息</button>'
       + '<button class="chip-btn" type="button" data-act="cal">加入系统日历</button></div>');
     tools.querySelector('[data-act="edit"]').addEventListener('click', function (ev) {
       ev.stopPropagation();
@@ -3781,15 +3784,15 @@ var AR = window.AR || (window.AR = {});
     mini.setAttribute('data-fk', 'wk-table');
     mini.setAttribute('data-scale-fk', '1');
     body.appendChild(mini);
-    fitMiniRows(mini);
     /**
      * 窄栏迷你态（5 天）仅在有周末课时显示极简提示，无周末课把纵向空间全还给色块；
      * 宽屏迷你态已画全 7 天，不再重复占一行提示。
+     * 先插底部提示再跑一次 fitMiniRows，避免触发两次布局校准。
      */
     if (isNarrowMini && mini.__weekend) {
       body.appendChild(el('<div class="mini-foot">周末 ' + mini.__weekend + ' 节</div>'));
-      fitMiniRows(mini);
     }
+    fitMiniRows(mini);
     return;
   }
 
@@ -3966,7 +3969,7 @@ var AR = window.AR || (window.AR = {});
         body.appendChild(compactBlock('最近没有安排', '未来两周都没有课', '点开看看'));
         return;
       }
-      body.appendChild(el('<div class="empty"><div class="big"><svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg></div><div class="t">最近没有安排</div><div class="muted">未来两周都没有课</div></div>'));
+      body.appendChild(el('<div class="empty" data-fk="nx-empty"><div class="big"><svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg></div><div class="t">最近没有安排</div><div class="muted">未来两周都没有课</div></div>'));
       // 没有下一节课时，作业 / 长期任务照样要出现在这张卡片里
       if (hwZoneVisible()) {
         var hwNextEmpty = homeworkNode('next');
@@ -5135,7 +5138,7 @@ var AR = window.AR || (window.AR = {});
               cellBox.appendChild(chip);
             })(mine[mi]);
           }
-          if (mine.length > 2) { cellBox.appendChild(el('<span class="ev-more">+' + (mine.length - 2) + '</span>')); }
+          if (mine.length > 2) { cellBox.appendChild(el('<span class="ev-more" data-fk="' + U.escapeHtml('wk-evmore-' + edK) + '">+' + (mine.length - 2) + '</span>')); }
           table.appendChild(cellBox);
         }
       } else {
@@ -5209,7 +5212,7 @@ var AR = window.AR || (window.AR = {});
           if (overflowByCol[cIdx].length > 0) {
             (function (ci, evList) {
               var dayObj = U.addDays(monday, dayNums[ci] - 1);
-              var moreBtn = el('<button class="ev-more ev-more-btn" type="button" style="grid-column:' + (ci + 1)
+              var moreBtn = el('<button class="ev-more ev-more-btn" type="button" data-fk="' + U.escapeHtml('wk-evmore-' + U.dateKey(dayObj)) + '" style="grid-column:' + (ci + 1)
                 + ';grid-row:' + (MAX_TRACKS + 1) + '">+' + overflowByCol[ci].length + '</button>');
               moreBtn.addEventListener('click', function (ev2) {
                 ev2.stopPropagation();
@@ -5348,7 +5351,7 @@ var AR = window.AR || (window.AR = {});
           var evb = pl.ev;
           var t2 = AR.Store.eventType(evb.type);
           var block2 = el('<div class="wt-block wt-evblock ' + contrastClass(t2.hex)
-            + (evb.star ? ' star' : '') + '" style="grid-row:' + (pl.row + 2 + evRow) + ' / span ' + pl.span
+            + (evb.star ? ' star' : '') + '" data-fk="' + U.escapeHtml('wk-evb-' + String(evb.id || evb.title || '') + '-' + pl.wd + '-' + pl.row) + '" style="grid-row:' + (pl.row + 2 + evRow) + ' / span ' + pl.span
             + ';grid-column:' + (dayNums.indexOf(pl.wd) + 2) + ';background-color:' + AR.Util.cssColor(t2.hex) + '">'
             + '<span class="n">' + (evb.star ? '★ ' : '') + U.escapeHtml(evb.title || '未命名') + '</span>'
             + (evb.place ? '<span class="l">' + U.escapeHtml(evb.place) + '</span>' : '')
@@ -7219,7 +7222,6 @@ var AR = window.AR || (window.AR = {});
           card.style.opacity = '0';
         }
       }
-      if (layerEl) { void layerEl.offsetWidth; }
       var seqHost = layerEl || card;
       var seq = seqHost ? ((seqHost.__animSeq || 0) + 1) : 1;
       if (seqHost) {
@@ -9460,6 +9462,8 @@ var AR = window.AR || (window.AR = {});
     var W_HIT = Math.max(HIT + 32, 96);
     var W_DEAD = 28;
     var wTimer = null, wCoolUntil = 0, wVLockUntil = 0, wActive = false, wRaw = 0;
+    var hintEl = node.classList.contains('tk-line') ? node.querySelector('.tk-hint') : null;
+    var lastOk = null;
     function shown() {
       var d = dx * FOLLOW;
       if (Math.abs(d) > MAX) { d = (d > 0 ? 1 : -1) * (MAX + (Math.abs(d) - MAX) * RUBBER); }
@@ -9470,10 +9474,10 @@ var AR = window.AR || (window.AR = {});
       var s = shown();
       var ok = Math.abs(s) >= (wActive ? W_HIT : HIT);
       node.style.transform = 'translate3d(' + s + 'px,0,0)';
-      node.classList.toggle('swipe-ok', ok);
-      if (node.classList.contains('tk-line')) {
-        var h = node.querySelector('.tk-hint');
-        if (h) { h.style.opacity = ok ? '1' : '.85'; h.style.fontWeight = ok ? '600' : ''; }
+      if (ok !== lastOk) {
+        lastOk = ok;
+        node.classList.toggle('swipe-ok', ok);
+        if (hintEl) { hintEl.style.opacity = ok ? '1' : '.85'; hintEl.style.fontWeight = ok ? '600' : ''; }
       }
     }
     function clearHold() {
@@ -9481,15 +9485,12 @@ var AR = window.AR || (window.AR = {});
       node.classList.remove('lp-wait');
     }
     function reset() {
-      armed = false; horizontal = false; dx = 0;
+      armed = false; horizontal = false; dx = 0; lastOk = null;
       clearHold();
       if (raf) { cancelAnimationFrame(raf); raf = 0; }
       node.classList.remove('swiping', 'swipe-ok', 'lp-wait');
       node.style.transform = '';
-      if (node.classList.contains('tk-line')) {
-        var h = node.querySelector('.tk-hint');
-        if (h) { h.style.opacity = ''; h.style.fontWeight = ''; }
-      }
+      if (hintEl) { hintEl.style.opacity = ''; hintEl.style.fontWeight = ''; }
     }
     function fireHold() {
       reset();
@@ -11402,62 +11403,66 @@ var AR = window.AR || (window.AR = {});
     // 同一次操作里会走到这里两次（先渲染、后播过渡），第二次保持原样，
     // 否则会把正在播的滑动动画打断，看上去就成了"闪一下"
     if (existing && existing.__tx === x && existing.__ty === y && existing.__tw === w && existing.__th === h) { return; }
-    if (existing && existing.parentNode) { existing.parentNode.removeChild(existing); }
-    var pill = document.createElement('span');
-    pill.className = 'day-pill';
+    var pill = existing || document.createElement('span');
+    if (!existing) {
+      pill.className = 'day-pill';
+      table.appendChild(pill);
+    }
+    if (pill.__anim) {
+      try { pill.__anim.cancel(); } catch (e0) { }
+      pill.__anim = null;
+    }
     pill.style.width = w + 'px';
     pill.style.height = h + 'px';
-    pill.style.transform = 'translate(' + x + 'px,' + y + 'px)';
+    pill.style.transform = 'translate3d(' + x + 'px,' + y + 'px,0)';
     pill.__tx = x; pill.__ty = y; pill.__tw = w; pill.__th = h;
-    table.appendChild(pill);
-    /**
-     * 只有"同一张表、换了另一天"才滑：上次记下的那天和这次不是同一天，
-     * 且表格几何没变（形态没换、没转屏），上次的坐标才依然有效。
-     *
-     * 曲线用「强缓出」而不是回弹：滑块是位置指示，一弹就像在抖；
-     * 全程非线性、起步快收尾长，才是"滑过去、停稳"的观感。
-     */
     var prev = dayPillMemo;
     var slide = prev.sig === sig && prev.day && prev.day !== dayKey;
+    var sameSize = Math.abs(prev.w - w) < 0.5 && Math.abs(prev.h - h) < 0.5;
     var speed = motionSpeed();
     var dur = Math.round(340 / speed);
     if (slide && pill.animate) {
-      pill.animate(
-        [
-          { transform: 'translate(' + prev.x + 'px,' + prev.y + 'px)', width: prev.w + 'px', height: prev.h + 'px' },
-          { transform: 'translate(' + x + 'px,' + y + 'px)', width: w + 'px', height: h + 'px' }
-        ],
-        {
-          duration: dur,
-          easing: AR.Motion ? AR.Motion.ease('expo') : 'cubic-bezier(.16,1,.30,1)',
-          fill: 'none'
-        }
-      );
+      var kf = sameSize
+        ? [
+            { transform: 'translate3d(' + prev.x + 'px,' + prev.y + 'px,0)' },
+            { transform: 'translate3d(' + x + 'px,' + y + 'px,0)' }
+          ]
+        : [
+            { transform: 'translate3d(' + prev.x + 'px,' + prev.y + 'px,0)', width: prev.w + 'px', height: prev.h + 'px' },
+            { transform: 'translate3d(' + x + 'px,' + y + 'px,0)', width: w + 'px', height: h + 'px' }
+          ];
+      var dpAnim = pill.animate(kf, {
+        duration: dur,
+        easing: AR.Motion ? AR.Motion.ease('expo') : 'cubic-bezier(.16,1,.30,1)',
+        fill: 'none'
+      });
+      pill.__anim = dpAnim;
+      dpAnim.onfinish = function () { if (pill.__anim === dpAnim) { pill.__anim = null; } };
+      dpAnim.oncancel = function () { if (pill.__anim === dpAnim) { pill.__anim = null; } };
     }
     dayPillMemo = { sig: sig, day: dayKey, x: x, y: y, w: w, h: h };
-    /**
-     * 表格尺寸一变就重新贴一次：放大 / 缩小时渲染那一刻量到的列坐标可能是
-     * 动画中的值，靠 ResizeObserver 在布局真正落定后再校准一遍。
-     */
-    if (typeof ResizeObserver === 'function') {
-      if (table.__ro) { try { table.__ro.disconnect(); } catch (e) { } }
-      table.__ro = new ResizeObserver(function () { slideDayPill(body); });
+    if (typeof ResizeObserver === 'function' && !table.__ro) {
+      table.__ro = new ResizeObserver(function () {
+        var wkZ = $('zoneWeek');
+        if (wkZ && wkZ.classList && wkZ.classList.contains('zone-morphing')) { return; }
+        slideDayPill(body);
+      });
       table.__ro.observe(table);
     }
   }
 
   /**
-   * 表格几何变了以后把滑块重新贴回去。
-   *
-   * 卡片放大 / 缩小时内容是"按最终尺寸排版、被栏框裁着露出来"的，
-   * 渲染那一刻量到的列坐标还属于旧宽度 —— 不再贴一次，滑块就偏在旧位置
-   * （用户看到的"卡片放大缩小后选择框错位"）。
-   * 立刻贴一次（等冻结层重排完），补间结束后再贴一次（等真实布局落定）。
+   * 表格几何变了以后把滑块重新贴回去（同帧 rAF 自动合并）。
    */
   var pillSyncTimer = 0;
+  var pillSyncRaf = 0;
   function syncDayPillSoon() {
-    if (typeof requestAnimationFrame === 'function') {
-      requestAnimationFrame(function () { slideDayPill($('weekBody')); syncRailSegPillSoon(); });
+    if (typeof requestAnimationFrame === 'function' && !pillSyncRaf) {
+      pillSyncRaf = requestAnimationFrame(function () {
+        pillSyncRaf = 0;
+        slideDayPill($('weekBody'));
+        syncRailSegPillSoon();
+      });
     }
     if (pillSyncTimer) { clearTimeout(pillSyncTimer); }
     pillSyncTimer = setTimeout(function () {
@@ -11636,9 +11641,15 @@ var AR = window.AR || (window.AR = {});
     var clean = function () {
       node.style.willChange = '';
       if (node.__rise === anim) { node.__rise = null; }
+      anim.oncancel = null;
+      anim.onfinish = null;
+      try { anim.cancel(); } catch (e) { }
     };
     anim.onfinish = clean;
-    anim.oncancel = clean;
+    anim.oncancel = function () {
+      node.style.willChange = '';
+      if (node.__rise === anim) { node.__rise = null; }
+    };
   }
 
   function enterRise(viewEl, opts) {
@@ -11748,25 +11759,30 @@ var AR = window.AR || (window.AR = {});
     if (m && !m.dur) { return; }
     var speed = motionSpeed();
     var nodes = container.querySelectorAll(selector);
-    for (var i = 0; i < nodes.length; i++) {
-      var n = nodes[i];
-      if (!n.animate) { continue; }
-      if (n.__fade) { n.__fade.cancel(); }
-      var x = (m && m.x) ? m.x : 0, y = (m && m.y) ? m.y : 0;
-      var s = (m && m.s != null) ? m.s : 1;
-      var tf = [];
-      if (x || y) { tf.push('translate3d(' + x + 'px,' + y + 'px,0)'); }
-      if (s !== 1) { tf.push('scale(' + s + ')'); }
-      if (!tf.length) { tf.push('translate3d(0px,0px,0) scale(1)'); }
-      n.__fade = n.animate(
-        [{ opacity: 0, transform: tf.join(' ') }, { opacity: 1, transform: 'translate3d(0px,0px,0) scale(1)' }],
-        {
-          duration: m ? Math.round(m.dur / speed) : 180,
-          delay: Math.round((i * (m ? (m.stagger != null ? m.stagger : 30) : 30)) / speed),
-          easing: AR.Motion ? AR.Motion.ease(m && m.ease) : 'cubic-bezier(.22,1,.36,1)',
-          fill: 'backwards'
-        }
-      );
+    var maxFade = Math.min(nodes.length, 24);
+    for (var i = 0; i < maxFade; i++) {
+      (function (n, idx) {
+        if (!n.animate) { return; }
+        if (n.__fade) { n.__fade.cancel(); }
+        var x = (m && m.x) ? m.x : 0, y = (m && m.y) ? m.y : 0;
+        var s = (m && m.s != null) ? m.s : 1;
+        var tf = [];
+        if (x || y) { tf.push('translate3d(' + x + 'px,' + y + 'px,0)'); }
+        if (s !== 1) { tf.push('scale(' + s + ')'); }
+        if (!tf.length) { tf.push('translate3d(0px,0px,0) scale(1)'); }
+        var anim = n.animate(
+          [{ opacity: 0, transform: tf.join(' ') }, { opacity: 1, transform: 'translate3d(0px,0px,0) scale(1)' }],
+          {
+            duration: m ? Math.round(m.dur / speed) : 180,
+            delay: Math.round((Math.min(idx, 12) * (m ? (m.stagger != null ? m.stagger : 30) : 30)) / speed),
+            easing: AR.Motion ? AR.Motion.ease(m && m.ease) : 'cubic-bezier(.22,1,.36,1)',
+            fill: 'backwards'
+          }
+        );
+        n.__fade = anim;
+        anim.onfinish = function () { if (n.__fade === anim) { n.__fade = null; } };
+        anim.oncancel = function () { if (n.__fade === anim) { n.__fade = null; } };
+      })(nodes[i], i);
     }
   }
 
@@ -12020,10 +12036,9 @@ var AR = window.AR || (window.AR = {});
     var tx = 'translate3d(' + to.x + 'px,' + to.y + 'px,0)';
     var sameSize = Math.abs((from.w || 0) - (to.w || 0)) < 0.8 && Math.abs((from.h || 0) - (to.h || 0)) < 0.8;
     pill.style.top = '0px';
-    pill.style.transform = fx;
     pill.style.width = (sameSize ? to.w : from.w) + 'px';
     pill.style.height = (sameSize ? to.h : from.h) + 'px';
-    void pill.offsetWidth;               // 让浏览器拿"起点"当第一帧
+    pill.style.transform = fx;
     var wk = isSafariWebKit();
     var kf = sameSize
       ? [{ transform: fx }, { transform: tx }]
@@ -12506,9 +12521,20 @@ var AR = window.AR || (window.AR = {});
     }
     bindFlash();
 
-    var resize = U.debounce(function () {
+    var resizeRaf = 0;
+    var lastRebuiltProfile = Layout.profileKey;
+    function syncResizeFrame() {
+      resizeRaf = 0;
+      Layout.profileKey = breakpointKey(document.documentElement.clientWidth);
+      applyLayout(false);
+      slideDayPill($('weekBody'));
+      syncTabPill(false, false);
+      syncSegments(document);
+    }
+    var resizeDebounced = U.debounce(function () {
       var key = breakpointKey(document.documentElement.clientWidth);
-      var changed = key !== Layout.profileKey;
+      var changed = key !== lastRebuiltProfile;
+      lastRebuiltProfile = key;
       Layout.profileKey = key;
       applyLayout(false);
       syncDayPillSoon();                 // 转屏 / 窗口尺寸变了，日期滑块跟着重贴
@@ -12523,6 +12549,16 @@ var AR = window.AR || (window.AR = {});
         AR.Panels.renderSettings();
       }
     }, 120);
+    var resize = function () {
+      if (!resizeRaf) {
+        if (typeof requestAnimationFrame === 'function') {
+          resizeRaf = requestAnimationFrame(syncResizeFrame);
+        } else {
+          syncResizeFrame();
+        }
+      }
+      resizeDebounced();
+    };
     window.addEventListener('resize', resize);
     AR.onResize = resize;
 
@@ -14371,21 +14407,42 @@ var AR = window.AR || (window.AR = {});
       hideChartScrub();
     }
 
+    var mvRafChart = 0, pendingChartEv = null;
     rootEl.addEventListener('pointermove', function (ev) {
       if (touchScrub || ev.pointerType === 'touch') { return; }
-      var t = ev.target && ev.target.closest ? ev.target : null;
-      if (!t) { hideChartScrub(); return; }
-      var lineHost = t.closest('[data-cseries]');
-      if (lineHost && t.closest('svg')) {
-        showLineScrubAt(lineHost, ev.clientX, false);
-        return;
+      pendingChartEv = { target: ev.target, clientX: ev.clientX };
+      if (mvRafChart) { return; }
+      mvRafChart = (typeof requestAnimationFrame === 'function')
+        ? requestAnimationFrame(function () {
+            mvRafChart = 0;
+            var pe = pendingChartEv;
+            if (!pe) { return; }
+            var t = pe.target && pe.target.closest ? pe.target : null;
+            if (!t) { hideChartScrub(); return; }
+            var lineHost = t.closest('[data-cseries]');
+            if (lineHost && t.closest('svg')) {
+              showLineScrubAt(lineHost, pe.clientX, false);
+              return;
+            }
+            var tile = t.closest('[data-ctip]');
+            if (tile) {
+              showTileScrubEl(tile, false);
+              return;
+            }
+            hideChartScrub();
+          })
+        : 0;
+      if (!mvRafChart) {
+        var pe0 = pendingChartEv;
+        var t0 = pe0 && pe0.target && pe0.target.closest ? pe0.target : null;
+        if (t0) {
+          var lh0 = t0.closest('[data-cseries]');
+          if (lh0 && t0.closest('svg')) { showLineScrubAt(lh0, pe0.clientX, false); return; }
+          var tl0 = t0.closest('[data-ctip]');
+          if (tl0) { showTileScrubEl(tl0, false); return; }
+        }
+        hideChartScrub();
       }
-      var tile = t.closest('[data-ctip]');
-      if (tile) {
-        showTileScrubEl(tile, false);
-        return;
-      }
-      hideChartScrub();
     });
 
     rootEl.addEventListener('pointerleave', function (ev) {
