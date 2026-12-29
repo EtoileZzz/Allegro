@@ -11,6 +11,20 @@
 
   var AR = window.AR || (window.AR = {});
   var timer = null;
+  var midnightTimer = null;
+
+  function scheduleMidnightRefresh() {
+    if (midnightTimer) { clearTimeout(midnightTimer); midnightTimer = null; }
+    try {
+      var now = new Date();
+      var next = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 0, 0, 5, 0);
+      var wait = Math.max(5000, Math.min(86405000, next.getTime() - now.getTime()));
+      midnightTimer = setTimeout(function () {
+        midnightTimer = null;
+        try { sync(true); } catch (e) { }
+      }, wait);
+    } catch (e) { }
+  }
 
   function plain(t) { return /^\d{1,2}:\d{2}$/.test(t || '') ? t : ''; }
 
@@ -134,22 +148,26 @@
     var sem = AR.Store.currentSemester();
     var now = new Date();
     var weekday = U.WEEKDAY_NAMES[U.weekdayOf(now)];
-    var weekNo = sem ? Math.max(1, AR.Schedule.weekNumber(now, sem)) : 0;
+    var rawWeek = sem ? AR.Schedule.weekNumber(now, sem) : 0;
+    var weekCount = sem ? (sem.weekCount || 20) : 0;
+    var inSemester = !!(sem && rawWeek >= 1 && rawWeek <= weekCount);
+    var weekNo = inSemester ? rawWeek : 0;
     var items = sem ? AR.Schedule.dayItems(now, sem) : [];
 
     var payload = {
       v: AR.Const.APP_VERSION,
       dateText: (now.getMonth() + 1) + '月' + now.getDate() + '日 ' + weekday,
       weekNo: weekNo,
+      inSemester: inSemester,
       weekRange: '',
       todayTitle: '今天 · ' + weekday,
       todaySub: items.length ? (items.length + ' 节课 · ' + rangeText(items[0])) : '今天没有课',
       todayBadge: items.length ? (plain(items[0].start) || items[0].periodLabel || '—') : '休息',
-      todayIdx: U.weekdayOf(now),
+      todayIdx: inSemester ? U.weekdayOf(now) : 0,
       dates: [],
       today: [],
       week: [],
-      weekTotalText: '',
+      weekTotalText: sem ? (rawWeek < 1 ? '假期中 · 未开学' : (rawWeek > weekCount ? '本学期已结束' : '')) : '',
       nextLabel: '下一节课',
       nextIn: '',
       nextName: '',
@@ -157,10 +175,10 @@
       nextPlace: ''
     };
 
-    /* 今日清单（卡片最多画 4 条）；_endMin 供「只显示没上完的」预设过滤 */
+    /* 今日清单（Android 最多画 4 条，Windows 大尺寸贴片最多画 5 条） */
     var todayMode = pre('today', 'A');
     var nowMin = now.getHours() * 60 + now.getMinutes();
-    for (var i = 0; i < items.length && payload.today.length < 4; i++) {
+    for (var i = 0; i < items.length && payload.today.length < 5; i++) {
       var it = items[i];
       if (todayMode === 'B' && typeof it.endMin === 'number' && it.endMin <= nowMin) { continue; }
       payload.today.push({
@@ -172,12 +190,13 @@
     }
 
     /* 本周：迷你课表色块 + 日期行 */
-    if (sem && weekNo) {
+    if (sem && inSemester && weekNo) {
       var monday = U.addDays(U.mondayOf(U.parseDateKey(sem.startDate)), (weekNo - 1) * 7);
       var sunday = U.addDays(monday, 6);
       payload.weekRange = (monday.getMonth() + 1) + '月' + monday.getDate() + '日 – '
         + (sunday.getMonth() + 1) + '月' + sunday.getDate() + '日';
       var total = 0;
+      var totalWeek = 0;
       var weekMode = pre('week', 'A');
       var wd = U.weekdayOf(now);
       var dayFrom = 1, dayTo = 7;
@@ -186,29 +205,40 @@
       for (var d = 1; d <= 7; d++) {
         var dd = U.addDays(monday, d - 1);
         payload.dates.push(String(dd.getDate()));
-        if (d < dayFrom || d > dayTo) { continue; }   // 日期行仍填满 7 列，保证列对齐
         var list = AR.Schedule.weekItems(weekNo, d);
+        totalWeek += list.length;
+        if (d < dayFrom || d > dayTo) { continue; }   // 日期行仍填满 7 列，保证列对齐
         total += list.length;
         for (var k = 0; k < list.length; k++) {
+          var wIt = list[k];
+          var sp = (AR.UI && AR.UI.itemStartPeriod) ? AR.UI.itemStartPeriod(wIt) : ((wIt.override && wIt.override.newPeriodStart) || (wIt.block && wIt.block.periodStart) || 1);
+          var ep = (AR.UI && AR.UI.itemEndPeriod) ? AR.UI.itemEndPeriod(wIt) : ((wIt.override && wIt.override.newPeriodEnd) || (wIt.block && wIt.block.periodEnd) || sp);
           payload.week.push({
             d: d,
-            s: AR.UI.itemStartPeriod(list[k]),
-            e: AR.UI.itemEndPeriod(list[k]),
-            color: list[k].color || '#5B8DEF',
-            name: list[k].displayName || list[k].course.name
+            s: sp,
+            e: ep,
+            color: wIt.color || '#5B8DEF',
+            name: wIt.displayName || wIt.course.name
           });
         }
       }
-      payload.weekTotalText = total + ' 节 · 共 ' + (sem.weekCount || 20) + ' 周';
+      payload.weekTotalText = (weekMode === 'B' || total === totalWeek)
+        ? (totalWeek + ' 节 · 共 ' + weekCount + ' 周')
+        : (total + '/' + totalWeek + ' 节 · 共 ' + weekCount + ' 周');
     }
 
     /* 下一节课（含进行中） */
+    var nextWeekNo = weekNo;
     try {
       var ongoing = AR.Schedule.ongoingItem(now);
       var next = AR.Schedule.nextItem(now);
       var target = ongoing ? { item: ongoing, day: U.startOfDay(now), offsetDays: 0, ongoing: true } : next;
       if (target) {
         var item = target.item;
+        if (sem && target.day) {
+          var tw = AR.Schedule.weekNumber(target.day, sem);
+          if (tw >= 1) { nextWeekNo = tw; }
+        }
         payload.nextLabel = target.ongoing ? '正在上课' : '下一节课';
         payload.nextName = item.displayName || item.course.name;
         payload.nextTime = rangeText(item) + (item.periodLabel ? ' · ' + item.periodLabel : '');
@@ -228,7 +258,7 @@
           payload.nextIn = target.offsetDays + ' 天后';
         }
       }
-    } catch (e) { }
+    } catch (e) { console.warn('WidgetData nextItem error:', e); }
 
     /* ── 预设收尾（放在最后：此时 items / 下一节课都已算好）── */
     var headMode = pre('head', 'A');
@@ -244,8 +274,8 @@
       payload.todaySub = '共 ' + items.length + ' 节';
     }
     var nextMode = pre('next', 'A');
-    if (nextMode === 'B' && payload.nextName) {
-      payload.nextPlace = payload.nextPlace ? (payload.nextPlace + ' · 第 ' + weekNo + ' 周') : ('第 ' + weekNo + ' 周');
+    if (nextMode === 'B' && payload.nextName && nextWeekNo > 0) {
+      payload.nextPlace = payload.nextPlace ? (payload.nextPlace + ' · 第 ' + nextWeekNo + ' 周') : ('第 ' + nextWeekNo + ' 周');
     } else if (nextMode === 'C' && payload.nextName) {
       payload.nextTime = payload.nextIn || payload.nextTime;
       payload.nextPlace = '';
@@ -270,45 +300,68 @@
       var rangeDays = Number(fc.rangeDays);
       if (isNaN(rangeDays)) { rangeDays = 7; }
       var endDayKey = U.dateKey(U.addDays(U.startOfDay(now), rangeDays));
-      var starFloor = U.dateKey(U.addDays(U.startOfDay(now), Math.max(rangeDays, 14)));
+      var starFloor = U.dateKey(U.addDays(U.startOfDay(now), Math.max(rangeDays, 30)));
 
-      var stAll = AR.Store.get() || {};
-      var rawEvents = stAll.events || [];
+      var rawEvents = [];
+      if (AR.Store.eventsBetween) {
+        rawEvents = AR.Store.eventsBetween('0000-01-01', starFloor) || [];
+      } else {
+        var stAll = AR.Store.get() || {};
+        var isoEv = !!(AR.Store.semesterIsolationSettings && AR.Store.semesterIsolationSettings().events);
+        var curEvSid = (isoEv && sem) ? sem.id : '';
+        var allEvs = stAll.events || [];
+        for (var re = 0; re < allEvs.length; re++) {
+          var rev = allEvs[re];
+          if (!rev || rev.deletedAt || rev.archived || !rev.date) { continue; }
+          if (isoEv && curEvSid && rev.semesterId && rev.semesterId !== curEvSid) { continue; }
+          rawEvents.push(rev);
+        }
+      }
       var fEvents = [];
       for (var ei = 0; ei < rawEvents.length; ei++) {
         var ev = rawEvents[ei];
         if (!ev || ev.deletedAt || ev.archived || !ev.date) { continue; }
         var ek = String(ev.date);
+        var evEndK = (ev.endDate && String(ev.endDate) > ek) ? String(ev.endDate) : ek;
         var isExam = (ev.type === 'exam' || ev.type === 'quiz');
         if (fc.starOnly && !ev.star && !isExam) { continue; }
         var maxKey = (ev.star || isExam) ? starFloor : endDayKey;
-        if (ek < todayKey || ek > maxKey) { continue; }
-        var evDateObj = U.parseDateKey ? U.parseDateKey(ek) : null;
-        var diffDays = evDateObj ? Math.round((evDateObj.getTime() - U.startOfDay(now).getTime()) / 86400000) : 0;
+        if (ek > maxKey) { continue; }
+        var isPast = evEndK < todayKey;
+        var isOngoingEv = ek < todayKey && evEndK >= todayKey;
+        var evDateObj = U.parseDateKey ? U.parseDateKey(isPast ? evEndK : ek) : null;
+        var diffDays = isOngoingEv ? 0 : (evDateObj ? Math.round((evDateObj.getTime() - U.startOfDay(now).getTime()) / 86400000) : 0);
         var etInfo = AR.Store.eventType ? AR.Store.eventType(ev.type) : { label: '日程', hex: '#5B8DEF' };
-        var timeLbl = diffDays === 0 ? ('今天' + (ev.start ? (' ' + ev.start) : ''))
-          : (diffDays === 1 ? ('明天' + (ev.start ? (' ' + ev.start) : ''))
-            : (diffDays + ' 天后' + (ev.start ? (' · ' + ev.start) : '')));
+        var timeLbl = isPast ? ('已过 ' + (-diffDays) + ' 天')
+          : (isOngoingEv ? ('进行中' + (ev.start ? (' · ' + ev.start) : ''))
+            : (diffDays === 0 ? ('今天' + (ev.start ? (' ' + ev.start) : ''))
+              : (diffDays === 1 ? ('明天' + (ev.start ? (' ' + ev.start) : ''))
+                : (diffDays + ' 天后' + (ev.start ? (' · ' + ev.start) : '')))));
         fEvents.push({
           id: ev.id,
           title: ev.title || '日程',
           time: timeLbl,
           tag: (etInfo.label || '日程') + (ev.star ? ' ★' : ''),
           color: etInfo.hex || '#5B8DEF',
+          date: ek,
+          start: ev.start || '',
           days: diffDays,
+          bucket: isPast ? 0 : (isOngoingEv || diffDays === 0 ? 1 : 2),
           star: !!ev.star,
           isExam: isExam,
-          urgent: (diffDays <= 1) && (isExam || !!ev.star)
+          overdue: isPast,
+          urgent: isPast || (diffDays <= 1 && (isExam || !!ev.star))
         });
       }
       fEvents.sort(function (a, b) {
-        if (a.days !== b.days) { return a.days - b.days; }
-        if (a.urgent !== b.urgent) { return a.urgent ? -1 : 1; }
-        return a.isExam === b.isExam ? 0 : (a.isExam ? -1 : 1);
+        if (a.star !== b.star) { return a.star ? -1 : 1; }
+        if (a.bucket !== b.bucket) { return a.bucket - b.bucket; }
+        if (a.date !== b.date) { return String(a.date).localeCompare(String(b.date)); }
+        return String(a.start || '99:99').localeCompare(String(b.start || '99:99'));
       });
       fEvents = fEvents.slice(0, 6);
 
-      /* 未完成作业（逾期 > 今日截止 > 普通） */
+      /* 未完成作业（重要置顶 > 逾期 > 今日截止 > 临近截止 > 无截止日） */
       var rawHw = AR.Store.taskList ? (AR.Store.taskList() || []) : [];
       var fHw = [];
       for (var hi = 0; hi < rawHw.length; hi++) {
@@ -317,17 +370,36 @@
         var due = hw.due || hw.dueDate || '';
         var overdue = !!(due && due < todayKey);
         var dueToday = !!(due && due === todayKey);
+        var dueDt = (due && U.parseDateKey) ? U.parseDateKey(due) : null;
+        var dueDiff = dueDt ? Math.round((dueDt.getTime() - U.startOfDay(now).getTime()) / 86400000) : 9999;
         var crs = (hw.courseId && AR.Store.courseById) ? AR.Store.courseById(hw.courseId) : null;
-        var dueLbl = overdue ? '已逾期' : (dueToday ? '今日截止' : (due || (hw.date === todayKey ? '今天' : (hw.date || ''))));
+        var dueLbl = overdue ? '已逾期'
+          : (dueToday ? '今日截止'
+            : (dueDiff === 1 ? '明天截止'
+              : (dueDiff > 1 && dueDiff <= 3 ? ('剩 ' + dueDiff + ' 天')
+                : (/^\d{4}-\d{2}-\d{2}$/.test(due) ? (Number(due.slice(5, 7)) + '/' + Number(due.slice(8, 10)) + ' 截止')
+                  : (hw.date === todayKey ? '今天' : (hw.date || ''))))));
         fHw.push({
+          id: hw.id,
           text: hw.text || '作业',
           meta: (crs ? (crs.name + ' · ') : '') + dueLbl,
+          due: due,
+          date: hw.date || '',
           dueLabel: dueLbl,
+          star: !!hw.star,
+          overdue: overdue,
           urgent: overdue || dueToday,
-          rank: overdue ? 0 : (dueToday ? 1 : 2)
+          rank: overdue ? 0 : (dueToday ? 1 : (due ? 2 : 3))
         });
       }
-      fHw.sort(function (a, b) { return a.rank - b.rank; });
+      fHw.sort(function (a, b) {
+        if (a.star !== b.star) { return a.star ? -1 : 1; }
+        if (a.rank !== b.rank) { return a.rank - b.rank; }
+        if (a.due !== b.due && (a.due || b.due)) {
+          return String(a.due || '9999-99-99').localeCompare(String(b.due || '9999-99-99'));
+        }
+        return String(a.date || '').localeCompare(String(b.date || ''));
+      });
       var hwTotalCount = fHw.length;
       fHw = fHw.slice(0, 5);
 
@@ -340,7 +412,7 @@
         var pr = AR.Store.todoProgress ? AR.Store.todoProgress(tk, now) : null;
         if (pr && pr.goalReached) { continue; }
         var dueInfo = AR.Store.todoDueInfo ? AR.Store.todoDueInfo(tk, todayKey) : { due: '', label: '', isOverdue: false, isToday: false, isSoon: false, diffDays: 9999 };
-        var hasUrgentDue = !!(dueInfo.isOverdue || dueInfo.isToday || dueInfo.isSoon);
+        var hasUrgentDue = !!(dueInfo.isOverdue || dueInfo.isToday || dueInfo.diffDays <= 7);
         var cad = tk.cadence || {};
         var hasCad = !!(cad.type && cad.type !== 'unlimited');
         var doneV = 0, targetV = 1, unitStr = (tk.goal && tk.goal.unit) || '', isDone = false;
@@ -355,7 +427,7 @@
             doneV = pr ? (Number(pr.today) || 0) : 0;
             targetV = 1;
             unitStr = '次';
-            isDone = !!(pr && pr.done);
+            isDone = doneV >= 1;
           }
         } else if (pr && pr.hasGoal && pr.target > 0) {
           doneV = Number(pr.total) || 0;
@@ -413,6 +485,7 @@
         if (availMods.next && nextUrgent) { topPick = 'next'; }
         else if (availMods.events && fEvents.some(function (e) { return e.urgent; })) { topPick = 'events'; }
         else if (availMods.homework && fHw.some(function (h) { return h.urgent; })) { topPick = 'homework'; }
+        else if (availMods.tasks && fTasks.some(function (t) { return t.overdue; })) { topPick = 'tasks'; }
         if (topPick && activeOrder[0] !== topPick) {
           activeOrder = [topPick].concat(activeOrder.filter(function (x) { return x !== topPick; }));
         }
@@ -440,12 +513,13 @@
         homework: fHw,
         tasks: fTasks
       };
-    } catch (eFc) { }
+    } catch (eFc) { console.warn('WidgetData focus build error:', eFc); }
 
     return payload;
   }
 
   function sync(immediate) {
+    scheduleMidnightRefresh();
     if (timer) { clearTimeout(timer); timer = null; }
     var run = function () {
       timer = null;

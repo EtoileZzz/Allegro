@@ -50,7 +50,7 @@ var AR = window.AR || (window.AR = {});
 
   function stripFences(text) {
     var t = String(text == null ? '' : text).replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
-    t = t.replace(/```[a-zA-Z]*\n([\s\S]*?)```/g, '$1');
+    t = t.replace(/```[^\n]*\n([\s\S]*?)```/g, '$1');
     return t;
   }
 
@@ -109,6 +109,18 @@ var AR = window.AR || (window.AR = {});
     if (!t) { return false; }
     if (/(?:Allegro|AbbeyRoad|Abbey\s*Road)\s*课表/i.test(t)) { return true; }
     if (/Allegro\s*日程/i.test(t)) { return false; }
+    if (t.charAt(0) === '[' || t.charAt(0) === '{') {
+      try {
+        var parsedJ = JSON.parse(t);
+        var arrJ = Array.isArray(parsedJ) ? parsedJ : (parsedJ && (parsedJ.courses || parsedJ.rows));
+        if (Array.isArray(arrJ) && arrJ.length && typeof arrJ[0] === 'object' && arrJ[0]) {
+          var o0 = arrJ[0];
+          var hasCourseKeys = (o0.courseName !== undefined || o0.weekday !== undefined || o0.periods !== undefined || o0['课程名'] !== undefined || o0['星期'] !== undefined || o0['节次'] !== undefined);
+          var hasEvDate = (o0.date !== undefined || o0['日期'] !== undefined);
+          if (hasCourseKeys && !hasEvDate) { return true; }
+        }
+      } catch (eJ) { }
+    }
     var lines = t.split('\n');
     var courseHits = 0;
     var dateHits = 0;
@@ -116,7 +128,7 @@ var AR = window.AR || (window.AR = {});
       var l = lines[i].trim();
       if (!l) { continue; }
       if (/\d{4}[-/.]\d{1,2}[-/.]\d{1,2}/.test(l)) { dateHits++; }
-      if (/[｜|]/.test(l) && /(?:周|星期)[一二三四五六日天]/.test(l) && /[｜|]\s*\d{1,2}\s*[-~～]\s*\d{1,2}\s*[｜|]/.test(l)) {
+      if (/[｜|‖│❘]/.test(l) && /(?:周|星期)[一二三四五六日天]/.test(l) && /[｜|‖│❘]\s*\d{1,2}\s*[-~～]\s*\d{1,2}\s*[｜|‖│❘]/.test(l)) {
         courseHits++;
       }
     }
@@ -177,14 +189,43 @@ var AR = window.AR || (window.AR = {});
     return y;
   }
 
+  function isValidCalendarDate(y, m, d) {
+    if (!(y >= 1900 && y <= 2100 && m >= 1 && m <= 12 && d >= 1 && d <= 31)) { return false; }
+    var dt = new Date(y, m - 1, d);
+    return dt.getFullYear() === y && (dt.getMonth() + 1) === m && dt.getDate() === d;
+  }
+
+  function isValidDateKey(s) {
+    var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(s || '').trim());
+    if (!m) { return false; }
+    return isValidCalendarDate(Number(m[1]), Number(m[2]), Number(m[3]));
+  }
+
+  function isValidTimeHHMM(s) {
+    var m = /^(\d{1,2}):(\d{2})$/.exec(String(s || '').trim());
+    if (!m) { return false; }
+    var hh = Number(m[1]), mm = Number(m[2]);
+    return hh >= 0 && hh <= 23 && mm >= 0 && mm <= 59;
+  }
+
+  function hasExplicitYear(raw) {
+    return /^\d{4}[-/.年]/.test(String(raw == null ? '' : raw).trim().replace(/[（(][^）)]*[)）]/g, '').trim());
+  }
+
   function parseSingleDate(raw, refYear) {
     var s = String(raw == null ? '' : raw).trim().replace(/[（(][^）)]*[)）]/g, '').trim();
     var m = /^(\d{4})[-/.年](\d{1,2})[-/.月](\d{1,2})日?$/.exec(s);
-    if (m) { return m[1] + '-' + pad2(m[2]) + '-' + pad2(m[3]); }
+    if (m) {
+      var y4 = Number(m[1]), mo4 = Number(m[2]), d4 = Number(m[3]);
+      if (!isValidCalendarDate(y4, mo4, d4)) { return ''; }
+      return y4 + '-' + pad2(mo4) + '-' + pad2(d4);
+    }
     m = /^(\d{1,2})[-/.月](\d{1,2})日?$/.exec(s);
     if (m) {
-      var yy = refYear || resolveYearForMonthDay(Number(m[1]), Number(m[2]));
-      return yy + '-' + pad2(m[1]) + '-' + pad2(m[2]);
+      var mo = Number(m[1]), dy = Number(m[2]);
+      var yy = refYear || resolveYearForMonthDay(mo, dy);
+      if (!isValidCalendarDate(yy, mo, dy)) { return ''; }
+      return yy + '-' + pad2(mo) + '-' + pad2(dy);
     }
     return '';
   }
@@ -192,11 +233,14 @@ var AR = window.AR || (window.AR = {});
   function parseDateRange(raw) {
     var s = String(raw == null ? '' : raw).trim();
     if (!s || s === '-' || s === '—' || s === '?') { return { date: '', endDate: '' }; }
-    var m = /^(.+?)\s*(?:[~～至到]|—|--)\s*(.+)$/.exec(s);
+    var m = /^(.+?)\s*(?:[~～至到]|—|--|–|\s+-\s+)\s*(.+)$/.exec(s);
     if (m) {
       var d1 = parseSingleDate(m[1], null);
       var y1 = d1 ? Number(d1.slice(0, 4)) : null;
       var d2 = parseSingleDate(m[2], y1);
+      if (d1 && d2 && d2 < d1 && y1 && !hasExplicitYear(m[2])) {
+        d2 = parseSingleDate(m[2], y1 + 1);
+      }
       if (d1 && d2 && d2 > d1) { return { date: d1, endDate: d2 }; }
       if (d1) { return { date: d1, endDate: '' }; }
     }
@@ -228,36 +272,48 @@ var AR = window.AR || (window.AR = {});
   function existingEventIndex() {
     var dupMap = {};
     var byDate = {};
+    var all = [];
     var list = (AR.Store && AR.Store.get) ? ((AR.Store.get() || {}).events || []) : [];
     for (var i = 0; i < list.length; i++) {
       var ev = list[i];
       if (!ev || ev.deletedAt || ev.archived) { continue; }
       dupMap[dupKeyOf(ev)] = true;
+      all.push(ev);
       var dk = ev.date || '';
       if (dk) {
         if (!byDate[dk]) { byDate[dk] = []; }
         byDate[dk].push(ev);
       }
     }
-    return { dupMap: dupMap, byDate: byDate };
+    return { dupMap: dupMap, byDate: byDate, all: all };
   }
 
   function toMin(hhmm) {
     var m = /^(\d{1,2}):(\d{2})$/.exec(String(hhmm || ''));
     if (!m) { return -1; }
-    return Number(m[1]) * 60 + Number(m[2]);
+    var hh = Number(m[1]), mm = Number(m[2]);
+    if (hh < 0 || hh > 23 || mm < 0 || mm > 59) { return -1; }
+    return hh * 60 + mm;
   }
 
-  function hasTimeOverlap(it, byDate) {
+  function dateRangesOverlap(aStart, aEnd, bStart, bEnd) {
+    var ae = aEnd || aStart;
+    var be = bEnd || bStart;
+    if (!aStart || !bStart) { return false; }
+    return aStart <= be && bStart <= ae;
+  }
+
+  function hasTimeOverlap(it, byDate, allEvents) {
     if (!it.date || !it.start) { return false; }
-    var arr = byDate[it.date] || [];
+    var arr = Array.isArray(allEvents) ? allEvents : (byDate[it.date] || []);
     if (!arr.length) { return false; }
     var a1 = toMin(it.start);
     var a2 = it.end ? toMin(it.end) : (a1 + 60);
     if (a1 < 0) { return false; }
     for (var i = 0; i < arr.length; i++) {
       var ev = arr[i];
-      if (!ev.start || dupKeyOf(ev) === dupKeyOf(it)) { continue; }
+      if (!ev || !ev.start || dupKeyOf(ev) === dupKeyOf(it)) { continue; }
+      if (!dateRangesOverlap(it.date, it.endDate, ev.date, ev.endDate)) { continue; }
       var b1 = toMin(ev.start);
       var b2 = ev.end ? toMin(ev.end) : (b1 + 60);
       if (b1 >= 0 && a1 < b2 && b1 < a2) { return true; }
@@ -267,12 +323,14 @@ var AR = window.AR || (window.AR = {});
 
   function validateItem(it) {
     if (!String(it.title || '').trim()) { return '标题不能为空'; }
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(String(it.date || '').trim())) { return '日期格式需为 YYYY-MM-DD'; }
-    if (it.endDate && !/^\d{4}-\d{2}-\d{2}$/.test(String(it.endDate).trim())) { return '结束日期格式不对'; }
+    if (!isValidDateKey(it.date)) { return '日期无效或格式需为 YYYY-MM-DD'; }
+    if (it.endDate && !isValidDateKey(it.endDate)) { return '结束日期无效或格式不对'; }
     if (it.endDate && it.endDate < it.date) { return '结束日期不能早于开始日期'; }
+    if (it.start && !isValidTimeHHMM(it.start)) { return '开始时间格式需为 HH:mm'; }
+    if (it.end && !isValidTimeHHMM(it.end)) { return '结束时间格式需为 HH:mm'; }
     var sameDay = !it.endDate || it.endDate === it.date;
     if (sameDay && !it.start && it.end) { return '填了结束时间，请同时填开始时间'; }
-    if (sameDay && it.start && it.end && padTime(it.start) >= padTime(it.end)) { return '结束时间要晚于开始时间'; }
+    if (sameDay && it.start && it.end && toMin(it.start) >= toMin(it.end)) { return '结束时间要晚于开始时间'; }
     return '';
   }
 
@@ -330,10 +388,26 @@ var AR = window.AR || (window.AR = {});
   function makeItem(raw, idx) {
     var mt = matchType(raw.type);
     var dr = parseDateRange(raw.dateRaw || raw.date || '');
-    var endDate = raw.endDate ? (parseSingleDate(raw.endDate, dr.date ? Number(dr.date.slice(0, 4)) : null) || '') : dr.endDate;
-    var tr = (raw.start !== undefined && raw.start !== '')
-      ? { start: padTime(raw.start), end: padTime(raw.end || '') }
-      : parseTimeRange(raw.timeRaw || '');
+    var startY = dr.date ? Number(dr.date.slice(0, 4)) : null;
+    var endDate = dr.endDate;
+    if (raw.endDate) {
+      var parsedEnd = parseSingleDate(raw.endDate, startY);
+      if (parsedEnd && dr.date && parsedEnd < dr.date && startY && !hasExplicitYear(raw.endDate)) {
+        parsedEnd = parseSingleDate(raw.endDate, startY + 1);
+      }
+      endDate = parsedEnd || '';
+    }
+    var tr;
+    if (raw.start !== undefined && raw.start !== '') {
+      var rawStartStr = String(raw.start);
+      if ((!raw.end || raw.end === '') && /[-–~～至到]/.test(rawStartStr)) {
+        tr = parseTimeRange(rawStartStr);
+      } else {
+        tr = { start: padTime(rawStartStr), end: padTime(raw.end || '') };
+      }
+    } else {
+      tr = parseTimeRange(raw.timeRaw || '');
+    }
     var defStar = (mt.key === 'exam');
     var defShow = !!tr.start;
     var star = defStar;
@@ -374,9 +448,26 @@ var AR = window.AR || (window.AR = {});
     };
     it.isDup = !!idx.dupMap[dupKeyOf(it)];
     if (it.isDup) { it.checked = false; }
-    it.hasConflict = !it.isDup && hasTimeOverlap(it, idx.byDate);
+    it.hasConflict = !it.isDup && hasTimeOverlap(it, idx.byDate, idx.all);
     it.error = validateItem(it);
     return it;
+  }
+
+  function markBatchDupes(list) {
+    var seen = {};
+    for (var i = 0; i < list.length; i++) {
+      var it = list[i];
+      if (!it || !it.date || !it.title) { continue; }
+      var dk = dupKeyOf(it);
+      if (seen[dk]) {
+        it.isDup = true;
+        it.checked = false;
+        it.hasConflict = false;
+      } else {
+        seen[dk] = true;
+      }
+    }
+    return list;
   }
 
   function tryJsonEvents(text, idx) {
@@ -425,15 +516,16 @@ var AR = window.AR || (window.AR = {});
 
   function parse(text) {
     var cleaned = stripFences(text);
-    if (!cleaned.trim()) { return { isCourse: false, items: [] }; }
-    if (looksLikeCourseText(cleaned)) { return { isCourse: true, items: [] }; }
+    if (!cleaned.trim()) { return { isCourse: false, items: [], droppedCount: 0 }; }
+    if (looksLikeCourseText(cleaned)) { return { isCourse: true, items: [], droppedCount: 0 }; }
 
     var idx = existingEventIndex();
     var jsonItems = tryJsonEvents(cleaned, idx);
-    if (jsonItems) { return { isCourse: false, items: jsonItems }; }
+    if (jsonItems) { return { isCourse: false, items: markBatchDupes(jsonItems), droppedCount: 0 }; }
 
     var lines = cleaned.split('\n');
     var out = [];
+    var dropped = 0;
     for (var i = 0; i < lines.length; i++) {
       var l = lines[i].trim();
       if (!l || /^Allegro\s*日程/i.test(l) || /^#/.test(l)) { continue; }
@@ -446,8 +538,8 @@ var AR = window.AR || (window.AR = {});
         parts.shift();
         if (endsWithSep && parts.length) { parts.pop(); }
       }
-      if (parts.length < 3) { continue; }
       if (parts.join('').replace(/[-:—–=\s]/g, '') === '') { continue; }
+      if (parts.length < 3) { dropped++; continue; }
       if (/^(类型|类别)$/.test(parts[0]) && /^(标题|名称|事件)$/.test(parts[1])) { continue; }
 
       var noteText = '';
@@ -482,7 +574,7 @@ var AR = window.AR || (window.AR = {});
         flagsRaw: flagsRaw
       }, idx));
     }
-    return { isCourse: false, items: out };
+    return { isCourse: false, items: markBatchDupes(out), droppedCount: dropped };
   }
 
   /* ── 弹窗内嵌「自动解析」面板 ──────────────────────────── */
@@ -504,6 +596,8 @@ var AR = window.AR || (window.AR = {});
     var recognizingAppend = false;
     var statusText = '';
     var statusIsErr = false;
+    var disposed = false;
+    var droppedCount = 0;
 
     function notifyFooter() {
       if (typeof opts.onFooterChange !== 'function') { return; }
@@ -539,14 +633,22 @@ var AR = window.AR || (window.AR = {});
 
     function refreshDupAndConflict(it) {
       var idx = existingEventIndex();
-      it.isDup = !!idx.dupMap[dupKeyOf(it)];
-      it.hasConflict = !it.isDup && hasTimeOverlap(it, idx.byDate);
+      var dk = dupKeyOf(it);
+      var dupBatch = false;
+      for (var bi = 0; bi < items.length; bi++) {
+        var oth = items[bi];
+        if (!oth || oth.id === it.id || !oth.date || !oth.title) { continue; }
+        if (dupKeyOf(oth) === dk) { dupBatch = true; break; }
+      }
+      it.isDup = !!idx.dupMap[dk] || dupBatch;
+      it.hasConflict = !it.isDup && hasTimeOverlap(it, idx.byDate, idx.all);
       it.error = validateItem(it);
     }
 
     function applyParsedText(text, autoCollapse) {
       rawText = String(text || '');
       var res = parse(rawText);
+      droppedCount = res.droppedCount || 0;
       if (res.isCourse) {
         items = [];
         courseWarnDismissed = false;
@@ -576,11 +678,13 @@ var AR = window.AR || (window.AR = {});
       var jobs = [];
       for (var j = 0; j < files.length; j++) { jobs.push(AR.Vision.prepareImage(files[j])); }
       Promise.all(jobs).then(function (results) {
+        if (disposed) { return; }
         uploadedImages = uploadedImages.concat(results);
         statusText = '';
         statusIsErr = false;
         render();
       }, function (err) {
+        if (disposed) { return; }
         statusText = (err && err.message) ? err.message : '图片读取失败';
         statusIsErr = true;
         render();
@@ -606,12 +710,14 @@ var AR = window.AR || (window.AR = {});
       render();
       var prompt = buildPrompt(cleanNl, hasImg);
       AR.Vision.recognize(uploadedImages, prompt).then(function (txt) {
+        if (disposed) { return; }
         recognizing = false;
         recognizingAppend = false;
         statusText = '';
         statusIsErr = false;
         if (isAppend) {
           var appRes = parse(txt);
+          droppedCount = appRes.droppedCount || 0;
           if (appRes.isCourse) {
             rawText = String(txt || '');
             items = [];
@@ -661,6 +767,7 @@ var AR = window.AR || (window.AR = {});
         }
         render();
       }, function (err) {
+        if (disposed) { return; }
         recognizing = false;
         recognizingAppend = false;
         statusText = (err && err.message) ? err.message : '识别失败';
@@ -912,7 +1019,7 @@ var AR = window.AR || (window.AR = {});
               paintStepBody();
             });
             bar.querySelector('[data-act="clrRaw"]').addEventListener('click', function () {
-              rawText = ''; items = []; expandedId = null; rawExpanded = true; courseWarnDismissed = false;
+              rawText = ''; items = []; droppedCount = 0; expandedId = null; rawExpanded = true; courseWarnDismissed = false;
               paintStepBody();
               renderPreviewInto(previewHost);
               notifyFooter();
@@ -921,6 +1028,7 @@ var AR = window.AR || (window.AR = {});
           } else {
             var ta = el('<textarea class="input code-area evimp-ta" rows="6" placeholder="Allegro 日程 v1&#10;考试｜高等数学期末｜2027-01-11｜09:00-11:00｜北区2号教学楼205｜李娟｜星标,周表"></textarea>');
             ta.value = rawText;
+            var taStale = false;
             var topAct = el('<div class="evimp-ta-head">'
               + '<span class="muted">粘贴纯文本结果（一行一条，｜分隔）</span>'
               + '<div class="row gap">'
@@ -929,17 +1037,20 @@ var AR = window.AR || (window.AR = {});
               + '</div></div>');
             if (hasItems) {
               topAct.querySelector('[data-act="hideRaw"]').addEventListener('click', function () {
+                taStale = true;
                 rawExpanded = false;
                 paintStepBody();
               });
             }
             topAct.querySelector('[data-act="clrRaw"]').addEventListener('click', function () {
-              rawText = ''; items = []; expandedId = null; rawExpanded = true; courseWarnDismissed = false;
+              taStale = true;
+              rawText = ''; items = []; droppedCount = 0; expandedId = null; rawExpanded = true; courseWarnDismissed = false;
               paintStepBody();
               renderPreviewInto(previewHost);
               notifyFooter();
             });
             var liveParse = AR.Util.debounce(function () {
+              if (disposed || taStale || (ta.isConnected === false)) { return; }
               applyParsedText(ta.value, false);
               rawExpanded = true;
               renderPreviewInto(previewHost);
@@ -1130,8 +1241,9 @@ var AR = window.AR || (window.AR = {});
         allLbl.textContent = '全选 ' + st.checked + '/' + st.total;
 
         var notes = [];
-        if (st.dupCnt) { notes.push(st.dupCnt + ' 条已存在，已取消勾选'); }
+        if (st.dupCnt) { notes.push(st.dupCnt + ' 条已存在或重复，已取消勾选'); }
         if (st.errCnt) { notes.push(st.errCnt + ' 条待修正'); }
+        if (droppedCount) { notes.push('已跳过 ' + droppedCount + ' 行格式不完整的文本'); }
         statusLine.hidden = !notes.length;
         statusLine.textContent = notes.join(' · ');
         statusLine.classList.toggle('is-err', st.errCnt > 0);
@@ -1593,28 +1705,63 @@ var AR = window.AR || (window.AR = {});
       }
       if (!chosen.length) { AR.UI.toast('请先勾选要添加的日程'); return; }
       var addedIds = [];
-      for (var k = 0; k < chosen.length; k++) {
-        var c = chosen[k];
-        var saved = AR.Store.saveEvent({
-          title: c.title,
-          type: c.type || 'other',
-          date: c.date,
-          endDate: (c.endDate && c.endDate > c.date) ? c.endDate : '',
-          start: c.start || '',
-          end: c.end || '',
-          place: c.place || '',
-          note: c.note || '',
-          star: !!c.star,
-          showOnTimetable: !!c.showOn
-        });
-        if (saved && saved.id) { addedIds.push(saved.id); }
+      var targetSemId = (opts.semesterId != null)
+        ? String(opts.semesterId || '')
+        : ((AR.Store.currentSemester && AR.Store.currentSemester() && AR.Store.currentSemester().id) || '');
+      var commitOk = true;
+      var runCommit = function () {
+        for (var k = 0; k < chosen.length; k++) {
+          var c = chosen[k];
+          var saved = AR.Store.saveEvent({
+            title: c.title,
+            type: c.type || 'other',
+            date: c.date,
+            endDate: (c.endDate && c.endDate > c.date) ? c.endDate : '',
+            start: c.start || '',
+            end: c.end || '',
+            place: c.place || '',
+            note: c.note || '',
+            star: !!c.star,
+            showOnTimetable: !!c.showOn,
+            semesterId: targetSemId
+          });
+          if (saved && saved.id) { addedIds.push(saved.id); }
+        }
+      };
+      try {
+        if (AR.Store && AR.Store.batch) {
+          AR.Store.batch({
+            category: 'event',
+            scopeTag: '日程·批量导入',
+            title: '批量添加 ' + chosen.length + ' 条日程',
+            summary: chosen[0] ? (chosen[0].title + (chosen.length > 1 ? ' 等' : '')) : ''
+          }, runCommit);
+        } else {
+          runCommit();
+        }
+      } catch (eCommit) {
+        commitOk = false;
+        AR.UI.toast('添加日程失败：' + ((eCommit && eCommit.message) || '存储异常'));
       }
+      if (!commitOk) { return; }
       AR.Bridge.haptic('medium', false);
       if (typeof closeFn === 'function') { closeFn(); }
       if (AR.UI && AR.UI.afterEventChange) { AR.UI.afterEventChange(); }
       if (AR.UI && AR.UI.toastUndo) {
         AR.UI.toastUndo('已添加 ' + addedIds.length + ' 条日程', '撤销', function () {
-          for (var u = 0; u < addedIds.length; u++) { AR.Store.removeEvent(addedIds[u]); }
+          var runUndo = function () {
+            for (var u = 0; u < addedIds.length; u++) { AR.Store.removeEvent(addedIds[u]); }
+          };
+          if (AR.Store && AR.Store.batch) {
+            AR.Store.batch({
+              category: 'event',
+              scopeTag: '日程·撤销导入',
+              title: '撤销批量添加 ' + addedIds.length + ' 条日程',
+              summary: '移除刚导入的日程'
+            }, runUndo);
+          } else {
+            runUndo();
+          }
           if (AR.UI.afterEventChange) { AR.UI.afterEventChange(); }
           AR.UI.toast('已撤销 ' + addedIds.length + ' 条日程');
         }, 6000);
@@ -1625,6 +1772,7 @@ var AR = window.AR || (window.AR = {});
     }
 
     function cleanup() {
+      disposed = true;
       window.removeEventListener('paste', onPaste);
     }
 

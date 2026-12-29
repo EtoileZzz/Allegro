@@ -63,14 +63,31 @@
     settings: '设置'
   };
 
+  function escHtml(s) {
+    return String(s == null ? '' : s)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
   /** 桌面卡片点进来：直接切到对应的一屏 */
   AR.onOpenView = function (view) {
     if (!view) { return; }
+    var ob = document.getElementById('onboarding');
+    if (ob && !ob.hidden) { return; }
     var v = String(view);
     if (v === 'mine') { v = 'custom'; }
     if (v !== 'today' && v !== 'week' && v !== 'custom' && v !== 'import' && v !== 'settings') { return; }
-    AR.UI.show(v);
-    AR.UI.toast('已打开' + (VIEW_LABELS[v] || '今天'));
+    var go = function () {
+      AR.UI.show(v);
+      AR.UI.toast('已打开' + (VIEW_LABELS[v] || '今天'));
+    };
+    if (v === 'import' && AR.Load && AR.Load.ensureImport) {
+      AR.Load.ensureImport().then(go, go);
+      return;
+    }
+    go();
   };
 
   /** 点通知直达对应课程 / 日程 / 作业 / 任务详情 */
@@ -90,10 +107,30 @@
      */
     if (AR.Pickers && AR.Pickers.closeTop && AR.Pickers.closeTop()) { lastBackExitAt = 0; return; }
     /**
-     * 选色器（.cp-root）是独立全屏浮层（可从课程编辑器或 Whisper 内打开），
+     * 选色器（.cp-root / .pk-root）是独立全屏浮层（可从课程编辑器或 Whisper 内打开），
      * 必须最先拦截返回键，否则会误关底层的 Whisper 或主弹窗。
      */
     if (AR.UI.closeColorPicker && AR.UI.closeColorPicker()) { lastBackExitAt = 0; return; }
+    var pkRoot = document.querySelector('.pk-root');
+    if (pkRoot && pkRoot.parentNode) { pkRoot.parentNode.removeChild(pkRoot); lastBackExitAt = 0; return; }
+    /**
+     * 搜索浮层（Spotlight）与快速命令面板（#cmdMask）先于底层页面关闭。
+     */
+    if (AR.Spotlight && AR.Spotlight.handleBack && AR.Spotlight.handleBack()) { lastBackExitAt = 0; return; }
+    var cmdMask = document.getElementById('cmdMask');
+    if (cmdMask && !cmdMask.hidden) {
+      if (AR.UI.closeCmdPalette) { AR.UI.closeCmdPalette(); }
+      else { cmdMask.hidden = true; }
+      lastBackExitAt = 0;
+      return;
+    }
+    /**
+     * 置顶主弹窗（如 Whisper/Pocket 之上的全局弹窗）先于覆盖层关闭。
+     */
+    var modalRoot = document.getElementById('modalRoot');
+    if (modalRoot && modalRoot.classList && modalRoot.classList.contains('is-above-overlay')) {
+      if (AR.UI.closeModal && AR.UI.closeModal()) { lastBackExitAt = 0; return; }
+    }
     /**
      * 日记（Whisper）开着时先交给它逐级退：弹层 → 目录 → 上一屏 → 书架 → 关掉日记。
      * 以前这里直接按应用逻辑走，日记的 fixed 覆盖层不会被关掉，
@@ -132,15 +169,18 @@
     } catch (e) {
       console.error('初始化失败', e);
       document.body.innerHTML = '<pre style="padding:24px;font-size:13px;white-space:pre-wrap">'
-        + 'Allegro 启动失败：\n' + (e && e.stack ? e.stack : e) + '</pre>';
+        + 'Allegro 启动失败：\n' + escHtml(e && e.stack ? e.stack : e) + '</pre>';
       return;
     }
 
     var S = AR.Store.get();
     S.device = S.device || {};
-    if (AR.Bridge.deviceName()) { S.device.name = AR.Bridge.deviceName(); }
-    S.device.platform = AR.Bridge.platform();
-    AR.Store.save();
+    var devName = AR.Bridge.deviceName() || '';
+    var devPlat = AR.Bridge.platform() || '';
+    var devChanged = false;
+    if (devName && S.device.name !== devName) { S.device.name = devName; devChanged = true; }
+    if (S.device.platform !== devPlat) { S.device.platform = devPlat; devChanged = true; }
+    if (devChanged) { AR.Store.save(); }
     if (AR.Panels && AR.Panels.syncWidgetAppearance) { AR.Panels.syncWidgetAppearance(); }
 
     if (!S.settings.onboardingCompletedAt) {

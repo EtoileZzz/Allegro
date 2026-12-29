@@ -87,7 +87,7 @@ var AR = window.AR || (window.AR = {});
   /** 去掉 AI 可能加的代码块围栏与前后寒暄 */
   function stripFences(text) {
     var t = String(text || '').replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
-    t = t.replace(/```[a-zA-Z]*\n([\s\S]*?)```/g, '$1');
+    t = t.replace(/```[^\n]*\n([\s\S]*?)```/g, '$1');
     return t;
   }
 
@@ -144,25 +144,38 @@ var AR = window.AR || (window.AR = {});
     return { header: rows[0], rows: rows.slice(1) };
   }
 
-  /** 表头 → 字段名索引 */
+  /** 表头 → 字段名索引（大小写不敏感 + 最长别名优先，防单字别名抢占） */
   function mapColumns(header, kind, issues) {
     var map = {};
     var unknown = [];
     var fields = KIND_FIELDS[kind] || [];
     for (var i = 0; i < header.length; i++) {
       var h = header[i];
-      var field = null;
+      var hLow = String(h || '').toLowerCase();
+      var bestField = null;
+      var bestLen = 0;
+      var bestPos = -1;
       for (var fi = 0; fi < fields.length; fi++) {
         var f = fields[fi];
         var aliases = FIELD_ALIAS[f];
         if (!aliases) { continue; }
         for (var a = 0; a < aliases.length; a++) {
-          if (h && h.indexOf(aliases[a]) >= 0) { field = f; break; }
+          var al = String(aliases[a] || '');
+          var alLow = al.toLowerCase();
+          if (!alLow || !hLow) { continue; }
+          if (f === 'courseName' && al === '名称' && h !== '名称') { continue; }
+          var pos = hLow.indexOf(alLow);
+          if (pos < 0) { continue; }
+          var len = alLow.length;
+          if (len > bestLen || (len === bestLen && pos > bestPos)) {
+            bestField = f;
+            bestLen = len;
+            bestPos = pos;
+          }
         }
-        if (field) { break; }
       }
-      if (field) {
-        if (map[field] === undefined) { map[field] = i; }
+      if (bestField) {
+        if (map[bestField] === undefined) { map[bestField] = i; }
       } else if (h) {
         unknown.push(h);
       }
@@ -183,12 +196,12 @@ var AR = window.AR || (window.AR = {});
     if (!header || !header.length) { return false; }
     var hit = 0;
     for (var i = 0; i < header.length; i++) {
-      var h = String(header[i] || '');
+      var h = String(header[i] || '').toLowerCase();
       if (!h) { continue; }
       for (var fi = 0; fi < KIND_FIELDS.courses.length; fi++) {
         var aliases = FIELD_ALIAS[KIND_FIELDS.courses[fi]] || [];
         for (var a = 0; a < aliases.length; a++) {
-          if (h.indexOf(aliases[a]) >= 0) { hit++; a = aliases.length; fi = KIND_FIELDS.courses.length; break; }
+          if (h.indexOf(String(aliases[a]).toLowerCase()) >= 0) { hit++; a = aliases.length; fi = KIND_FIELDS.courses.length; break; }
         }
       }
     }
@@ -199,12 +212,12 @@ var AR = window.AR || (window.AR = {});
     if (!header || !header.length) { return false; }
     var hit = 0;
     for (var i = 0; i < header.length; i++) {
-      var h = String(header[i] || '');
+      var h = String(header[i] || '').toLowerCase();
       if (!h) { continue; }
       for (var fi = 0; fi < KIND_FIELDS.overrides.length; fi++) {
         var aliases = FIELD_ALIAS[KIND_FIELDS.overrides[fi]] || [];
         for (var a = 0; a < aliases.length; a++) {
-          if (h.indexOf(aliases[a]) >= 0) { hit++; a = aliases.length; fi = KIND_FIELDS.overrides.length; break; }
+          if (h.indexOf(String(aliases[a]).toLowerCase()) >= 0) { hit++; a = aliases.length; fi = KIND_FIELDS.overrides.length; break; }
         }
       }
     }
@@ -257,13 +270,14 @@ var AR = window.AR || (window.AR = {});
   }
 
   /**
-   * 周次解析：'1-16' / '第1-16周' / '1,3,5-7' / '全周' / '单周' / '双周' / '1-16周(单)'
-   * 返回 { weeks:[], mode:'all'|'odd'|'even'|'custom', parityHint:null|'odd'|'even' }
+   * 周次解析：'1-16' / '第1-16周' / '1,3,5-7' / '1-8周(单),9-16周(双)' / '全周' / '单周' / '双周'
+   * 返回 { weeks:[], mode:'all'|'odd'|'even'|'custom', parityHint:null|'odd'|'even'|'both' }
    */
   function parseWeeks(s, weekCount) {
     var raw = norm(s);
     if (isEmpty(raw)) { return null; }
     var n = weekCount || 20;
+    var maxCap = Math.max(n, 50);
     var out = { weeks: [], mode: 'custom', parityHint: null };
     var hasOdd = /单/.test(raw), hasEven = /双/.test(raw);
     if (hasOdd && hasEven) { out.parityHint = 'both'; }
@@ -272,54 +286,80 @@ var AR = window.AR || (window.AR = {});
 
     if (/全周|每周|全部|所有/.test(raw)) { out.mode = 'all'; out.weeks = range(1, n); return out; }
 
-    // 只保留数字与分隔符，其余字符（周/第/单/双/括号等）全部丢掉
-    var v = raw.replace(/[^\d,，、~～—–－至\-]/g, '')
-      .replace(/[，、]/g, ',')
-      .replace(/[~～—–－至]/g, '-')
-      .replace(/-+/g, '-')
-      .replace(/,+/g, ',')
-      .replace(/^[\s,\-]+|[\s,\-]+$/g, '');
+    function expandNumToken(tokStr, segParity) {
+      var cleaned = tokStr.replace(/[^\d~～—–－至\-]/g, '')
+        .replace(/[~～—–－至]/g, '-')
+        .replace(/-+/g, '-')
+        .replace(/^-+|-+$/g, '');
+      if (!cleaned) { return []; }
+      var mm = /^(\d+)-(\d+)$/.exec(cleaned);
+      var arr = [];
+      if (mm) {
+        var a = Number(mm[1]), b = Number(mm[2]);
+        if (b < a) { var t = a; a = b; b = t; }
+        a = Math.max(1, a);
+        b = Math.min(maxCap, b);
+        for (var w = a; w <= b; w++) { arr.push(w); }
+      } else if (/^\d+$/.test(cleaned)) {
+        var w1 = Number(cleaned);
+        if (w1 >= 1 && w1 <= maxCap) { arr.push(w1); }
+      } else {
+        return null;
+      }
+      if (segParity === 'odd') {
+        var od = [];
+        for (var oi = 0; oi < arr.length; oi++) { if (arr[oi] % 2 === 1) { od.push(arr[oi]); } }
+        return od.length ? od : arr;
+      }
+      if (segParity === 'even') {
+        var ev = [];
+        for (var ei = 0; ei < arr.length; ei++) { if (arr[ei] % 2 === 0) { ev.push(arr[ei]); } }
+        return ev.length ? ev : arr;
+      }
+      return arr;
+    }
 
-    if (!v) {
+    var rawParts = raw.split(/[,，、;；]/);
+    var segMeta = [];
+    var explicitParitySegs = 0;
+    var hasSeparateZhouNoParity = false;
+    var hasAnyDigits = false;
+    for (var pi = 0; pi < rawParts.length; pi++) {
+      var sp = rawParts[pi].trim();
+      if (!sp) { continue; }
+      var sOdd = /单/.test(sp), sEven = /双/.test(sp);
+      var sParity = (sOdd && sEven) ? 'both' : (sOdd ? 'odd' : (sEven ? 'even' : null));
+      var sHasDigit = /\d/.test(sp);
+      var sHasZhou = /周/.test(sp);
+      if (sHasDigit) { hasAnyDigits = true; }
+      if (sParity) { explicitParitySegs++; }
+      else if (sHasDigit && sHasZhou) { hasSeparateZhouNoParity = true; }
+      segMeta.push({ text: sp, parity: sParity, hasDigit: sHasDigit });
+    }
+
+    if (!hasAnyDigits) {
       if (out.parityHint === 'odd') { out.mode = 'odd'; out.weeks = oddWeeks(n); return out; }
       if (out.parityHint === 'even') { out.mode = 'even'; out.weeks = evenWeeks(n); return out; }
       if (out.parityHint === 'both') { out.mode = 'all'; out.weeks = range(1, n); return out; }
       return null;
     }
 
+    var perSegParity = (explicitParitySegs >= 2) || (explicitParitySegs === 1 && hasSeparateZhouNoParity);
     var weeks = [];
-    var parts = v.split(',');
-    for (var i = 0; i < parts.length; i++) {
-      var p = parts[i].trim();
-      if (!p) { continue; }
-      var mm = /^(\d+)\s*-\s*(\d+)$/.exec(p);
-      if (mm) {
-        var a = Number(mm[1]), b = Number(mm[2]);
-        if (b < a) { var t = a; a = b; b = t; }
-        for (var w = a; w <= b; w++) { weeks.push(w); }
-      } else if (/^\d+$/.test(p)) {
-        weeks.push(Number(p));
-      } else {
-        return null;
-      }
+    for (var si = 0; si < segMeta.length; si++) {
+      var sm = segMeta[si];
+      if (!sm.hasDigit) { continue; }
+      var effParity = perSegParity ? sm.parity : (out.parityHint === 'odd' || out.parityHint === 'even' ? out.parityHint : null);
+      var got = expandNumToken(sm.text, effParity);
+      if (got === null) { return null; }
+      for (var gi = 0; gi < got.length; gi++) { weeks.push(got[gi]); }
     }
     if (!weeks.length) { return null; }
     weeks.sort(function (x, y) { return x - y; });
-    // 去重
     var uniq = [];
     for (var u = 0; u < weeks.length; u++) { if (uniq.indexOf(weeks[u]) < 0) { uniq.push(weeks[u]); } }
     out.weeks = uniq;
-    if (out.parityHint === 'odd') {
-      var odd = [];
-      for (var o = 0; o < uniq.length; o++) { if (uniq[o] % 2 === 1) { odd.push(uniq[o]); } }
-      out.mode = 'custom';
-      out.weeks = odd.length ? odd : uniq;
-    } else if (out.parityHint === 'even') {
-      var even = [];
-      for (var e = 0; e < uniq.length; e++) { if (uniq[e] % 2 === 0) { even.push(uniq[e]); } }
-      out.mode = 'custom';
-      out.weeks = even.length ? even : uniq;
-    }
+    out.mode = 'custom';
     return out;
   }
 
@@ -333,14 +373,43 @@ var AR = window.AR || (window.AR = {});
     return null;
   }
 
-  function parseDateLoose(s, fallbackYear) {
+  function isValidCalendarDate(y, m, d) {
+    if (!(y >= 1900 && y <= 2100 && m >= 1 && m <= 12 && d >= 1 && d <= 31)) { return false; }
+    var dt = new Date(y, m - 1, d);
+    return dt.getFullYear() === y && (dt.getMonth() + 1) === m && dt.getDate() === d;
+  }
+
+  function resolveMdYear(month, day, refStartDate) {
+    var refD = refStartDate ? parseDateLoose(refStartDate, null) : null;
+    if (refD) {
+      var ry = Number(refD.slice(0, 4));
+      var rDt = new Date(ry, Number(refD.slice(5, 7)) - 1, Number(refD.slice(8, 10)));
+      var cand = new Date(ry, month - 1, day);
+      if ((cand.getTime() - rDt.getTime()) / 86400000 < -60) { return ry + 1; }
+      return ry;
+    }
+    var now = new Date();
+    var y = now.getFullYear();
+    var cDt = new Date(y, month - 1, day);
+    if ((cDt.getTime() - now.getTime()) / 86400000 < -60) { return y + 1; }
+    return y;
+  }
+
+  function parseDateLoose(s, fallbackYear, refStartDate) {
     var v = norm(s);
-    var m = /^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})$/.exec(v);
-    if (m) { return m[1] + '-' + pad(m[2]) + '-' + pad(m[3]); }
-    m = /^(\d{1,2})[-/.](\d{1,2})$/.exec(v);
-    if (m && fallbackYear) { return fallbackYear + '-' + pad(m[1]) + '-' + pad(m[2]); }
-    m = /^(\d{1,2})月(\d{1,2})日?$/.exec(v);
-    if (m && fallbackYear) { return fallbackYear + '-' + pad(m[1]) + '-' + pad(m[2]); }
+    var m = /^(\d{4})[-/.年](\d{1,2})[-/.月](\d{1,2})日?$/.exec(v);
+    if (m) {
+      var y4 = Number(m[1]), mo4 = Number(m[2]), d4 = Number(m[3]);
+      if (!isValidCalendarDate(y4, mo4, d4)) { return null; }
+      return y4 + '-' + pad(mo4) + '-' + pad(d4);
+    }
+    m = /^(\d{1,2})[-/.月](\d{1,2})日?$/.exec(v);
+    if (m) {
+      var mo = Number(m[1]), dy = Number(m[2]);
+      var yr = refStartDate ? resolveMdYear(mo, dy, refStartDate) : (fallbackYear || resolveMdYear(mo, dy, null));
+      if (!isValidCalendarDate(yr, mo, dy)) { return null; }
+      return yr + '-' + pad(mo) + '-' + pad(dy);
+    }
     return null;
   }
 
@@ -505,11 +574,12 @@ var AR = window.AR || (window.AR = {});
     }
 
     /* 调课与停课：AR-TXT → 标准表格 → 宽松逐行 */
+    var refSemStart = (result.semester && result.semester.startDate) || (opts.semester && opts.semester.startDate) || null;
     if (ar && ar.overrides.length) {
       for (var aov = 0; aov < ar.overrides.length; aov++) {
         var arow = ar.overrides[aov];
-        if (arow.dateRaw) { arow.dateRaw = parseDateLoose(arow.dateRaw, new Date().getFullYear()) || arow.dateRaw; }
-        finishOverride(arow);
+        if (arow.dateRaw) { arow.dateRaw = parseDateLoose(arow.dateRaw, null, refSemStart) || arow.dateRaw; }
+        finishOverride(arow, refSemStart);
         result.overrides.push(arow);
       }
     } else if (sections.overrides) {
@@ -517,13 +587,13 @@ var AR = window.AR || (window.AR = {});
       if (to.rows.length && hasOverrideHeader(to.header)) {
         var ocm = mapColumns(to.header, 'overrides', issues);
         for (var o = 0; o < to.rows.length; o++) {
-          var ov = parseOverrideRow(to.rows[o], ocm, o);
+          var ov = parseOverrideRow(to.rows[o], ocm, o, refSemStart);
           if (ov) { result.overrides.push(ov); }
         }
       }
     }
     if (!result.overrides.length) {
-      var looseOv = parseLooseOverrides(raw);
+      var looseOv = parseLooseOverrides(raw, refSemStart);
       for (var lo = 0; lo < looseOv.length; lo++) {
         result.overrides.push(looseOv[lo]);
       }
@@ -559,12 +629,29 @@ var AR = window.AR || (window.AR = {});
     result.summary.courses = result.rows.length;
     result.summary.overrides = result.overrides.length;
     if (ar && ar.events && ar.events.length) {
-      result.events = ar.events.filter(function (e) { return !!e.date; });
+      var droppedEv = 0;
+      result.events = [];
+      for (var evi = 0; evi < ar.events.length; evi++) {
+        var evItem = ar.events[evi];
+        if (!evItem.date && evItem.dateRaw && refSemStart) {
+          evItem.date = parseDateLoose(evItem.dateRaw, null, refSemStart);
+        }
+        if (evItem.date) { result.events.push(evItem); }
+        else { droppedEv++; }
+      }
       result.summary.events = result.events.length;
-      issues.push({
-        code: 'W130', level: 'info',
-        message: '识别到 ' + result.events.length + ' 条特殊事件（考试 / 讲座 / 活动），会按日期显示在本周概览里。'
-      });
+      if (result.events.length) {
+        issues.push({
+          code: 'W130', level: 'info',
+          message: '识别到 ' + result.events.length + ' 条特殊事件（考试 / 讲座 / 活动），会按日期显示在本周概览里。'
+        });
+      }
+      if (droppedEv) {
+        issues.push({
+          code: 'W131', level: 'warn',
+          message: '有 ' + droppedEv + ' 条特殊事件日期无法识别，已跳过。'
+        });
+      }
     } else {
       result.events = [];
       result.summary.events = 0;
@@ -1046,7 +1133,7 @@ var AR = window.AR || (window.AR = {});
     for (var i = 0; i < lines.length; i++) {
       var line = lines[i].trim();
       if (!line) { continue; }
-      if (/^Allegro\s*课表/i.test(line)) { continue; }
+      if (/^(?:Allegro|AbbeyRoad|Abbey\s*Road)\s*课表/i.test(line)) { continue; }
       if (/^[#/]{1,2}/.test(line) && !AR_SEP_RE.test(line)) { continue; }
 
       var mStart = /^开学(?:日期|时间)\s*[:：]\s*(.+)$/.exec(line);
@@ -1092,6 +1179,7 @@ var AR = window.AR || (window.AR = {});
       var typeKey = AR_TYPE_WORDS[head];
       if (typeKey) {
         out.overrides.push({
+          lineNo: i + 1,
           typeRaw: head, courseName: fields[1] || '', dateRaw: fields[2] || '',
           weekdayRaw: fields[3] || '', periodsRaw: fields[4] || '', place: fields[5] || '',
           reason: fields[6] || '',
@@ -1145,19 +1233,20 @@ var AR = window.AR || (window.AR = {});
         if (!Object.prototype.hasOwnProperty.call(o, key)) { continue; }
         var v = o[key];
         if (v == null) { continue; }
-        if (Object.prototype.toString.call(v) === '[object Array]') { v = v.join(';'); }
-        v = String(v).trim();
-        if (!v) { continue; }
+        var rawIsArr = Object.prototype.toString.call(v) === '[object Array]';
         var k = String(key).toLowerCase();
         var target = jsonField(k);
         if (!target) { continue; }
-        if (target === 'weekday') {
-          if (!f.weekdayRaw) { f.weekdayRaw = v; }
-        } else if (target === 'courseName') {
-          if (!f.courseName) { f.courseName = v; }
-        } else if (!f[target]) {
-          f[target] = v;
+        var dstKey = (target === 'weekday') ? 'weekdayRaw'
+          : (target === 'periods' ? 'periodsRaw'
+            : (target === 'weeks' ? 'weeksRaw'
+              : (target === 'parity' ? 'parityRaw' : target)));
+        if (rawIsArr) {
+          v = (dstKey === 'weeksRaw' || dstKey === 'periodsRaw') ? v.join(',') : v.join(';');
         }
+        v = String(v).trim();
+        if (!v) { continue; }
+        if (!f[dstKey]) { f[dstKey] = v; }
       }
       // 兜底：字段名完全看不懂时，用值本身猜
       if (!f.courseName && !f.weekdayRaw) {
@@ -1165,7 +1254,7 @@ var AR = window.AR || (window.AR = {});
         for (var k2 in o) {
           if (Object.prototype.hasOwnProperty.call(o, k2) && o[k2] != null) { vals.push(String(o[k2])); }
         }
-        var guessed = classifyTokens(splitEmbedded(vals.join(' | ')));
+        var guessed = classifyTokens(splitEmbedded(vals));
         f = guessed;
       }
       out.push(f);
@@ -1176,24 +1265,35 @@ var AR = window.AR || (window.AR = {});
   function jsonField(k) {
     var map = {
       courseName: ['课程名', '课程', '课名', '科目', '名称', 'course', 'coursename', 'name', 'subject', 'title'],
-      weekday: ['星期', '周几', '星期几', 'weekday', 'day', 'week'],
+      weekday: ['星期', '周几', '星期几', 'weekday', 'week_day', 'dayofweek', 'day_of_week', 'day'],
       periods: ['节次', '节', '时段', 'period', 'periods', 'section', 'sections', '时间', 'time'],
-      weeks: ['周次', '周数', '周', 'weeks', 'weeklist', 'week_range', 'weekrange', '周次范围'],
+      weeks: ['周次', '周数', 'weeks', 'weeklist', 'week_list', 'week_range', 'weekrange', '周次范围', '周'],
       parity: ['单双周', '周类型', '奇偶', 'parity', 'oddeven'],
       place: ['地点', '教室', '上课地点', '场地', 'location', 'room', 'place', 'classroom'],
       teachersRaw: ['老师', '教师', '授课教师', '任课教师', 'teacher', 'teachers', 'instructor'],
       note: ['备注', '说明', 'note', 'remark', 'comment', 'memo']
     };
-    for (var f in map) {
+    var f, i, bestF = null, bestLen = 0;
+    for (f in map) {
       if (!Object.prototype.hasOwnProperty.call(map, f)) { continue; }
-      for (var i = 0; i < map[f].length; i++) {
-        if (k === map[f][i] || k.indexOf(map[f][i]) >= 0) { return f; }
+      for (i = 0; i < map[f].length; i++) {
+        if (k === map[f][i]) { return f; }
       }
     }
-    return null;
+    for (f in map) {
+      if (!Object.prototype.hasOwnProperty.call(map, f)) { continue; }
+      for (i = 0; i < map[f].length; i++) {
+        var al = map[f][i];
+        if (k.indexOf(al) >= 0 && al.length > bestLen) {
+          bestF = f;
+          bestLen = al.length;
+        }
+      }
+    }
+    return bestF;
   }
 
-  function parseOverrideRow(row, cm, lineNo) {
+  function parseOverrideRow(row, cm, lineNo, refStartDate) {
     var it = {
       lineNo: lineNo + 1,
       courseName: cell(row, cm.ovCourse).trim(),
@@ -1207,15 +1307,15 @@ var AR = window.AR || (window.AR = {});
       issues: []
     };
     if (isEmpty(it.courseName) && isEmpty(it.dateRaw)) { return null; }
-    finishOverride(it);
+    finishOverride(it, refStartDate);
     return it;
   }
 
   /** 变动行的公共校验（表格路径与宽松路径共用） */
-  function finishOverride(it) {
-    it.date = parseDateLoose(it.dateRaw, new Date().getFullYear());
+  function finishOverride(it, refStartDate) {
+    it.date = parseDateLoose(it.dateRaw, null, refStartDate);
     if (!it.date) {
-      it.issues.push({ code: 'E050', level: 'error', message: '第 ' + it.lineNo + ' 条变动：日期无法识别（“' + it.dateRaw + '”）。' });
+      it.issues.push({ code: 'E050', level: 'error', message: '第 ' + (it.lineNo || '?') + ' 条变动：日期无法识别（“' + it.dateRaw + '”）。' });
     }
     var tv = norm(it.typeRaw);
     for (var k in TYPE_MAP) {
@@ -1223,11 +1323,19 @@ var AR = window.AR || (window.AR = {});
       if (tv.indexOf(k) >= 0) { it.type = TYPE_MAP[k]; break; }
     }
     if (!it.type) {
-      it.issues.push({ code: 'E051', level: 'error', message: '第 ' + it.lineNo + ' 条变动：类型无法识别（“' + it.typeRaw + '”）。' });
+      it.issues.push({ code: 'E051', level: 'error', message: '第 ' + (it.lineNo || '?') + ' 条变动：类型无法识别（“' + it.typeRaw + '”）。' });
     }
     if (it.type && it.type !== 'cancel') {
       it.weekday = parseWeekday(it.weekdayRaw);
-      it.periodSegments = parsePeriods(it.periodsRaw);
+      if (!isEmpty(it.periodsRaw)) {
+        it.periodSegments = parsePeriods(it.periodsRaw);
+        if (!it.periodSegments || it.periodSegments.start < 1 || it.periodSegments.end > 20) {
+          it.issues.push({ code: 'W150', level: 'warn', message: '第 ' + (it.lineNo || '?') + ' 条变动：节次无法解析或超出范围（“' + it.periodsRaw + '”）。' });
+          it.periodSegments = null;
+        }
+      } else {
+        it.periodSegments = null;
+      }
       if (it.type === 'makeup' || it.type === 'add') {
         if (!it.weekday && it.date) { it.weekday = U.weekdayOf(U.parseDateKey(it.date)); }
       }
@@ -1235,15 +1343,24 @@ var AR = window.AR || (window.AR = {});
     return it;
   }
 
-  /** 宽松：从整篇文字里找「日期 + 调课/停课/补课…」的行 */
-  function parseLooseOverrides(text) {
+  /** 宽松：从整篇文字里找「日期 + 调课/停课/补课…」的行（跳过管道分隔的课程行） */
+  function parseLooseOverrides(text, refStartDate) {
     var lines = String(text || '').split('\n');
     var out = [];
-    var RE_DATE = /(\d{4}\s*[-/.]\s*\d{1,2}\s*[-/.]\s*\d{1,2}|\d{1,2}\s*[-/.]\s*\d{1,2}|\d{1,2}\s*月\s*\d{1,2}\s*日?)/;
+    var RE_DATE = /(\d{4}\s*[-/.年]\s*\d{1,2}\s*[-/.月]\s*\d{1,2}日?|\d{1,2}\s*[-/.]\s*\d{1,2}|\d{1,2}\s*月\s*\d{1,2}\s*日?)/;
     var RE_TYPE = /(调课|停课|补课|换教室|换时间|加课|取消|放假|补上)/;
     for (var i = 0; i < lines.length; i++) {
       var line = lines[i].trim();
       if (!line || /^#{1,6}\s/.test(line)) { continue; }
+      if (AR_SEP_RE.test(line)) {
+        var segs = line.split(AR_SEP_RE);
+        var headTok = '';
+        for (var si = 0; si < segs.length; si++) {
+          var cand = String(segs[si] || '').trim();
+          if (cand) { headTok = cand; break; }
+        }
+        if (!AR_TYPE_WORDS[headTok] && !TYPE_MAP[headTok]) { continue; }
+      }
       var dm = RE_DATE.exec(line);
       var tm = RE_TYPE.exec(line);
       if (!dm || !tm) { continue; }
@@ -1264,7 +1381,7 @@ var AR = window.AR || (window.AR = {});
         date: null, type: null, weekday: null, periodSegments: null,
         issues: []
       };
-      finishOverride(it);
+      finishOverride(it, refStartDate);
       out.push(it);
     }
     return out;
@@ -1360,7 +1477,16 @@ var AR = window.AR || (window.AR = {});
       if (!seenP[periods[i]]) { seenP[periods[i]] = true; arr.push(periods[i]); }
     }
     arr.sort(function (a, b) { return a - b; });
-    return arr[0] === arr[arr.length - 1] ? String(arr[0]) : (arr[0] + '-' + arr[arr.length - 1]);
+    var parts = [], s = arr[0], prev = arr[0];
+    for (var j = 1; j <= arr.length; j++) {
+      var cur = arr[j];
+      if (cur !== prev + 1) {
+        parts.push(s === prev ? String(s) : (s + '-' + prev));
+        s = cur;
+      }
+      prev = cur;
+    }
+    return parts.join(',');
   }
 
   function formatWeekLabelShort(weeks) {
@@ -1538,8 +1664,16 @@ var AR = window.AR || (window.AR = {});
     var teacherMap = {}, locationMap = {};
     var i, j;
     if (existingState) {
-      for (i = 0; i < existingState.teachers.length; i++) { teacherMap[existingState.teachers[i].name] = existingState.teachers[i]; }
-      for (i = 0; i < existingState.locations.length; i++) { locationMap[existingState.locations[i].raw] = existingState.locations[i]; }
+      for (i = 0; i < existingState.teachers.length; i++) {
+        if (existingState.teachers[i] && !existingState.teachers[i].deletedAt) {
+          teacherMap[existingState.teachers[i].name] = existingState.teachers[i];
+        }
+      }
+      for (i = 0; i < existingState.locations.length; i++) {
+        if (existingState.locations[i] && !existingState.locations[i].deletedAt) {
+          locationMap[existingState.locations[i].raw] = existingState.locations[i];
+        }
+      }
     }
 
     var out = {
@@ -1686,11 +1820,12 @@ var AR = window.AR || (window.AR = {});
         };
         out.courses.push(courseMap[key]);
       } else {
-        // 合并老师与地点
+        // 合并老师、地点与空缺备注
         for (j = 0; j < tIds.length; j++) {
           if (courseMap[key].teacherIds.indexOf(tIds[j]) < 0) { courseMap[key].teacherIds.push(tIds[j]); }
         }
         if (!courseMap[key].defaultLocationId && locIds.length) { courseMap[key].defaultLocationId = locIds[0]; }
+        if (!courseMap[key].note && r.note && !isEmpty(r.note)) { courseMap[key].note = r.note; }
       }
 
       // 一个课程行可能含多段（如 1,3）；课程级备注只落 course.note，不再写入 block.note（避免每周重复成本次备注）
@@ -1764,39 +1899,65 @@ var AR = window.AR || (window.AR = {});
       }
       // 按 (courseId, date) 的星期与周次自动绑定匹配的 blockId，使导入的 cancel/move/time/room 真正生效
       var matchedBlockId = null;
-      if (ov.type !== 'makeup' && ov.type !== 'add' && ov.date) {
-        var ovD = U.parseDateKey(ov.date);
-        if (ovD) {
-          var ovWd = U.weekdayOf(ovD);
-          var semStartD = (out.semester && out.semester.startDate) ? U.parseDateKey(out.semester.startDate) : null;
-          var ovWk = semStartD ? AR.Schedule.weekNumber(ovD, { startDate: out.semester.startDate, weekCount: weekCount }) : 0;
-          var candBlocks = out.blocks.slice();
-          if (targetMode === 'merge' && existingState && Array.isArray(existingState.blocks)) {
-            for (var ebi = 0; ebi < existingState.blocks.length; ebi++) {
-              if (existingState.blocks[ebi] && !existingState.blocks[ebi].deletedAt) { candBlocks.push(existingState.blocks[ebi]); }
-            }
-          }
-          for (var cbi = 0; cbi < candBlocks.length; cbi++) {
-            var cb = candBlocks[cbi];
-            if (!cb || cb.courseId !== target.id || cb.weekday !== ovWd) { continue; }
-            if (ovWk > 0) {
-              var cbWks = AR.Schedule.expandWeeks(cb, weekCount);
-              if (cbWks.indexOf(ovWk) < 0) { continue; }
-            }
-            matchedBlockId = cb.id;
-            break;
+      var ovD = ov.date ? U.parseDateKey(ov.date) : null;
+      if (ov.type !== 'makeup' && ov.type !== 'add' && ovD) {
+        var ovWd = U.weekdayOf(ovD);
+        var semStartKey = (out.semester && out.semester.startDate) || (refSem && refSem.startDate) || null;
+        var semStartD = semStartKey ? U.parseDateKey(semStartKey) : null;
+        var ovWk = semStartD ? AR.Schedule.weekNumber(ovD, { startDate: semStartKey, weekCount: weekCount }) : 0;
+        var candBlocks = out.blocks.slice();
+        if (targetMode === 'merge' && existingState && Array.isArray(existingState.blocks)) {
+          for (var ebi = 0; ebi < existingState.blocks.length; ebi++) {
+            if (existingState.blocks[ebi] && !existingState.blocks[ebi].deletedAt) { candBlocks.push(existingState.blocks[ebi]); }
           }
         }
+        for (var cbi = 0; cbi < candBlocks.length; cbi++) {
+          var cb = candBlocks[cbi];
+          if (!cb || cb.courseId !== target.id || cb.weekday !== ovWd) { continue; }
+          if (ovWk > 0) {
+            var cbWks = AR.Schedule.expandWeeks(cb, weekCount);
+            if (cbWks.indexOf(ovWk) < 0) { continue; }
+          }
+          matchedBlockId = cb.id;
+          break;
+        }
       }
-      out.overrides.push({
-        id: U.uid(), courseId: target.id, blockId: matchedBlockId,
-        date: ov.date, type: ov.type,
-        newWeekday: ov.weekday || null,
-        newPeriodStart: ov.periodSegments ? ov.periodSegments.start : null,
-        newPeriodEnd: ov.periodSegments ? ov.periodSegments.end : null,
-        newLocationIds: ovLocIds, newNote: '', reason: ov.reason || '',
-        updatedAt: nowIso
-      });
+      var computedNewDate = null;
+      if (ov.type === 'move' && ovD && ov.weekday) {
+        computedNewDate = U.dateKey(U.addDays(U.mondayOf(ovD), ov.weekday - 1));
+      }
+      if (ov.type === 'move' && computedNewDate && computedNewDate !== ov.date && matchedBlockId) {
+        out.overrides.push({
+          id: U.uid(), courseId: target.id, blockId: matchedBlockId,
+          date: ov.date, type: 'cancel',
+          newDate: null, newNote: null, newNoteCleared: true,
+          reason: ov.reason || '调课',
+          updatedAt: nowIso
+        });
+        out.overrides.push({
+          id: U.uid(), courseId: target.id, blockId: matchedBlockId,
+          date: computedNewDate, type: 'move',
+          origDate: ov.date,
+          newDate: computedNewDate,
+          newWeekday: ov.weekday || null,
+          newPeriodStart: ov.periodSegments ? ov.periodSegments.start : null,
+          newPeriodEnd: ov.periodSegments ? ov.periodSegments.end : null,
+          newLocationIds: ovLocIds, newNote: '', reason: ov.reason || '',
+          updatedAt: nowIso
+        });
+      } else {
+        out.overrides.push({
+          id: U.uid(), courseId: target.id, blockId: matchedBlockId,
+          date: ov.date, type: ov.type,
+          origDate: (ov.type === 'move' && computedNewDate && computedNewDate !== ov.date) ? ov.date : null,
+          newDate: computedNewDate,
+          newWeekday: ov.weekday || null,
+          newPeriodStart: ov.periodSegments ? ov.periodSegments.start : null,
+          newPeriodEnd: ov.periodSegments ? ov.periodSegments.end : null,
+          newLocationIds: ovLocIds, newNote: '', reason: ov.reason || '',
+          updatedAt: nowIso
+        });
+      }
     }
 
     // 特殊事件（考试 / 讲座 / 活动）
@@ -1810,6 +1971,7 @@ var AR = window.AR || (window.AR = {});
         star: (e.type || 'other') === 'exam',
         showOnTimetable: true,
         archived: false,
+        semesterId: out.targetSemesterId || '',
         createdAt: nowIso,
         updatedAt: nowIso
       });
@@ -1938,17 +2100,50 @@ var AR = window.AR || (window.AR = {});
         if (entities.semester.weekCount) { found.weekCount = entities.semester.weekCount; }
         found.updatedAt = entities.semester.updatedAt;
       } else {
+        for (i = 0; i < state.semesters.length; i++) {
+          if (state.semesters[i] && state.semesters[i].isCurrent) {
+            state.semesters[i].isCurrent = false;
+          }
+        }
         state.semesters.push(entities.semester);
         state.settings.schedule.currentSemesterId = entities.semester.id;
       }
     }
     if (entities.periods.length && semId) {
-      // 覆盖同一个学期的节次表
-      var kept = [];
+      // 安全合并同一学期的节次表（按 index 原地更新保留 id，多余旧节次软删记墓碑，不物理丢失）
+      if (!Array.isArray(state.periods)) { state.periods = []; }
+      var existByIdx = {};
       for (i = 0; i < state.periods.length; i++) {
-        if (state.periods[i].semesterId !== semId) { kept.push(state.periods[i]); }
+        var ep0 = state.periods[i];
+        if (ep0 && ep0.semesterId === semId) {
+          if (!ep0.deletedAt || !existByIdx[ep0.index]) {
+            existByIdx[ep0.index] = ep0;
+          }
+        }
       }
-      state.periods = kept.concat(entities.periods);
+      var seenPIdx = {};
+      for (i = 0; i < entities.periods.length; i++) {
+        var inp = entities.periods[i];
+        seenPIdx[inp.index] = true;
+        var curP = existByIdx[inp.index];
+        if (curP) {
+          var pIso = (AR.Store && AR.Store.stampAfter) ? AR.Store.stampAfter(curP.deletedAt || curP.updatedAt) : inp.updatedAt;
+          if (curP.deletedAt) { delete curP.deletedAt; }
+          curP.label = inp.label;
+          curP.start = inp.start;
+          curP.end = inp.end;
+          curP.updatedAt = pIso;
+        } else {
+          state.periods.push(inp);
+        }
+      }
+      for (i = 0; i < state.periods.length; i++) {
+        var oldP0 = state.periods[i];
+        if (oldP0 && oldP0.semesterId === semId && !oldP0.deletedAt && !seenPIdx[oldP0.index]) {
+          if (AR.Store && AR.Store.softDelete) { AR.Store.softDelete('periods', oldP0); }
+          else { oldP0.deletedAt = oldP0.updatedAt || new Date().toISOString(); }
+        }
+      }
     }
     /**
      * v0.2.2：老师 / 地点 / 课程按名字（地点按原文）复用，
@@ -1962,7 +2157,7 @@ var AR = window.AR || (window.AR = {});
       locations: function (r) { return r.raw ? ('r:' + r.raw) : null; },
       courses: function (r) { return r.name ? ('n:' + r.name + '|' + (r.semesterId || '')) : null; }
     };
-    var idMap = { teacher: {}, location: {}, course: {} };
+    var idMap = { teacher: {}, location: {}, course: {}, block: {} };
     for (var t = 0; t < simpleTables.length; t++) {
       var name = simpleTables[t];
       var single = name.replace(/s$/, '');
@@ -2018,11 +2213,13 @@ var AR = window.AR || (window.AR = {});
       var fp = blockFingerprint(mapped);
       var exists = haveBlocks[fp];
       if (exists) {
+        idMap.block[blk.id] = exists.id;
         if (mapped.locationIds.length) { exists.locationIds = mapped.locationIds; exists.locationCleared = false; }
-        if (mapped.teacherIds.length) { exists.teacherIds = mapped.teacherIds; }
+        if (mapped.teacherIds.length) { exists.teacherIds = mapped.teacherIds; exists.teacherCleared = false; }
         exists.updatedAt = mapped.updatedAt;
         continue;
       }
+      idMap.block[blk.id] = mapped.id;
       haveBlocks[fp] = mapped;
       state.blocks.push(mapped);
       if (undoToken) { undoToken.added.blocks.push(mapped.id); }
@@ -2040,6 +2237,10 @@ var AR = window.AR || (window.AR = {});
       var ov = entities.overrides[i];
       var ovCopy = JSON.parse(JSON.stringify(ov));
       ovCopy.courseId = idMap.course[ov.courseId] || ov.courseId;
+      if (ovCopy.blockId) { ovCopy.blockId = idMap.block[ovCopy.blockId] || ovCopy.blockId; }
+      if (Array.isArray(ovCopy.newLocationIds)) {
+        ovCopy.newLocationIds = ovCopy.newLocationIds.map(function (x) { return idMap.location[x] || x; });
+      }
       var ovKey = [ovCopy.courseId, ovCopy.date, ovCopy.type].join('|');
       if (haveOv[ovKey]) { continue; }
       haveOv[ovKey] = true;
@@ -2060,6 +2261,7 @@ var AR = window.AR || (window.AR = {});
       var evKey = [ev.date, ev.start || '', ev.type || '', ev.title || ''].join('|');
       if (haveEv[evKey]) { continue; }
       haveEv[evKey] = true;
+      if (!ev.semesterId && semId) { ev.semesterId = semId; }
       state.events.push(ev);
       if (undoToken) { undoToken.added.events.push(ev.id); }
     }
@@ -2119,13 +2321,38 @@ var AR = window.AR || (window.AR = {});
       }
     }
     if (undoToken.prevPeriods && undoToken.semesterId) {
-      var keptP = [];
-      for (i = 0; i < (state.periods || []).length; i++) {
-        if (state.periods[i] && state.periods[i].semesterId !== undoToken.semesterId) {
-          keptP.push(state.periods[i]);
+      var prevById = {};
+      for (i = 0; i < undoToken.prevPeriods.length; i++) {
+        if (undoToken.prevPeriods[i] && undoToken.prevPeriods[i].id) {
+          prevById[undoToken.prevPeriods[i].id] = undoToken.prevPeriods[i];
         }
       }
-      state.periods = keptP.concat(undoToken.prevPeriods);
+      var keptP = [];
+      for (i = 0; i < (state.periods || []).length; i++) {
+        var sp0 = state.periods[i];
+        if (!sp0) { continue; }
+        if (sp0.semesterId !== undoToken.semesterId) { keptP.push(sp0); continue; }
+        if (prevById[sp0.id]) {
+          var rp = JSON.parse(JSON.stringify(prevById[sp0.id]));
+          rp.updatedAt = (AR.Store && AR.Store.stampAfter) ? AR.Store.stampAfter(sp0.updatedAt || sp0.deletedAt || rp.updatedAt) : new Date().toISOString();
+          keptP.push(rp);
+          delete prevById[sp0.id];
+        } else if (!sp0.deletedAt) {
+          if (AR.Store && AR.Store.softDelete) { AR.Store.softDelete('periods', sp0); }
+          else { sp0.deletedAt = new Date().toISOString(); }
+          keptP.push(sp0);
+        } else {
+          keptP.push(sp0);
+        }
+      }
+      for (var pid in prevById) {
+        if (Object.prototype.hasOwnProperty.call(prevById, pid)) {
+          var missP = JSON.parse(JSON.stringify(prevById[pid]));
+          missP.updatedAt = (AR.Store && AR.Store.stampAfter) ? AR.Store.stampAfter(missP.updatedAt) : new Date().toISOString();
+          keptP.push(missP);
+        }
+      }
+      state.periods = keptP;
     }
     AR.Store.save(true);
     return true;

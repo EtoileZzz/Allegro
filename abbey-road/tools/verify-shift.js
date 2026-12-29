@@ -185,7 +185,7 @@ ok('S10b applyCourseShift 的 cancel 写在 moved-in 判断之后（否则记录
 
 /* 作用域不能因为「这天有单次记录」就强制降级成仅这次 */
 ok('S22 hasOneOff 只认补课/加课/无模板',
-  /var hasOneOff = !realBlock \|\| item\.kind === 'makeup' \|\| item\.kind === 'add';/.test(ui) &&
+  /var hasOneOff = !(?:origR|r)ealBlock \|\| item\.kind === 'makeup' \|\| item\.kind === 'add';/.test(ui) &&
   ui.indexOf('!!item.override && item.kind !== \'normal\') || !realBlock') < 0);
 
 /* 流畅模式的 zoom 关键帧不能被后面的 var frames = null 清掉 */

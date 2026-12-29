@@ -166,9 +166,12 @@ var AR = window.AR || (window.AR = {});
       try { AR.History.recordCheckpoint('应用配色方案前备份'); } catch (eCp) { }
     }
     var counters = {};
+    var curSem = store.currentSemester ? store.currentSemester() : null;
+    var curSid = (curSem && curSem.id) || '';
     for (var c = 0; c < st.courses.length; c++) {
       var course = st.courses[c];
       if (!course || course.deletedAt) { continue; }
+      if (curSid && course.semesterId && course.semesterId !== curSid) { continue; }
       var track = trackOf(course);
       counters[track] = (counters[track] || 0);
       var hex = colorFor(schemeKey, course, counters[track]);

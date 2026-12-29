@@ -190,7 +190,7 @@ export default {
     if (path === '/health') {
       let hasDb = false;
       try { await env.DB.prepare('SELECT 1').first(); hasDb = true; } catch (e) { hasDb = false; }
-      return json({ ok: true, db: hasDb, now: Date.now() }, hasDb ? 200 : 500, cors);
+      return json({ ok: hasDb, db: hasDb, now: Date.now() }, hasDb ? 200 : 500, cors);
     }
 
     if (!authed(request, env)) {
@@ -227,12 +227,15 @@ export default {
         if (checked.error) { return json({ error: checked.error }, checked.status, cors); }
         const { envelope, parsed } = checked;
         // 只做粗校验：必须是「本 App 加密出来的信封」，别把库里塞进任意垃圾
-        if (!parsed || parsed.v !== 1 || !parsed.ct) {
+        if (!parsed || parsed.v !== 1 || typeof parsed.ct !== 'string' || !parsed.ct || (parsed.iv !== undefined && (typeof parsed.iv !== 'string' || !parsed.iv)) || (parsed.salt !== undefined && (typeof parsed.salt !== 'string' || !parsed.salt))) {
           return json({ error: 'unsupported envelope' }, 400, cors);
         }
 
         const now = Date.now();
         const next = ifMatch + 1;
+        if (parsed.rev !== undefined && Number(parsed.rev) !== next) {
+          return json({ error: 'envelope rev mismatch' }, 400, cors);
+        }
         // 兜底：种子行不在时（新库 / 手动清理过）先补出来。
         // 少了这一行，下面的 CAS UPDATE 永远 0 行受影响 → 客户端永远 409，第一次上传就卡死。
         await env.DB.prepare(
@@ -327,10 +330,23 @@ export default {
             if (existingOther + size > POCKET_D1_FILE_MAX) {
               return json({ error: 'file exceeds d1 limit' }, 413, cors);
             }
+            const prevRow = await env.DB.prepare('SELECT envelope, size, updated_at FROM pocket_chunks WHERE id = ? AND idx = ?').bind(fid, idx).first();
             const now = Date.now();
             await env.DB.prepare(
               'INSERT OR REPLACE INTO pocket_chunks (id, idx, envelope, size, updated_at) VALUES (?, ?, ?, ?, ?)'
             ).bind(fid, idx, envelope, size, now).run();
+            const postSumRow = await env.DB.prepare('SELECT COALESCE(SUM(size), 0) AS total FROM pocket_chunks WHERE id = ?').bind(fid).first();
+            const postTotal = postSumRow ? (Number(postSumRow.total) || 0) : 0;
+            if (postTotal > POCKET_D1_FILE_MAX) {
+              if (prevRow) {
+                await env.DB.prepare(
+                  'INSERT OR REPLACE INTO pocket_chunks (id, idx, envelope, size, updated_at) VALUES (?, ?, ?, ?, ?)'
+                ).bind(fid, idx, prevRow.envelope, prevRow.size, prevRow.updated_at).run();
+              } else {
+                await env.DB.prepare('DELETE FROM pocket_chunks WHERE id = ? AND idx = ?').bind(fid, idx).run();
+              }
+              return json({ error: 'file exceeds d1 limit' }, 413, cors);
+            }
             return json({ id: fid, idx: idx, size: size, updatedAt: now, backend: 'd1' }, 200, cors);
           }
           if (request.method === 'DELETE') {
@@ -348,10 +364,18 @@ export default {
         const hasR2 = !!(env.POCKET_R2 && typeof env.POCKET_R2.list === 'function' && typeof env.POCKET_R2.delete === 'function');
         if (hasR2) {
           const prefix = 'pocket/' + fid + '/';
-          const listed = await env.POCKET_R2.list({ prefix: prefix });
-          const keys = (listed && listed.objects) ? listed.objects.map((o) => o.key) : [];
-          if (keys.length) { await env.POCKET_R2.delete(keys); }
-          return json({ id: fid, deleted: true, count: keys.length, backend: 'r2' }, 200, cors);
+          let cursor;
+          let count = 0;
+          do {
+            const listed = await env.POCKET_R2.list(cursor ? { prefix: prefix, cursor: cursor } : { prefix: prefix });
+            const keys = (listed && listed.objects) ? listed.objects.map((o) => o.key) : [];
+            if (keys.length) {
+              await env.POCKET_R2.delete(keys);
+              count += keys.length;
+            }
+            cursor = (listed && listed.truncated) ? listed.cursor : undefined;
+          } while (cursor);
+          return json({ id: fid, deleted: true, count: count, backend: 'r2' }, 200, cors);
         }
         return await withPocketChunksTable(env, async () => {
           await env.DB.prepare('DELETE FROM pocket_chunks WHERE id = ?').bind(fid).run();
@@ -441,12 +465,14 @@ export default {
           const inm = parseIfNoneMatch(request);
           if (inm !== null) {
             const meta = await env.DB.prepare('SELECT rev, updated_at FROM blob_state WHERE ns = ?').bind(ns).first();
-            const curRev = meta ? (Number(meta.rev) || 0) : 0;
-            if (curRev === inm) {
-              return new Response(null, {
-                status: 304,
-                headers: Object.assign({ 'Cache-Control': 'no-store', 'ETag': '"' + curRev + '"' }, cors)
-              });
+            if (meta) {
+              const curRev = Number(meta.rev) || 0;
+              if (curRev === inm) {
+                return new Response(null, {
+                  status: 304,
+                  headers: Object.assign({ 'Cache-Control': 'no-store', 'ETag': '"' + curRev + '"' }, cors)
+                });
+              }
             }
           }
           const row = await readBlob(env, ns);
@@ -471,6 +497,9 @@ export default {
 
           const now = Date.now();
           const next = ifMatch + 1;
+          if (parsed.rev !== undefined && Number(parsed.rev) !== next) {
+            return json({ error: 'envelope rev mismatch' }, 400, cors);
+          }
           // 同 /state：命名空间第一次上传时表里还没有这一行，先补 rev 0 的种子行
           await env.DB.prepare(
             'INSERT OR IGNORE INTO blob_state (ns, rev, envelope, updated_at) VALUES (?, 0, NULL, 0)'
@@ -522,7 +551,8 @@ export default {
 
       return json({ error: 'not found' }, 404, cors);
     } catch (e) {
-      return json({ error: 'internal', detail: String(e && e.message ? e.message : e) }, 500, cors);
+      console.error('worker internal error', e);
+      return json({ error: 'internal' }, 500, cors);
     }
   }
 };

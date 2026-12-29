@@ -34,14 +34,11 @@ var AR = window.AR || (window.AR = {});
 
   /* ══════════════════════ 导出 ══════════════════════ */
 
-  /** 组装要导出的对象：打上导出时间，其余交给 Store */
+  /** 组装要导出的对象：打上导出时间，其余交给 Store（不改持久态、不触发云同步） */
   function buildPayload() {
     var payload = AR.Store.exportPayload();
     payload.exportedAt = new Date().toISOString();
     payload.appVersion = AR.Const.APP_VERSION;
-    var S = AR.Store.get();
-    S.exportedAt = payload.exportedAt;
-    AR.Store.save(true);
     return payload;
   }
 
@@ -144,7 +141,6 @@ var AR = window.AR || (window.AR = {});
 
   /** 其它 App / 网页把文本交过来（分享、用其他应用打开、拖文件进来都走这里） */
   function importFromText(text, sourceName) {
-    var S = AR.Store.get();
     if (AR.UI.currentView && AR.UI.currentView() !== 'import') { AR.UI.show('import'); }
     var tab = document.querySelector('[data-tab="json"]');
     if (tab) { tab.click(); }
@@ -154,7 +150,7 @@ var AR = window.AR || (window.AR = {});
      * 输入框里若还留着上一次粘贴的旧文本，不同步就会把旧文本当成新内容再导一次。
      */
     var box = $('jsonInput');
-    if (box && cleanText(text)) { box.value = cleanText(text); }
+    if (box) { box.value = cleanText(text); }
     var ok = previewText(text, sourceName);
     if (ok) {
       AR.UI.toast('已读取 ' + (sourceName || '配置文本') + '，确认预览后点「合并导入」');
@@ -217,6 +213,8 @@ var AR = window.AR || (window.AR = {});
      */
     pending = null;
     lastPreviewText = null;
+    lastReport = null;
+    if (h.apply) { h.apply.disabled = true; }
     var clean = cleanText(text);
     if (!clean) {
       h.summary.innerHTML = '<span class="tag danger">没有内容</span>';
@@ -237,7 +235,7 @@ var AR = window.AR || (window.AR = {});
       return false;
     }
 
-    if (!data || data.kind !== 'abbeyroad.sync') {
+    if (!data || typeof data !== 'object' || data.kind !== 'abbeyroad.sync') {
       if (looksLikeTimetableText(clean) || Object.prototype.toString.call(data) === '[object Array]') {
         pending = null;
         routeToText(clean, sourceName);
@@ -314,10 +312,39 @@ var AR = window.AR || (window.AR = {});
     var liveFn = AR.Store.liveOnly || function (a) { return a || []; };
     var coursesBefore = liveFn(AR.Store.get().courses).length;
 
+    var previewStats = null;
+    try {
+      if (AR.Store.previewMerge) { previewStats = AR.Store.previewMerge(payload); }
+    } catch (ePrev) { previewStats = null; }
+
     if (AR.History && AR.History.recordCheckpoint) {
-      AR.History.recordCheckpoint('合并导入备份前备份');
+      var cp = AR.History.recordCheckpoint('合并导入前备份');
+      if (cp && typeof cp.catch === 'function') { cp.catch(function () { }); }
     }
     AR.Store.applyMerge(payload, {});
+
+    /* 旧备份 countdowns 增量保留给 migrateNow()，避免 MERGE_TABLES 不含 countdowns 时静默丢失 */
+    var importedCountdowns = 0;
+    if (Array.isArray(payload.countdowns) && payload.countdowns.length) {
+      var stCd = AR.Store.get();
+      if (!Array.isArray(stCd.countdowns)) { stCd.countdowns = []; }
+      var seenCd = {};
+      for (var ci0 = 0; ci0 < stCd.countdowns.length; ci0++) {
+        var c0 = stCd.countdowns[ci0];
+        if (!c0 || !c0.date) { continue; }
+        seenCd[c0.id || (String(c0.date) + '|' + String(c0.title || '').trim())] = 1;
+      }
+      for (var ci1 = 0; ci1 < payload.countdowns.length; ci1++) {
+        var c1 = payload.countdowns[ci1];
+        if (!c1 || !c1.date) { continue; }
+        var ck1 = c1.id || (String(c1.date) + '|' + String(c1.title || '').trim());
+        if (!seenCd[ck1]) {
+          stCd.countdowns.push(JSON.parse(JSON.stringify(c1)));
+          seenCd[ck1] = 1;
+          importedCountdowns++;
+        }
+      }
+    }
 
     /*
      * 立刻完成数据迁移（合并不走 load()）。
@@ -326,6 +353,7 @@ var AR = window.AR || (window.AR = {});
      */
     try {
       if (AR.Store.migrateNow) { AR.Store.migrateNow(); }
+      if (importedCountdowns) { AR.Store.save(true); }
     } catch (e) { console.error('导入后迁移失败', e); }
 
     /**
@@ -364,7 +392,9 @@ var AR = window.AR || (window.AR = {});
       blocks: liveBlocksAfter,
       semester: semAfter ? semAfter.name : '',
       semesterSwitched: !!(semBefore && semAfter && semBefore.id !== semAfter.id),
-      periodsAdded: Math.max(0, periodsAfter - periodsBefore)
+      periodsAdded: Math.max(0, periodsAfter - periodsBefore),
+      conflicts: previewStats ? (previewStats.conflicts || 0) : 0,
+      removed: previewStats ? (previewStats.removed || 0) : 0
     };
   }
 
@@ -404,6 +434,8 @@ var AR = window.AR || (window.AR = {});
 
     var msg = '已导入：课程 ' + res.courses + ' 门 · 时段 ' + res.blocks + ' 条';
     if (res.semester) { msg += ' · 当前学期「' + res.semester + '」'; }
+    if (res.conflicts) { msg += ' · 冲突 ' + res.conflicts + ' 条（已保留副本）'; }
+    if (res.removed) { msg += ' · 同步删除 ' + res.removed + ' 条'; }
     AR.UI.toast(msg);
     if (res.periodsAdded) {
       AR.UI.toast('有课排在第 12 节之后，节次表已自动扩到 ' + (AR.Store.periodsOf(

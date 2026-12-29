@@ -130,6 +130,7 @@ namespace Allegro
                 case "beginbinaryfile": return BeginBinaryFile(Str(a, 0), Str(a, 1), Str(a, 2));
                 case "writebinarychunk": return WriteBinaryChunk(Str(a, 0), Str(a, 1));
                 case "finishbinaryfile": return FinishBinaryFile(Str(a, 0), Str(a, 1));
+                case "abortbinaryfile": return AbortBinaryFile(Str(a, 0));
                 case "listexports": return ListExports();
                 case "readtexturi": return ReadTextUri(Str(a, 0));
                 case "setsystembars": SetBars(Str(a, 0), Bool(a, 1)); return "ok";
@@ -141,8 +142,7 @@ namespace Allegro
                 case "biometricverify": return false;
                 case "syncwidget": return _form.SyncWinWidgetPayload(Str(a, 0));
                 case "setwidgetappearance":
-                    _form.EnsureWidgetForm().SetDarkTheme(string.Equals(Str(a, 1), "dark", StringComparison.OrdinalIgnoreCase));
-                    return "ok";
+                    return SetWidgetAppearance(Str(a, 0), Str(a, 1), Bool(a, 2));
                 case "widgetdiagnostics": return _form.WinWidgetDiagnostics();
                 case "setwinwidgetconfig": return _form.SetWinWidgetConfig(Str(a, 0));
                 case "getwinwidgetconfig": return _form.GetWinWidgetConfig();
@@ -533,6 +533,85 @@ namespace Allegro
                 return File.ReadAllText(path, Encoding.UTF8);
             }
             catch (Exception) { return ""; }
+        }
+
+        private string AbortBinaryFile(string tok)
+        {
+            BinaryDraft d;
+            if (!_binaryDrafts.TryGetValue(tok ?? "", out d)) { return "ok"; }
+            _binaryDrafts.Remove(tok);
+            try { if (d.Stream != null) { d.Stream.Close(); } } catch (Exception) { }
+            try { if (!string.IsNullOrEmpty(d.Path) && File.Exists(d.Path)) { File.Delete(d.Path); } } catch (Exception) { }
+            return "ok";
+        }
+
+        private string SetWidgetAppearance(string accentHex, string themeMode, bool customTab)
+        {
+            string mode = string.IsNullOrEmpty(themeMode) ? "system" : themeMode.Trim().ToLowerInvariant();
+            bool isDark;
+            if (mode == "dark") { isDark = true; }
+            else if (mode == "light") { isDark = false; }
+            else { isDark = IsSystemDarkMode(); }
+
+            string patchedJson = null;
+            try
+            {
+                string payloadPath = Path.Combine(AppPaths.Root, "widget-payload.json");
+                if (File.Exists(payloadPath))
+                {
+                    Dictionary<string, object> payload = _json.Deserialize<Dictionary<string, object>>(File.ReadAllText(payloadPath, Encoding.UTF8));
+                    if (payload != null)
+                    {
+                        if (!string.IsNullOrEmpty(accentHex)) { payload["accent"] = accentHex; }
+                        payload["theme"] = mode;
+                        payload["customTab"] = customTab;
+                        patchedJson = _json.Serialize(payload);
+                        File.WriteAllText(payloadPath, patchedJson, new UTF8Encoding(false));
+                    }
+                }
+            }
+            catch (Exception) { }
+
+            if (IsWinWidgetEnabledOnDisk())
+            {
+                WidgetForm wf = _form.EnsureWidgetForm();
+                if (!string.IsNullOrEmpty(patchedJson)) { wf.UpdatePayload(patchedJson); }
+                wf.SetDarkTheme(isDark);
+            }
+            return "ok";
+        }
+
+        private bool IsWinWidgetEnabledOnDisk()
+        {
+            try
+            {
+                string cfgPath = Path.Combine(AppPaths.Root, "widget-config.json");
+                if (!File.Exists(cfgPath)) { return false; }
+                Dictionary<string, object> map = _json.Deserialize<Dictionary<string, object>>(File.ReadAllText(cfgPath, Encoding.UTF8));
+                if (map != null && map.ContainsKey("enabled"))
+                {
+                    return Convert.ToBoolean(map["enabled"]);
+                }
+                return false;
+            }
+            catch (Exception) { return false; }
+        }
+
+        private static bool IsSystemDarkMode()
+        {
+            try
+            {
+                using (RegistryKey key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", false))
+                {
+                    if (key != null)
+                    {
+                        object v = key.GetValue("AppsUseLightTheme");
+                        if (v != null) { return Convert.ToInt32(v) == 0; }
+                    }
+                }
+            }
+            catch (Exception) { }
+            return false;
         }
 
         private void SetBars(string hex, bool lightIcons)

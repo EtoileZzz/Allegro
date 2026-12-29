@@ -101,6 +101,31 @@
     return out;
   }
 
+  /** 创建一个 override 单次字段快照（用于停课备份与无损恢复） */
+  function snapshotOverride(ov) {
+    if (!ov) { return null; }
+    return {
+      type: ov.type || 'edit',
+      newWeekday: ov.newWeekday != null ? ov.newWeekday : null,
+      newDate: ov.newDate ? normKey(ov.newDate) : null,
+      origDate: ov.origDate ? normKey(ov.origDate) : null,
+      newPeriodStart: ov.newPeriodStart || null,
+      newPeriodEnd: ov.newPeriodEnd || null,
+      newStartTime: ov.newStartTime || '',
+      newEndTime: ov.newEndTime || '',
+      newLocationIds: cloneArrayOrNull(ov.newLocationIds),
+      newLocationCleared: !!ov.newLocationCleared,
+      newTeacherIds: cloneArrayOrNull(ov.newTeacherIds),
+      newTeacherCleared: !!ov.newTeacherCleared,
+      newNote: (typeof ov.newNote === 'string' ? ov.newNote : null),
+      newNoteCleared: !!ov.newNoteCleared,
+      newName: (typeof ov.newName === 'string' && ov.newName.trim() ? ov.newName.trim() : null),
+      newColorKey: ov.newColorKey || null,
+      hwSkip: cloneArrayOrNull(ov.hwSkip),
+      reason: ov.reason || ''
+    };
+  }
+
   /** 创建一个全新的独立 override 对象（用于 makeup/add 共存，绝不覆写目标日已有记录） */
   function pushNewOverride(fields) {
     var st = S().get();
@@ -114,6 +139,7 @@
       type: fields.type || 'makeup',
       newWeekday: fields.newWeekday != null ? fields.newWeekday : null,
       newDate: fields.newDate ? normKey(fields.newDate) : null,
+      origDate: fields.origDate ? normKey(fields.origDate) : null,
       newPeriodStart: fields.newPeriodStart || null,
       newPeriodEnd: fields.newPeriodEnd || null,
       newStartTime: fields.newStartTime || '',
@@ -135,18 +161,21 @@
     return ov;
   }
 
-  /** 迁移挂在 (blockId, fromDateKey) 上未脱钩的作业到新日期 */
-  function migrateTasksByDate(blockId, courseId, fromDateKey, toDateKey) {
-    if (!fromDateKey || !toDateKey || fromDateKey === toDateKey) { return 0; }
+  /** 迁移挂在 (blockId, fromDateKey) 上未脱钩的作业到新日期（可选同时改绑 newBlockId） */
+  function migrateTasksByDate(blockId, courseId, fromDateKey, toDateKey, newBlockId) {
+    if (!fromDateKey || !toDateKey) { return 0; }
+    var rebind = !!(newBlockId && newBlockId !== blockId);
+    if (fromDateKey === toDateKey && !rebind) { return 0; }
     var st = S().get();
     var tasks = st.tasks || [];
     var moved = 0;
     for (var i = 0; i < tasks.length; i++) {
       var t = tasks[i];
-      if (!t || t.deletedAt || t.date !== fromDateKey) { continue; }
-      var match = (blockId && t.blockId === blockId) || (!blockId && courseId && t.courseId === courseId);
+      if (!t || t.deletedAt || t.detached || t.date !== fromDateKey) { continue; }
+      var match = (blockId && t.blockId === blockId) || (!blockId && !t.blockId && courseId && t.courseId === courseId);
       if (match) {
         t.date = toDateKey;
+        if (rebind) { t.blockId = newBlockId; }
         t.updatedAt = S().stampAfter(t.updatedAt);
         moved++;
       }
@@ -211,10 +240,12 @@
     var realBlock = (ref.blockId && String(ref.blockId).indexOf('ov_') !== 0) ? S().blockById(ref.blockId) : null;
     var origDateKey = normKey(ref.dateKey);
     var targetDateKey = patch.dateKey ? normKey(patch.dateKey) : origDateKey;
+    var targetDateObj = targetDateKey ? parseKey(targetDateKey) : null;
+    if (targetDateKey && !targetDateObj) { return { ok: false, message: '请选择有效日期' }; }
     var oneOff = isOneOffKind(ref.kind);
     var existingOv = ref.overrideId ? S().overrideById(ref.overrideId) : null;
     var sem = S().currentSemester();
-    var targetWd = targetDateKey ? U().weekdayOf(parseKey(targetDateKey)) : null;
+    var targetWd = targetDateObj ? U().weekdayOf(targetDateObj) : null;
 
     var meta = {
       category: 'schedule',
@@ -293,12 +324,24 @@
             existingOv.date = targetDateKey;
             existingOv.newWeekday = targetWd;
           } else {
-            // moved-in 改到新日期：如果新日期恰是该 block 的另一个模板日，改成独立 makeup 避免吞课
+            // moved-in 改到新日期：优先按持久化 origDate 判断是否回到真正原模板日；若目标日为模板日或已有常规覆盖，改成独立 makeup 避免吞课/撞车
             var tplHit = realBlock && isTemplateDay(realBlock, targetDateKey, sem);
-            var origTplKey = (realBlock && parseKey(origDateKey))
-              ? normKey(U().addDays(U().mondayOf(parseKey(origDateKey)), realBlock.weekday - 1))
-              : normKey(existingOv.date);
-            if (tplHit && targetDateKey !== origTplKey) {
+            var origTplKey = existingOv.origDate
+              ? normKey(existingOv.origDate)
+              : ((realBlock && parseKey(origDateKey))
+                ? normKey(U().addDays(U().mondayOf(parseKey(origDateKey)), realBlock.weekday - 1))
+                : normKey(existingOv.date));
+            var clashMoved = realBlock ? findLiveRegularOverride(realBlock.id, targetDateKey) : null;
+            var hasOtherClash = !!(clashMoved && clashMoved.id !== existingOv.id && !(targetDateKey === origTplKey && clashMoved.type === 'cancel'));
+            if ((tplHit && targetDateKey !== origTplKey) || hasOtherClash) {
+              if (realBlock && origTplKey && normKey(existingOv.date) === origTplKey) {
+                var origCancelCheck1 = findLiveRegularOverride(realBlock.id, origTplKey);
+                if (!origCancelCheck1 || origCancelCheck1.type !== 'cancel') {
+                  S().upsertOverride(realBlock.id, course.id, origTplKey, {
+                    type: 'cancel', newDate: null, newNote: null, newNoteCleared: true, reason: '调课'
+                  });
+                }
+              }
               var carried = extractOverrideFields(existingOv, realBlock);
               S().softDelete('overrides', existingOv);
               carried.courseId = course.id;
@@ -308,18 +351,29 @@
               carried.type = 'makeup';
               carried.reason = '调课';
               outOv = pushNewOverride(carried);
-              migrateTasksByDate(prevTaskBid, course.id, origDateKey, targetDateKey);
-              syncBlockId = outOv.blockId || ('ov_' + outOv.id);
+              var newMakeupTaskBid = 'ov_' + outOv.id;
+              migrateTasksByDate(prevTaskBid, course.id, origDateKey, targetDateKey, newMakeupTaskBid);
+              syncBlockId = newMakeupTaskBid;
               existingOv = null;
             } else {
+              if (realBlock && targetDateKey !== origTplKey && origTplKey && normKey(existingOv.date) === origTplKey) {
+                var origCancelCheck2 = findLiveRegularOverride(realBlock.id, origTplKey);
+                if (!origCancelCheck2 || origCancelCheck2.type !== 'cancel') {
+                  S().upsertOverride(realBlock.id, course.id, origTplKey, {
+                    type: 'cancel', newDate: null, newNote: null, newNoteCleared: true, reason: '调课'
+                  });
+                }
+              }
               existingOv.date = targetDateKey;
               existingOv.newWeekday = targetWd;
               if (targetDateKey === origTplKey) {
                 clearCancelAt(existingOv.blockId, origTplKey);
                 existingOv.type = 'edit';
                 existingOv.newDate = null;
+                existingOv.origDate = null;
               } else {
                 existingOv.newDate = targetDateKey;
+                if (!existingOv.origDate) { existingOv.origDate = origTplKey; }
               }
             }
           }
@@ -357,16 +411,19 @@
           inherited.type = 'makeup';
           inherited.reason = '调课';
           outOv = pushNewOverride(inherited);
-          syncBlockId = outOv.blockId || ('ov_' + outOv.id);
+          var mkBid = 'ov_' + outOv.id;
+          syncBlockId = mkBid;
+          migrateTasksByDate(realBlock.id, course.id, origDateKey, targetDateKey, mkBid);
         } else {
           inherited.type = 'move';
+          inherited.origDate = origDateKey;
           inherited.newDate = targetDateKey;
           inherited.newWeekday = targetWd;
           inherited.reason = '调课';
           outOv = S().upsertOverride(realBlock.id, course.id, targetDateKey, inherited);
           syncBlockId = realBlock.id;
+          migrateTasksByDate(realBlock.id, course.id, origDateKey, targetDateKey);
         }
-        migrateTasksByDate(realBlock.id, course.id, origDateKey, targetDateKey);
       }
 
       if (outOv && noteForSync !== null) {
@@ -432,11 +489,11 @@
 
       S().updateBlock(blk.id, blkPatch);
 
-      // 若在某天编辑时段模板，按需清除当天被覆盖字段，让修改立即可见
+      // 若在某天编辑时段模板，按需清除当天被覆盖字段，让修改立即可见（包含 move 调入课）
       var clearDate = opts.clearDayOverrideFieldsForDate ? normKey(opts.clearDayOverrideFieldsForDate) : '';
       if (clearDate) {
         var dayOv = findLiveRegularOverride(blk.id, clearDate);
-        if (dayOv && (dayOv.type === 'edit' || dayOv.type === 'room' || dayOv.type === 'time')) {
+        if (dayOv && (dayOv.type === 'edit' || dayOv.type === 'room' || dayOv.type === 'time' || dayOv.type === 'move')) {
           if (hasProp(blkPatch, 'periodStart')) { dayOv.newPeriodStart = null; dayOv.newPeriodEnd = null; }
           if (hasProp(blkPatch, 'startTime')) { dayOv.newStartTime = ''; }
           if (hasProp(blkPatch, 'endTime')) { dayOv.newEndTime = ''; }
@@ -626,10 +683,11 @@
 
     // 仅在教师卡被显式改动时更新全局 teacher.note / teacher.contact（绝不用空值抹掉旧资料）
     if (field === 'teacher' && Array.isArray(extra.teacherProfiles)) {
+      var qCourse = ref.courseId ? S().courseById(ref.courseId) : null;
       S().batch({
         category: 'schedule',
         scopeTag: effScope === 'block' ? '课表·时段' : '课表·单次',
-        title: '修改老师',
+        title: ((qCourse && qCourse.name) || '课程') + ' · 修改老师',
         summary: (effScope === 'block' ? '每周时段' : ('仅 ' + shortDate(ref.dateKey))),
         courseId: ref.courseId || '',
         target: { kind: effScope === 'block' ? 'block' : 'session', courseId: ref.courseId || '', blockId: ref.blockId || '', date: ref.dateKey || '' }
@@ -648,7 +706,7 @@
           if (ids.indexOf(tr.id) < 0) { ids.push(tr.id); }
         }
         if (effScope === 'block' && realBlock) {
-          editBlock(realBlock.id, { teacherIds: ids });
+          editBlock(realBlock.id, { teacherIds: ids }, { clearDayOverrideFieldsForDate: ref.dateKey });
         } else {
           editSession(ref, { teacherIds: ids });
         }
@@ -681,14 +739,16 @@
     targetSpec = targetSpec || {};
     var srcKey = normKey(ref.dateKey);
     var dstKey = normKey(targetDateKey);
-    if (!srcKey || !dstKey) { return { ok: false, message: '请选择有效日期' }; }
+    var srcDateObj = srcKey ? parseKey(srcKey) : null;
+    var dstDateObj = dstKey ? parseKey(dstKey) : null;
+    if (!srcDateObj || !dstDateObj) { return { ok: false, message: '请选择有效日期' }; }
     var course = ref.courseId ? S().courseById(ref.courseId) : null;
     if (!course) { return { ok: false, message: '找不到这门课' }; }
     var realBlock = (ref.blockId && String(ref.blockId).indexOf('ov_') !== 0) ? S().blockById(ref.blockId) : null;
     var existingOv = ref.overrideId ? S().overrideById(ref.overrideId) : null;
     var oneOff = isOneOffKind(ref.kind);
     var sem = S().currentSemester();
-    var dstWd = U().weekdayOf(parseKey(dstKey));
+    var dstWd = U().weekdayOf(dstDateObj);
     var ps = Number(targetSpec.periodStart || (existingOv && existingOv.newPeriodStart) || (realBlock && realBlock.periodStart) || 1);
     var pe = Number(targetSpec.periodEnd || (existingOv && existingOv.newPeriodEnd) || (realBlock && realBlock.periodEnd) || ps);
     var stTime = hasProp(targetSpec, 'startTime') ? String(targetSpec.startTime || '') : ((existingOv && existingOv.newStartTime) || (realBlock && realBlock.startTime) || '');
@@ -722,7 +782,7 @@
         carried.reason = '复制';
         outOv = pushNewOverride(carried);
         if (carried.newNote) {
-          S().syncTasksFor(outOv.blockId || ('ov_' + outOv.id), course.id, dstKey, carried.newNote, true);
+          S().syncTasksFor('ov_' + outOv.id, course.id, dstKey, carried.newNote, true);
         }
       } else if (oneOff && existingOv) {
         existingOv.date = dstKey;
@@ -751,20 +811,42 @@
       } else {
         // 跨日移动
         if (ref.kind === 'moved-in' && existingOv) {
-          var origTpl = (realBlock && parseKey(srcKey))
-            ? normKey(U().addDays(U().mondayOf(parseKey(srcKey)), realBlock.weekday - 1))
-            : normKey(existingOv.date);
-          if (realBlock && isTemplateDay(realBlock, dstKey, sem) && dstKey !== origTpl) {
+          var prevShiftBid = existingOv.blockId || ('ov_' + existingOv.id);
+          var origTpl = existingOv.origDate
+            ? normKey(existingOv.origDate)
+            : ((realBlock && parseKey(srcKey))
+              ? normKey(U().addDays(U().mondayOf(parseKey(srcKey)), realBlock.weekday - 1))
+              : normKey(existingOv.date));
+          var shiftClash = realBlock ? findLiveRegularOverride(realBlock.id, dstKey) : null;
+          var hasShiftClash = !!(shiftClash && shiftClash.id !== existingOv.id && !(dstKey === origTpl && shiftClash.type === 'cancel'));
+          if ((realBlock && isTemplateDay(realBlock, dstKey, sem) && dstKey !== origTpl) || hasShiftClash) {
+            if (realBlock && origTpl && normKey(existingOv.date) === origTpl) {
+              var origShiftCancel1 = findLiveRegularOverride(realBlock.id, origTpl);
+              if (!origShiftCancel1 || origShiftCancel1.type !== 'cancel') {
+                S().upsertOverride(realBlock.id, course.id, origTpl, {
+                  type: 'cancel', newDate: null, newNote: null, newNoteCleared: true, reason: '调课'
+                });
+              }
+            }
             S().softDelete('overrides', existingOv);
             carried.courseId = course.id;
-            carried.blockId = realBlock.id;
+            carried.blockId = realBlock ? realBlock.id : null;
             carried.date = dstKey;
             carried.newDate = null;
             carried.newWeekday = dstWd;
             carried.type = 'makeup';
             carried.reason = '调课';
             outOv = pushNewOverride(carried);
+            migrateTasksByDate(prevShiftBid, course.id, srcKey, dstKey, 'ov_' + outOv.id);
           } else {
+            if (realBlock && dstKey !== origTpl && origTpl && normKey(existingOv.date) === origTpl) {
+              var origShiftCancel2 = findLiveRegularOverride(realBlock.id, origTpl);
+              if (!origShiftCancel2 || origShiftCancel2.type !== 'cancel') {
+                S().upsertOverride(realBlock.id, course.id, origTpl, {
+                  type: 'cancel', newDate: null, newNote: null, newNoteCleared: true, reason: '调课'
+                });
+              }
+            }
             existingOv.date = dstKey;
             existingOv.newWeekday = dstWd;
             existingOv.newPeriodStart = ps;
@@ -776,12 +858,14 @@
               clearCancelAt(existingOv.blockId, origTpl);
               existingOv.type = 'edit';
               existingOv.newDate = null;
+              existingOv.origDate = null;
             } else {
               existingOv.newDate = dstKey;
+              if (!existingOv.origDate) { existingOv.origDate = origTpl; }
             }
             outOv = existingOv;
+            migrateTasksByDate(prevShiftBid, course.id, srcKey, dstKey);
           }
-          migrateTasksByDate(existingOv.blockId || ('ov_' + existingOv.id), course.id, srcKey, dstKey);
         } else if (realBlock) {
           S().upsertOverride(realBlock.id, course.id, srcKey, {
             type: 'cancel', newDate: null, newNote: null, newNoteCleared: true, reason: '调课'
@@ -797,14 +881,16 @@
             carried.type = 'makeup';
             carried.reason = '调课';
             outOv = pushNewOverride(carried);
+            migrateTasksByDate(realBlock.id, course.id, srcKey, dstKey, 'ov_' + outOv.id);
           } else {
             carried.type = 'move';
+            carried.origDate = srcKey;
             carried.newDate = dstKey;
             carried.newWeekday = dstWd;
             carried.reason = '调课';
             outOv = S().upsertOverride(realBlock.id, course.id, dstKey, carried);
+            migrateTasksByDate(realBlock.id, course.id, srcKey, dstKey);
           }
-          migrateTasksByDate(realBlock.id, course.id, srcKey, dstKey);
         }
       }
       if (outOv) { meta.target.overrideId = outOv.id; }
@@ -893,9 +979,12 @@
         res.ok = !!(r && r.ok);
         res.courseAutoDeleted = !!(r && r.courseAutoDeleted);
       } else if (realBlock && course && dateKey) {
-        S().upsertOverride(realBlock.id, course.id, dateKey, {
-          type: 'cancel', newDate: null, newNote: null, newNoteCleared: true, reason: '停课'
-        });
+        var prevOv = (ref.overrideId ? S().overrideById(ref.overrideId) : null) || findLiveRegularOverride(realBlock.id, dateKey);
+        var cancelPatch = {
+          type: 'cancel', newDate: null, newNote: null, newNoteCleared: true, reason: '停课',
+          prevOverride: (prevOv && prevOv.type !== 'cancel' && !prevOv.deletedAt) ? snapshotOverride(prevOv) : null
+        };
+        S().upsertOverride(realBlock.id, course.id, dateKey, cancelPatch);
         res.ok = true;
       }
       S().save(true);
@@ -905,7 +994,32 @@
   }
 
   function restoreCanceledSession(overrideId) {
-    var ok = S().restore('canceledSession', overrideId);
+    var cancelOv = S().overrideById(overrideId);
+    var prev = (cancelOv && cancelOv.type === 'cancel' && cancelOv.prevOverride && typeof cancelOv.prevOverride === 'object')
+      ? cancelOv.prevOverride : null;
+    var ok = false;
+    if (prev && cancelOv.blockId && cancelOv.date) {
+      var c = cancelOv.courseId ? S().courseById(cancelOv.courseId) : null;
+      S().batch({
+        category: 'schedule',
+        scopeTag: '课表·恢复',
+        title: ((c && c.name) || '课程') + ' · 恢复 ' + shortDate(cancelOv.date) + ' 上课',
+        summary: '移除取消记录并还原原单次调整',
+        courseId: cancelOv.courseId || '',
+        target: { kind: 'session', courseId: cancelOv.courseId || '', blockId: cancelOv.blockId || '', date: cancelOv.date || '' }
+      }, function () {
+        var restored = S().restore('canceledSession', overrideId);
+        if (restored) {
+          var rp = snapshotOverride(prev);
+          rp.prevOverride = null;
+          S().upsertOverride(cancelOv.blockId, cancelOv.courseId, cancelOv.date, rp);
+          ok = true;
+        }
+        S().save(true);
+      });
+    } else {
+      ok = S().restore('canceledSession', overrideId);
+    }
     return { ok: !!ok, opId: AR.History ? AR.History.lastOpId() : '' };
   }
 
@@ -935,8 +1049,9 @@
     opts = opts || {};
     var name = String(opts.name || '').trim();
     var dateKey = normKey(opts.dateKey);
+    var dateObj = dateKey ? parseKey(dateKey) : null;
     if (!name) { return { ok: false, message: '请输入课程名称' }; }
-    if (!dateKey) { return { ok: false, message: '请选择上课日期' }; }
+    if (!dateObj) { return { ok: false, message: '请选择有效上课日期' }; }
     var sem = S().currentSemester();
     var semId = (sem && sem.id) || '';
     var ps = Number(opts.periodStart || 1);
@@ -959,7 +1074,7 @@
         blockId: null,
         date: dateKey,
         type: 'add',
-        newWeekday: U().weekdayOf(parseKey(dateKey)),
+        newWeekday: U().weekdayOf(dateObj),
         newPeriodStart: ps,
         newPeriodEnd: pe,
         newStartTime: opts.startTime || '',
@@ -1019,6 +1134,7 @@
     if (!o || o.deletedAt) { return false; }
     if (o.type === 'cancel' || o.type === 'move' || o.type === 'makeup' || o.type === 'add') { return true; }
     if (o.newName || o.newColorKey || o.newPeriodStart || o.newPeriodEnd) { return true; }
+    if (o.newStartTime || o.newEndTime) { return true; }
     if ((o.newLocationIds && o.newLocationIds.length) || o.newLocationCleared) { return true; }
     if ((Array.isArray(o.newTeacherIds) && o.newTeacherIds.length) || o.newTeacherCleared) { return true; }
     if (o.newDate && o.newDate !== o.date) { return true; }
@@ -1041,10 +1157,12 @@
       } else if (o.type === 'move') {
         kind = 'move';
         badge = '调课';
-        if (o.date && o.newDate && o.date !== o.newDate) {
-          tags.push('原 ' + shortDate(o.date) + ' → 调至 ' + shortDate(o.newDate));
+        var moveFrom = o.origDate || ((o.date && o.newDate && o.date !== o.newDate) ? o.date : '');
+        var moveTo = o.newDate || o.date;
+        if (moveFrom && moveTo && moveFrom !== moveTo) {
+          tags.push('原 ' + shortDate(moveFrom) + ' → 调至 ' + shortDate(moveTo));
         } else {
-          tags.push('调至 ' + shortDate(o.newDate || o.date));
+          tags.push('调至 ' + shortDate(moveTo));
         }
       } else if (o.type === 'makeup') {
         kind = 'makeup';
@@ -1061,6 +1179,9 @@
         var ps = o.newPeriodStart || o.newPeriodEnd;
         var pe = o.newPeriodEnd || o.newPeriodStart;
         tags.push('第' + ps + (pe !== ps ? ('-' + pe) : '') + '节');
+      }
+      if (o.newStartTime || o.newEndTime) {
+        tags.push((o.newStartTime || '') + (o.newEndTime ? ('-' + o.newEndTime) : ''));
       }
       if (o.newLocationIds && o.newLocationIds.length) {
         var loc = S().locationById(o.newLocationIds[0]);

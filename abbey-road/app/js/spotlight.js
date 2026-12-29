@@ -41,7 +41,11 @@
   function hasCourses() {
     try {
       var st = AR.Store && AR.Store.get ? AR.Store.get() : null;
-      return !!(st && st.courses && st.courses.length > 0);
+      if (!st || !st.courses || !st.courses.length) { return false; }
+      for (var i = 0; i < st.courses.length; i++) {
+        if (st.courses[i] && !st.courses[i].deletedAt) { return true; }
+      }
+      return false;
     } catch (e) {
       return false;
     }
@@ -581,6 +585,12 @@
 
   function handleBack() {
     if (!active) { return false; }
+    var root = $('spotlight');
+    if (!root || root.hidden) {
+      active = false;
+      unbindGlobalListeners();
+      return false;
+    }
     if (idx > 0) {
       prev();
     } else {

@@ -175,11 +175,11 @@ final class WidgetRenderer {
     private static String nextDayText(WidgetData d, long now) {
         long start = d.nextStartMs;
         if (start <= 0L) { return ""; }
-        // dayKey 是网页生成快照那天；它和 nextStartMs 不在同一天说明数据自相矛盾，
-        // 这时只用绝对日期，不猜「今天 / 明天」。
+        // dayKey 是网页生成快照那天；只有当 nextStartMs 早于 dayKey 时才算自相矛盾，
+        // 明天/以后的课程 dayKeyOf(start) >= d.dayKey 属正常，必须正常显示「明天」。
         boolean consistent = true;
         if (d.dayKey != null && d.dayKey.length() > 0) {
-            consistent = d.dayKey.equals(dayKeyOf(start));
+            consistent = dayKeyOf(start).compareTo(d.dayKey) >= 0;
         }
         if (consistent) {
             String startKey = dayKeyOf(start);
@@ -235,7 +235,7 @@ final class WidgetRenderer {
         if (start <= 0L) { return ""; }
         boolean consistent = true;
         if (d.dayKey != null && d.dayKey.length() > 0) {
-            consistent = d.dayKey.equals(dayKeyOf(start));
+            consistent = dayKeyOf(start).compareTo(d.dayKey) >= 0;
         }
         if (consistent) {
             String startKey = dayKeyOf(start);

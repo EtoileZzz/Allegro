@@ -168,6 +168,7 @@
   var blobKeyCache = null;   // { pass, salt, iter, key }
   var state = { salt: '' };  // 当前 salt（加密时写进信封）
   var busy = null;           // 正在跑的那次同步（Promise）
+  var busyMeta = null;       // 当前同步意图：{ kind, overwriteSettings, auto }
   var progressCb = null;     // 当前同步进度回调
   var debounceTimer = null;
   var intervalTimer = null;
@@ -242,22 +243,48 @@
   function visionSyncSig() {
     try { return (AR.Vision && AR.Vision.syncSig) ? AR.Vision.syncSig() : ''; } catch (e) { return ''; }
   }
+  function utf8Len(s) {
+    try { return enc(String(s || '')).length; } catch (e) { return String(s || '').length; }
+  }
   function visionNeedsPull() {
     try { return !!(AR.Vision && AR.Vision.needsCloudPull && AR.Vision.needsCloudPull()); } catch (e) { return false; }
   }
-  function stripAndMergeVision(remoteState) {
-    if (!remoteState || typeof remoteState !== 'object') { return remoteState; }
-    var vCfg = remoteState._visionCfg;
-    if (vCfg && AR.Vision && AR.Vision.mergeFromSync) {
-      try { AR.Vision.mergeFromSync(vCfg); } catch (eV) { }
-    }
+  function visionClearPending() {
+    try { return !!(AR.Vision && AR.Vision.shouldClearCloud && AR.Vision.shouldClearCloud()); } catch (e) { return false; }
+  }
+  function stripVision(remoteState) {
+    if (!remoteState || typeof remoteState !== 'object') { return { clean: remoteState, visionCfg: null }; }
+    var vCfg = remoteState._visionCfg || null;
     var copy = {};
     for (var k in remoteState) {
       if (Object.prototype.hasOwnProperty.call(remoteState, k) && k !== '_visionCfg') {
         copy[k] = remoteState[k];
       }
     }
-    return copy;
+    return { clean: copy, visionCfg: vCfg };
+  }
+  function applyVisionFromSync(vCfg) {
+    if (vCfg && AR.Vision && AR.Vision.mergeFromSync) {
+      try { AR.Vision.mergeFromSync(vCfg); } catch (eV) { }
+    }
+  }
+  function refreshAfterApply() {
+    try {
+      if (AR.UI) {
+        if (AR.UI.applyTheme) { AR.UI.applyTheme(); }
+        if (AR.UI.applyBgStyle) { AR.UI.applyBgStyle(); }
+        if (AR.UI.applyFontScale) { AR.UI.applyFontScale(); }
+        if (AR.UI.applyOdStyle) { AR.UI.applyOdStyle(); }
+        if (AR.UI.applyHeatSize) { AR.UI.applyHeatSize(); }
+        if (AR.UI.applyModalTuning) { AR.UI.applyModalTuning(); }
+        if (AR.UI.applyPerf) { AR.UI.applyPerf(); }
+        if (AR.UI.applyGlass) { AR.UI.applyGlass(); }
+        if (AR.UI.applyMotion) { AR.UI.applyMotion(); }
+      }
+      if (AR.WidgetData && AR.WidgetData.sync) { AR.WidgetData.sync(true); }
+      if (AR.Panels && AR.Panels.syncWidgetAppearance) { AR.Panels.syncWidgetAppearance(); }
+      if (AR.Reminders && AR.Reminders.sync) { AR.Reminders.sync(true); }
+    } catch (eW) { console.warn('refresh after sync apply failed', eW); }
   }
   function localDataSig() {
     try {
@@ -303,14 +330,19 @@
     if (next.token !== undefined) { cfg.token = String(next.token || '').trim(); }
     if (next.autoMode !== undefined) { cfg.autoMode = next.autoMode; }
     if (next.autoMin !== undefined) { cfg.autoMin = Number(next.autoMin) || 0; }
-    if (next.rememberPass !== undefined) { cfg.rememberPass = next.rememberPass !== false; }
+    if (next.rememberPass !== undefined) {
+      cfg.rememberPass = next.rememberPass !== false;
+      if (!cfg.rememberPass) {
+        try { localStorage.removeItem(PASS_KEY); } catch (eRp) { }
+      }
+    }
     if (next.silent !== undefined) { cfg.silent = next.silent === true; }
     if (next.scope !== undefined) { cfg.scope = next.scope === 'data' ? 'data' : 'all'; }
     if (next.syncConfigEnabled !== undefined) { cfg.syncConfigEnabled = next.syncConfigEnabled !== false; }
     if (next.syncWhisperEnabled !== undefined) { cfg.syncWhisperEnabled = next.syncWhisperEnabled !== false; }
     if (next.syncWhisperMedia !== undefined) { cfg.syncWhisperMedia = next.syncWhisperMedia !== false; }
     if (next.syncPocketEnabled !== undefined) { cfg.syncPocketEnabled = next.syncPocketEnabled !== false; }
-    if (next.passphrase !== undefined) { setPass(String(next.passphrase || '')); keyCache = null; blobKeyCache = null; }
+    if (next.passphrase !== undefined) { setPass(String(next.passphrase || '')); keyCache = null; blobKeyCache = null; state.salt = ''; }
     writeJSON(CFG_KEY, cfg);
     syncInterval();
     emit('config', config());
@@ -327,6 +359,10 @@
       syncPocketEnabled: cfg.syncPocketEnabled !== false
     };
     writeJSON(CFG_KEY, cfg);
+    if (debounceTimer) { clearTimeout(debounceTimer); debounceTimer = null; }
+    run = { lastRev: 0, lastSyncAt: 0, lastConflicts: 0, dirty: false };
+    writeJSON(RUN_KEY, run);
+    state.salt = '';
     if (!keepPass) { setPass(''); }
     keyCache = null;
     blobKeyCache = null;
@@ -377,7 +413,7 @@
     var ctl = typeof AbortController !== 'undefined' ? new AbortController() : null;
     var timer = ctl ? setTimeout(function () { ctl.abort(); }, ms) : null;
     var fetchOpts = { method: method, headers: headers, body: payload, signal: ctl ? ctl.signal : undefined };
-    if (opts.keepalive === true && (!payload || payload.length < KEEPALIVE_MAX_BYTES)) {
+    if (opts.keepalive === true && (!payload || utf8Len(payload) < KEEPALIVE_MAX_BYTES)) {
       fetchOpts.keepalive = true;
     }
     return fetch(url, fetchOpts)
@@ -394,8 +430,9 @@
       })
       .catch(function (err) {
         if (timer) { clearTimeout(timer); }
-        var e = new Error('网络不通（' + (err && err.message ? err.message : '未知') + '）');
-        e.code = 'NETWORK';
+        var isTimeout = !!(err && err.name === 'AbortError');
+        var e = new Error(isTimeout ? '请求超时，请检查网络' : ('网络不通（' + (err && err.message ? err.message : '未知') + '）'));
+        e.code = isTimeout ? 'TIMEOUT' : 'NETWORK';
         throw e;
       });
   }
@@ -411,6 +448,21 @@
       e2.code = 'TOO_LARGE';
       return e2;
     }
+    if (res.status === 409) {
+      var e4 = new Error('云端版本冲突（409），请稍后重试');
+      e4.code = 'CONFLICT';
+      return e4;
+    }
+    if (res.status === 428) {
+      var e5 = new Error('请求缺少版本校验头（428）');
+      e5.code = 'PRECONDITION';
+      return e5;
+    }
+    if (res.status === 400) {
+      var e6 = new Error('请求格式错误（400' + (res.json && res.json.error ? '：' + res.json.error : '') + '）');
+      e6.code = 'BAD_REQUEST';
+      return e6;
+    }
     var e3 = new Error('服务器返回 ' + res.status + (res.json && res.json.error ? '（' + res.json.error + '）' : ''));
     e3.code = 'SERVER';
     return e3;
@@ -419,11 +471,21 @@
   /* ─────────────── 同步主体 ─────────────── */
 
   function begin(kind, onProgress, opts) {
+    var reqOv = !!(opts && opts.overwriteSettings);
+    var reqAuto = !!(opts && opts.auto);
+    if (busy) {
+      if (reqAuto || (busyMeta && busyMeta.kind === kind && busyMeta.overwriteSettings === reqOv)) {
+        return busy;
+      }
+      var eBusy = new Error('另一项同步正在进行中，请稍候重试');
+      eBusy.code = 'BUSY';
+      return Promise.reject(eBusy);
+    }
     if (typeof onProgress === 'function') { progressCb = onProgress; }
-    if (busy) { return busy; }
+    busyMeta = { kind: kind, overwriteSettings: reqOv, auto: reqAuto };
     var chain = doSync(kind, opts);
-    busy = chain.then(function (v) { busy = null; progressCb = null; return v; },
-      function (e) { reportProgress(0, ''); busy = null; progressCb = null; throw e; });
+    busy = chain.then(function (v) { busy = null; busyMeta = null; progressCb = null; return v; },
+      function (e) { reportProgress(0, ''); busy = null; busyMeta = null; progressCb = null; throw e; });
     return busy;
   }
 
@@ -458,7 +520,7 @@
     emit('start', { kind: kind, auto: !!opts.auto });
 
     /* 路径 1：本地有改动且已知云端 rev > 0 → 乐观直推（1 RTT，省掉前置 GET + 解密；撞 409 再合并重推） */
-    if (kind === 'up' && curRev > 0 && hasLocalChange() && visionSafeForOptPush && (cfg.scope !== 'data' || run.cloudSettings !== undefined)) {
+    if (kind === 'up' && curRev > 0 && !scopeChanged && hasLocalChange() && visionSafeForOptPush && (cfg.scope !== 'data' || run.cloudSettings !== undefined)) {
       reportProgress(35, '快速上传…');
       return pushOnce(curRev, run.cloudSettings || null, {
         auto: !!opts.auto,
@@ -509,16 +571,15 @@
               ? AR.History.recordCheckpoint('云端覆盖前自动备份')
               : Promise.resolve();
             return recP.then(function () {
+              var svOv = stripVision(remoteState);
               applying = true;
               try {
-                AR.Store.replaceFromRemote(stripAndMergeVision(remoteState), { overwriteSettings: ovSettings });
+                AR.Store.replaceFromRemote(svOv.clean, { overwriteSettings: ovSettings });
               } finally {
                 applying = false;
               }
-              try {
-                if (AR.WidgetData && AR.WidgetData.sync) { AR.WidgetData.sync(true); }
-                if (AR.Panels && AR.Panels.syncWidgetAppearance) { AR.Panels.syncWidgetAppearance(); }
-              } catch (eW) { console.warn('widget sync after overwrite failed', eW); }
+              applyVisionFromSync(svOv.visionCfg);
+              refreshAfterApply();
               finish({
                 rev: rev, pulled: true, pushed: false, overwritten: true,
                 overwriteSettings: ovSettings, conflicts: 0, auto: false, genAtStart: saveGen
@@ -588,18 +649,16 @@
   /** 把远端状态合进本机（不推送） */
   function applyRemote(remoteState, rev) {
     /* v0.5.1「仅数据」范围：不把对方的个性化设置合进来 */
-    var cleanRemote = stripAndMergeVision(remoteState);
+    var sv = stripVision(remoteState);
     var opts = {
       mergeSettings: cfg.scope !== 'data',
       lastSyncAt: Number(run.lastSyncAt) || 0
     };
-    var plan = AR.Store.planMerge(cleanRemote, opts);
+    var plan = AR.Store.planMerge(sv.clean, opts);
     applying = true;
-    try { AR.Store.applyMerge(cleanRemote, opts); } finally { applying = false; }
-    try {
-      if (AR.WidgetData && AR.WidgetData.sync) { AR.WidgetData.sync(true); }
-      if (AR.Panels && AR.Panels.syncWidgetAppearance) { AR.Panels.syncWidgetAppearance(); }
-    } catch (eW) { console.warn('widget sync after pull failed', eW); }
+    try { AR.Store.applyMerge(sv.clean, opts); } finally { applying = false; }
+    applyVisionFromSync(sv.visionCfg);
+    refreshAfterApply();
     return Promise.resolve({
       conflicts: (plan.conflicts || []).length,
       added: (plan.additions || []).length,
@@ -625,6 +684,10 @@
         delete payload.device;          // 设备名是本机属性，不该互相覆盖（合并时本来也会忽略）
         delete payload.exportedAt;
         /* v0.5.1「仅数据」范围：设置不上传（每台设备各自保留） */
+        var nextCloudSettings = null;
+        var nextCloudSettingsMeta = null;
+        var nextCloudVisionCfg = run.cloudVisionCfg;
+        var hasNextCloudVisionCfg = false;
         if (cfg.scope === 'data') {
           /**
            * v0.5.2：本机设置永远不上传；但也不能顺手把**云端原有的那份**抹掉 ——
@@ -634,16 +697,19 @@
            */
           payload.settings = keepSettings ? cloneJSON(keepSettings) : {};
           payload.settingsMeta = keepSettingsMeta ? cloneJSON(keepSettingsMeta) : {};
+          nextCloudSettings = payload.settings;
+          nextCloudSettingsMeta = payload.settingsMeta;
         } else {
-          run.cloudSettings = cloneJSON(payload.settings || {});
-          run.cloudSettingsMeta = cloneJSON(payload.settingsMeta || {});
+          nextCloudSettings = cloneJSON(payload.settings || {});
+          nextCloudSettingsMeta = cloneJSON(payload.settingsMeta || {});
         }
         var clearCloudVision = false;
         if (AR.Vision && AR.Vision.exportForSync) {
           var vEx = AR.Vision.exportForSync();
           if (vEx) {
             payload._visionCfg = vEx;
-            run.cloudVisionCfg = cloneJSON(vEx);
+            nextCloudVisionCfg = cloneJSON(vEx);
+            hasNextCloudVisionCfg = true;
           } else if (AR.Vision.shouldClearCloud && AR.Vision.shouldClearCloud()) {
             clearCloudVision = true;
           } else if (run.cloudVisionCfg) {
@@ -654,8 +720,9 @@
         }
         return encryptState(key, payload, matchRev + 1).then(function (env) {
           var envelope = JSON.stringify(env);
-          if (envelope.length > MAX_ENVELOPE) {
-            var e = new Error('数据太大（' + Math.round(envelope.length / 1024) + ' KB），超过上限');
+          var envBytes = utf8Len(envelope);
+          if (envBytes > MAX_ENVELOPE) {
+            var e = new Error('数据太大（' + Math.round(envBytes / 1024) + ' KB），超过上限');
             e.code = 'TOO_LARGE';
             throw e;
           }
@@ -666,12 +733,12 @@
                 if (AR.Vision && AR.Vision.clearCloudPendingFlag) {
                   try { AR.Vision.clearCloudPendingFlag(); } catch (eCl) { }
                 }
+              } else if (hasNextCloudVisionCfg) {
+                run.cloudVisionCfg = nextCloudVisionCfg;
               }
-              if (cfg.scope === 'data') {
-                run.cloudSettings = keepSettings ? cloneJSON(keepSettings) : {};
-                run.cloudSettingsMeta = keepSettingsMeta ? cloneJSON(keepSettingsMeta) : {};
-              }
-              return { rev: Number((res.json || {}).rev) || (matchRev + 1), bytes: envelope.length };
+              run.cloudSettings = nextCloudSettings ? cloneJSON(nextCloudSettings) : {};
+              run.cloudSettingsMeta = nextCloudSettingsMeta ? cloneJSON(nextCloudSettingsMeta) : {};
+              return { rev: Number((res.json || {}).rev) || (matchRev + 1), bytes: envBytes };
             }
             if (res.status === 409 && attempt < PUSH_RETRIES) {
               var cur = res.json || {};
@@ -687,6 +754,8 @@
                     keepSettingsMeta = remoteState.settingsMeta || null;
                   }
                   return applyRemote(remoteState, serverRev).then(function (r) {
+                    run.lastRev = serverRev;
+                    writeJSON(RUN_KEY, run);
                     totalConflicts += (r.conflicts || 0);
                     emit('conflict-retry', { attempt: attempt, rev: serverRev, conflicts: r.conflicts });
                     return step(serverRev);
@@ -762,6 +831,7 @@
       syncConfigEnabled: cfg.syncConfigEnabled !== false,
       syncWhisperEnabled: cfg.syncWhisperEnabled !== false,
       syncWhisperMedia: cfg.syncWhisperMedia !== false,
+      syncPocketEnabled: cfg.syncPocketEnabled !== false,
       baseUrl: cfg.baseUrl || '', autoMode: cfg.autoMode || 'open', autoMin: cfg.autoMin || 0,
       rememberPass: cfg.rememberPass !== false,
       lastRev: Number(run.lastRev) || 0, lastSyncAt: Number(run.lastSyncAt) || 0,
@@ -798,7 +868,11 @@
      * 数据指纹一变（加课 / 打勾 / 日程 / 任务）照常同步。
      */
     if (cfg.scope === 'data' && !dataChangedSinceLastSync()) {
-      if (run.dirty) { run.dirty = false; writeJSON(RUN_KEY, run); }
+      if (run.dirty && !visionClearPending()) { run.dirty = false; writeJSON(RUN_KEY, run); }
+      return;
+    }
+    var curContentSig = localContentSig();
+    if (cfg.scope !== 'data' && run.contentSig && curContentSig && curContentSig === run.contentSig && !visionClearPending() && !visionNeedsPull()) {
       return;
     }
     run.dirty = true;
@@ -890,11 +964,18 @@
       return ensureKey(parsed).then(function (key) {
         return decryptEnvelope(key, parsed).then(function (remoteState) {
           /* v0.5.2：回滚也要遵守同步范围 —— 仅数据模式下别把旧设置合进来 */
-          var cleanRemote = stripAndMergeVision(remoteState);
+          var svRev = stripVision(remoteState);
           var opts = { preferIncoming: true, mergeSettings: cfg.scope !== 'data' };
-          var plan = AR.Store.planMerge(cleanRemote, opts);
+          var plan = AR.Store.planMerge(svRev.clean, opts);
           applying = true;
-          try { AR.Store.applyMerge(cleanRemote, opts); } finally { applying = false; }
+          try { AR.Store.applyMerge(svRev.clean, opts); } finally { applying = false; }
+          applyVisionFromSync(svRev.visionCfg);
+          refreshAfterApply();
+          run.dirty = true;
+          writeJSON(RUN_KEY, run);
+          if (isConfigSyncEnabled() && (cfg.autoMode || 'open') !== 'off') {
+            scheduleDebouncedPush();
+          }
           return {
             rev: Number(rev), conflicts: (plan.conflicts || []).length,
             added: (plan.additions || []).length, updated: (plan.updates || []).length
@@ -940,11 +1021,11 @@
   function blobDeriveKey(ns, saltB64) {
     var pass = getPass();
     if (!pass) { return Promise.reject(new Error('还没设置同步口令')); }
-    if (blobKeyCache && blobKeyCache.pass === pass && blobKeyCache.salt === saltB64 && blobKeyCache.iter === ITER) {
+    if (blobKeyCache && blobKeyCache.ns === ns && blobKeyCache.pass === pass && blobKeyCache.salt === saltB64 && blobKeyCache.iter === ITER) {
       return Promise.resolve(blobKeyCache.key);
     }
     return deriveKey(pass, b64ToBytes(saltB64), ITER).then(function (key) {
-      blobKeyCache = { pass: pass, salt: saltB64, iter: ITER, key: key };
+      blobKeyCache = { ns: ns, pass: pass, salt: saltB64, iter: ITER, key: key };
       return key;
     });
   }
@@ -999,7 +1080,8 @@
       if (!env) { return { rev: Number(res.json && res.json.rev) || 0, data: null }; }
       var parsed = parseEnv(env);
       return blobDecrypt(ns, parsed).then(function (data) {
-        return { rev: Number(parsed.rev) || 0, data: data };
+        var outerRev = Number(res.json && res.json.rev);
+        return { rev: (isFinite(outerRev) && outerRev >= 0) ? outerRev : (Number(parsed.rev) || 0), data: data };
       });
     });
   }
@@ -1114,7 +1196,7 @@
             ct: bytesToB64(new Uint8Array(ctBuf))
           };
           var envelope = JSON.stringify(env);
-          if (envelope.length > MEDIA_MAX_ENVELOPE) {
+          if (utf8Len(envelope) > MEDIA_MAX_ENVELOPE) {
             var eToo = new Error('压缩后图片仍过大，无法上传');
             eToo.code = 'TOO_LARGE';
             throw eToo;

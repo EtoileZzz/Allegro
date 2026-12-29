@@ -17,11 +17,38 @@
 
   function pad(n) { return n < 10 ? ('0' + n) : String(n); }
   function dateKey(d) { return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()); }
+  function escHtml(s) {
+    return String(s == null ? '' : s)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+  function parseTimeMin(s) {
+    var m = /^(\d{1,2}):(\d{1,2})$/.exec(String(s || '').trim());
+    if (!m) { return -1; }
+    var h = parseInt(m[1], 10);
+    var mn = parseInt(m[2], 10);
+    if (h < 0 || h > 23 || mn < 0 || mn > 59) { return -1; }
+    return h * 60 + mn;
+  }
+  function clampDateKey(k, minK, maxK) {
+    if (!k) { return k; }
+    if (minK && maxK && minK > maxK) { return k; }
+    if (minK && k < minK) { return minK; }
+    if (maxK && k > maxK) { return maxK; }
+    return k;
+  }
   function parseKey(k) {
     var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(k || '').trim());
     if (!m) { return null; }
-    var d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
-    return isNaN(d.getTime()) ? null : d;
+    var y = Number(m[1]), mo = Number(m[2]), dy = Number(m[3]);
+    if (mo < 1 || mo > 12 || dy < 1 || dy > 31) { return null; }
+    var d = new Date(y, mo - 1, dy);
+    if (isNaN(d.getTime())) { return null; }
+    if (d.getFullYear() !== y || d.getMonth() !== (mo - 1) || d.getDate() !== dy) { return null; }
+    return d;
   }
   function mondayOf(d) {
     var c = new Date(d.getFullYear(), d.getMonth(), d.getDate());
@@ -38,8 +65,9 @@
     try {
       var sem = (AR.Store && AR.Store.currentSemester) ? AR.Store.currentSemester() : null;
       var maxW = (sem && sem.weekCount) ? Number(sem.weekCount) : 25;
+      if (!isFinite(maxW) || maxW <= 0) { maxW = 25; }
       var wn = AR.Schedule.weekNumber(monDate);
-      return (wn >= 1 && wn <= Math.max(25, maxW)) ? ('W' + wn) : '';
+      return (wn >= 1 && wn <= maxW) ? ('W' + wn) : '';
     } catch (e) { return ''; }
   }
   function fireInputChange(el) {
@@ -406,7 +434,9 @@
 
   function confirmTime() {
     var out = pad(tpState.h) + ':' + pad(tpState.m);
-    if (tpState.maxHM && out > tpState.maxHM) {
+    var outMin = tpState.h * 60 + tpState.m;
+    var maxMin = tpState.maxHM ? parseTimeMin(tpState.maxHM) : -1;
+    if (maxMin >= 0 && outMin > maxMin) {
       if (window.AR && AR.UI && AR.UI.toast) { AR.UI.toast('不能晚于当前时间'); }
       return;
     }
@@ -524,6 +554,7 @@
         if (myKeyHandler) { document.removeEventListener('keydown', myKeyHandler, true); }
         if (tpRefs === built.refs) {
           tpState.open = false;
+          tpState.onConfirm = null;
           tpHandle = null;
           tpRefs = null;
           tpKeyHandler = null;
@@ -543,7 +574,7 @@
      2. 日期选择器（毛玻璃月历 + 学期周次 + 长按拖动框选 · 走 AR.UI.openModal）
      ══════════════════════════════════════════════════════════════ */
   var dpHandle = null, dpRefs = null, dpKeyHandler = null;
-  var dpHoldTimer = null, dpDragging = false, dpAnchor = '', dpDownPt = null, dpSuppressClick = false;
+  var dpHoldTimer = null, dpAnimTimer = null, dpDragging = false, dpAnchor = '', dpDownPt = null, dpSuppressClick = false;
   var dpState = {
     open: false, viewY: 2026, viewM: 0, sel: '', min: '', max: '', mode: 'cal',
     rangeEditable: false, rangeTouched: false, draftStart: '', draftEnd: '',
@@ -552,6 +583,9 @@
 
   function clearDpHold() {
     if (dpHoldTimer) { clearTimeout(dpHoldTimer); dpHoldTimer = null; }
+  }
+  function clearDpAnim() {
+    if (dpAnimTimer) { clearTimeout(dpAnimTimer); dpAnimTimer = null; }
   }
   function endDpDrag() {
     clearDpHold();
@@ -787,9 +821,12 @@
       applyDpClasses(dpDragging ? dpAnchor : '');
     }
 
+    clearDpAnim();
     if (animDir) {
+      curRefs.grid.classList.remove('slide-l', 'slide-r');
       curRefs.grid.classList.add(animDir > 0 ? 'slide-l' : 'slide-r');
-      setTimeout(function () {
+      dpAnimTimer = setTimeout(function () {
+        dpAnimTimer = null;
         fill();
         if (curRefs && curRefs.grid) { curRefs.grid.classList.remove('slide-l', 'slide-r'); }
       }, 90);
@@ -806,10 +843,17 @@
   }
 
   function confirmDate() {
-    var rng = (dpState.rangeTouched && dpState.draftStart)
-      ? { start: dpState.draftStart, end: (dpState.draftEnd > dpState.draftStart ? dpState.draftEnd : '') }
-      : null;
     var val = dpState.sel;
+    if ((dpState.min && val && val < dpState.min) || (dpState.max && val && val > dpState.max)) {
+      if (window.AR && AR.UI && AR.UI.toast) { AR.UI.toast('所选日期超出可选范围'); }
+      return;
+    }
+    var rng = null;
+    if (dpState.rangeTouched && dpState.draftStart) {
+      var rStart = clampDateKey(dpState.draftStart, dpState.min, dpState.max);
+      var rEndRaw = dpState.draftEnd > dpState.draftStart ? clampDateKey(dpState.draftEnd, dpState.min, dpState.max) : '';
+      rng = { start: rStart, end: (rEndRaw && rEndRaw > rStart) ? rEndRaw : '' };
+    }
     var cb = dpState.onConfirm;
     closeDate();
     haptic('medium', false);
@@ -823,12 +867,16 @@
     if (dpState.open) { closeDate(); }
 
     var todayK = dateKey(new Date());
-    var init = parseKey(opts.value) || parseKey(todayK);
+    var minK = parseKey(opts.min) ? String(opts.min).trim() : '';
+    var maxK = parseKey(opts.max) ? String(opts.max).trim() : '';
+    var rawVal = parseKey(opts.value) ? String(opts.value).trim() : todayK;
+    var clampedVal = clampDateKey(rawVal, minK, maxK);
+    var init = parseKey(clampedVal) || parseKey(todayK);
     dpState.viewY = init.getFullYear();
     dpState.viewM = init.getMonth();
-    dpState.sel = parseKey(opts.value) ? opts.value : todayK;
-    dpState.min = opts.min || '';
-    dpState.max = opts.max || '';
+    dpState.sel = clampedVal;
+    dpState.min = minK;
+    dpState.max = maxK;
     dpState.mode = 'cal';
     dpState.rangeEditable = !!opts.rangeEditable;
     dpState.rangeTouched = false;
@@ -880,7 +928,12 @@
       }
       if (k === 'PageUp' || k === 'PageDown') {
         e.preventDefault(); e.stopPropagation();
-        shiftMonth(k === 'PageDown' ? 1 : -1);
+        if (dpState.mode === 'ym') {
+          dpState.viewY += (k === 'PageDown' ? 1 : -1);
+          renderDate(0);
+        } else {
+          shiftMonth(k === 'PageDown' ? 1 : -1);
+        }
         return;
       }
       if (dpState.mode === 'cal' && (k === 'ArrowLeft' || k === 'ArrowRight' || k === 'ArrowUp' || k === 'ArrowDown')) {
@@ -914,8 +967,10 @@
       onDismiss: function () {
         if (myKeyHandler) { document.removeEventListener('keydown', myKeyHandler, true); }
         if (dpRefs === built.refs) {
+          clearDpAnim();
           endDpDrag();
           dpState.open = false;
+          dpState.onConfirm = null;
           dpHandle = null;
           dpRefs = null;
           dpKeyHandler = null;
@@ -936,9 +991,12 @@
      ══════════════════════════════════════════════════════════════ */
   function findPeerInput(input, peerId) {
     if (!peerId) { return null; }
-    var scope = input.closest ? (input.closest('.modal-card, .lt-edit, .card, .sheet, form') || document) : document;
-    var found = scope.querySelector ? scope.querySelector('#' + peerId) : null;
-    return found || document.getElementById(peerId);
+    var scope = input.closest ? input.closest('.modal-card, .lt-edit, .card, .sheet, form, #view-import') : null;
+    if (scope && scope.querySelector) {
+      var safeId = String(peerId).replace(/[^A-Za-z0-9_-]/g, '');
+      return safeId ? scope.querySelector('#' + safeId) : null;
+    }
+    return document.getElementById(peerId);
   }
 
   function syncTrigger(input) {
@@ -950,7 +1008,7 @@
     var allowClear = input.getAttribute('data-dt-clear') === '1' || input.getAttribute('data-dt-clear') === 'true';
     trig.classList.toggle('empty', !v);
     trig.innerHTML = (isTime ? CLOCK_SVG : CAL_SVG)
-      + '<span class="dt-trig-val">' + (v ? v.replace(/</g, '&lt;') : ph.replace(/</g, '&lt;')) + '</span>'
+      + '<span class="dt-trig-val">' + escHtml(v ? v : ph) + '</span>'
       + (allowClear && v ? '<span class="dt-trig-x" data-dt-x="1" aria-label="清除">×</span>' : '');
   }
 
@@ -1052,7 +1110,13 @@
         if (!mm) { return; }
         e.preventDefault();
         var tot = parseInt(mm[1], 10) * 60 + parseInt(mm[2], 10) + (e.deltaY < 0 ? 5 : -5);
-        tot = (tot % 1440 + 1440) % 1440;
+        var maxAttr = input.getAttribute('max') || '';
+        var maxMin = maxAttr ? parseTimeMin(maxAttr) : -1;
+        if (maxMin >= 0) {
+          tot = Math.max(0, Math.min(maxMin, tot));
+        } else {
+          tot = (tot % 1440 + 1440) % 1440;
+        }
         input.value = pad(Math.floor(tot / 60)) + ':' + pad(tot % 60);
         syncTrigger(input);
         fireInputChange(input);

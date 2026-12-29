@@ -29,6 +29,7 @@ var AR = window.AR || (window.AR = {});
       if (msg.replyTo && pending[msg.replyTo]) {
         var p = pending[msg.replyTo];
         delete pending[msg.replyTo];
+        if (p.tid) { clearTimeout(p.tid); p.tid = null; }
         if (msg.error) { p.reject(new Error(msg.error)); } else { p.resolve(msg.result); }
         return;
       }
@@ -44,6 +45,9 @@ var AR = window.AR || (window.AR = {});
     else if (msg.event === 'back' && AR.onBack) { AR.onBack(); }
     else if (msg.event === 'resize' && AR.onResize) { AR.onResize(); }
     else if (msg.event === 'theme' && AR.onSystemTheme) { AR.onSystemTheme(msg.dark); }
+    else if (msg.event === 'openView' && AR.onOpenView) { AR.onOpenView(msg.view); }
+    else if (msg.event === 'openReminderTarget' && AR.onOpenReminderTarget) { AR.onOpenReminderTarget(msg.target); }
+    else if (msg.event === 'resume' && AR.onResume) { AR.onResume(); }
   }
 
   /** 统一调用入口 */
@@ -64,16 +68,18 @@ var AR = window.AR || (window.AR = {});
     if (hasWebView2) {
       var id = 'c' + (++seq);
       return new Promise(function (resolve, reject) {
-        pending[id] = { resolve: resolve, reject: reject };
+        var entry = { resolve: resolve, reject: reject, tid: null };
+        pending[id] = entry;
+        entry.tid = setTimeout(function () {
+          if (pending[id]) { delete pending[id]; resolve(null); }
+        }, waitMs);
         try {
           window.chrome.webview.postMessage(JSON.stringify({ id: id, method: method, args: args }));
         } catch (e) {
+          clearTimeout(entry.tid);
           delete pending[id];
           reject(e);
         }
-        setTimeout(function () {
-          if (pending[id]) { delete pending[id]; resolve(null); }
-        }, waitMs);
       });
     }
     return Promise.resolve(null);
@@ -117,7 +123,7 @@ var AR = window.AR || (window.AR = {});
     } else if (st.enabled && hasWebView2) {
       if (PLATFORM === 'macos') {
         call('vibrate', [kind, lv]);
-      } else if (kind === 'tap' || kind === 'check' || kind === 'medium' || kind === 'heavy' || kind === 'warn') {
+      } else if (kind === 'warn') {
         call('beep', [kind]);
       }
     }
@@ -139,21 +145,28 @@ var AR = window.AR || (window.AR = {});
 
   function copy(text) {
     if (hasAndroid || hasWebView2) {
-      call('copy', [text]).then(function () {
-        if (AR.UI && AR.UI.toast) { AR.UI.toast('已复制'); }
+      call('copy', [text]).then(function (res) {
+        var failed = (hasWebView2 && res === null) || (typeof res === 'string' && res.indexOf('error:') === 0);
+        if (AR.UI && AR.UI.toast) { AR.UI.toast(failed ? '复制失败' : '已复制'); }
+      }, function () {
+        if (AR.UI && AR.UI.toast) { AR.UI.toast('复制失败'); }
       });
       return;
     }
     // 浏览器兜底
     try {
       if (navigator.clipboard && navigator.clipboard.writeText) {
-        navigator.clipboard.writeText(text);
+        navigator.clipboard.writeText(text).then(function () {
+          if (AR.UI && AR.UI.toast) { AR.UI.toast('已复制'); }
+        }, function () {
+          if (AR.UI && AR.UI.toast) { AR.UI.toast('复制失败'); }
+        });
       } else {
         var ta = document.createElement('textarea');
         ta.value = text; document.body.appendChild(ta); ta.select();
-        document.execCommand('copy'); document.body.removeChild(ta);
+        var ok = document.execCommand('copy'); document.body.removeChild(ta);
+        if (AR.UI && AR.UI.toast) { AR.UI.toast(ok ? '已复制' : '复制失败'); }
       }
-      if (AR.UI && AR.UI.toast) { AR.UI.toast('已复制'); }
     } catch (e) {
       if (AR.UI && AR.UI.toast) { AR.UI.toast('复制失败'); }
     }
@@ -197,7 +210,7 @@ var AR = window.AR || (window.AR = {});
           if (AR.UI && AR.UI.toast) { AR.UI.toast(res); }
         } else if (hasAndroid && AR.UI && AR.UI.toast) {
           var isCfg = !title || String(title).indexOf('配置') >= 0;
-          AR.UI.toast(isCfg ? '选微信就能把配置文件发出去' : '已存到「下载 / Allegro」并拉起分享');
+          AR.UI.toast(isCfg ? '正在准备配置文件并拉起分享…' : '正在准备文件并拉起分享…');
         }
         return res;
       });
@@ -331,6 +344,11 @@ var AR = window.AR || (window.AR = {});
         }
         var SLICE = 256 * 1024;
         var offset = 0;
+        function abortDraft() {
+          if (hasWebView2 && tok) {
+            try { call('abortBinaryFile', [tok], 5000); } catch (eA) { }
+          }
+        }
         function pushNext() {
           if (offset >= u8.length) {
             return call('finishBinaryFile', [tok, actMode], 20000);
@@ -339,8 +357,14 @@ var AR = window.AR || (window.AR = {});
           var b64 = u8ToB64(u8.subarray(offset, end));
           offset = end;
           return call('writeBinaryChunk', [tok, b64], 15000).then(function (ok) {
-            if (ok === false || ok === 'error') { throw new Error('写入失败'); }
+            if (ok === false || ok === null || ok === 'error' || (typeof ok === 'string' && ok.indexOf('error:') === 0)) {
+              abortDraft();
+              throw new Error('写入失败');
+            }
             return pushNext();
+          }, function (err) {
+            abortDraft();
+            throw err;
           });
         }
         return pushNext();
@@ -408,7 +432,12 @@ var AR = window.AR || (window.AR = {});
       if (typeof raw === 'string' && raw.charAt(0) === '{') {
         try { return JSON.parse(raw); } catch (e) { }
       }
+      if (raw === null || raw === undefined || raw === '' || (typeof raw === 'string' && raw.indexOf('error:') === 0)) {
+        return { ok: false, count: 0, error: (raw === null || raw === undefined || raw === '') ? 'bridge unavailable or timeout' : String(raw) };
+      }
       return { ok: true, count: 1, error: '' };
+    }, function (err) {
+      return { ok: false, count: 0, error: (err && err.message) || String(err) };
     });
   }
   function setWidgetAppearance(accentHex, themeMode, customTab) {
@@ -427,10 +456,12 @@ var AR = window.AR || (window.AR = {});
     if (!hasWebView2 || PLATFORM !== 'windows') { return Promise.resolve(false); }
     var str = typeof cfg === 'string' ? cfg : JSON.stringify(cfg || {});
     return call('setWinWidgetConfig', [str]).then(function (raw) {
+      if (raw === null || raw === undefined || raw === '' || raw === false) { return false; }
+      if (typeof raw === 'string' && raw.indexOf('error:') === 0) { return false; }
       if (typeof raw === 'string' && raw.charAt(0) === '{') {
-        try { return JSON.parse(raw); } catch (e) { }
+        try { return JSON.parse(raw); } catch (e) { return false; }
       }
-      return raw || true;
+      return raw;
     }, function () { return false; });
   }
   function getWinWidgetConfig() {
@@ -450,7 +481,7 @@ var AR = window.AR || (window.AR = {});
      scheduleReminders 会**先取消全部再重排**，所以调用方不需要算差量，
      整批重发即可。json 是数组，元素 { id, atMs, title, text }，
      atMs 是"提醒触发时刻"的 Unix 毫秒（不是上课时刻）。
-     其它平台没有实现，返回 rejected，调用方应只在 hasAndroid 时用。 */
+     其它平台没有实现，返回 Promise.resolve(null)，调用方应按平台能力判断。 */
   function scheduleReminders(json) {
     return call('scheduleReminders', [String(json || '[]')]);
   }
@@ -523,11 +554,15 @@ var AR = window.AR || (window.AR = {});
     return Promise.resolve(false);
   }
   function onBiometricReady(fn) {
-    if (typeof fn !== 'function') { return; }
+    if (typeof fn !== 'function') { return function () { }; }
     bioListeners.push(fn);
     if (cachedBioChecked) {
       setTimeout(function () { try { fn(cachedBioAvail); } catch (e) { } }, 0);
     }
+    return function () {
+      var idx = bioListeners.indexOf(fn);
+      if (idx >= 0) { bioListeners.splice(idx, 1); }
+    };
   }
   if (hasWebView2) {
     call('platform', []).then(function (p) {

@@ -36,8 +36,10 @@
   var RECENT_COPY_KEY = 'allegro.reminders.recentCopy.v1';
   var LAST_SCHED_KEY = 'allegro.reminders.lastsched.v1';
   var AI_CACHE_KEY = 'allegro.reminders.aiCache.v1';
+  var ALLDAY_SLOT_KEY = 'allegro.reminders.alldaySlot.v1';
   var AI_CACHE_MAX_AGE_MS = 24 * 3600 * 1000;
   var AI_FAIL_COOLDOWN_MS = 120 * 1000;
+  var transientTestEntry = null;
 
   var timer = null;
   var aiTimer = null;
@@ -440,6 +442,58 @@
     };
   }
 
+  function loadAllDaySlots(todayKey) {
+    var o = loadJson(ALLDAY_SLOT_KEY, {});
+    var out = {};
+    if (!o || typeof o !== 'object') { return out; }
+    for (var k in o) {
+      if (!Object.prototype.hasOwnProperty.call(o, k)) { continue; }
+      if (!todayKey || k.slice(-todayKey.length - 1) === (':' + todayKey)) {
+        out[k] = Number(o[k]) || 0;
+      }
+    }
+    return out;
+  }
+  function saveAllDaySlots(o) { saveJson(ALLDAY_SLOT_KEY, o); }
+
+  function scopedEvents() {
+    var st = null;
+    try { st = AR.Store.get ? AR.Store.get() : null; } catch (e) { return []; }
+    var list = (st && Array.isArray(st.events)) ? st.events : [];
+    var isoOn = false;
+    var curSid = '';
+    var demoMap = {};
+    var inDemo = false;
+    try {
+      isoOn = !!(AR.Store.semesterIsolationSettings && AR.Store.semesterIsolationSettings().events);
+      demoMap = (AR.Store.demoSemesterIds ? AR.Store.demoSemesterIds() : {}) || {};
+      if (AR.Store.currentSemester) {
+        var cur = AR.Store.currentSemester();
+        curSid = cur ? String(cur.id || '') : '';
+      }
+      inDemo = !!(curSid && demoMap[curSid]);
+    } catch (e2) { isoOn = false; curSid = ''; demoMap = {}; inDemo = false; }
+    var hasDemo = false;
+    for (var dk in demoMap) {
+      if (Object.prototype.hasOwnProperty.call(demoMap, dk)) { hasDemo = true; break; }
+    }
+    if (!inDemo && !hasDemo && (!isoOn || !curSid)) { return list; }
+    var out = [];
+    for (var i = 0; i < list.length; i++) {
+      var ev = list[i];
+      if (!ev) { continue; }
+      var evSid = ev.semesterId ? String(ev.semesterId) : '';
+      if (inDemo) {
+        if (!evSid || evSid !== curSid) { continue; }
+      } else {
+        if (ev.isDemo === true || (evSid && demoMap[evSid])) { continue; }
+        if (isoOn && curSid && evSid && evSid !== curSid) { continue; }
+      }
+      out.push(ev);
+    }
+    return out;
+  }
+
   function assignmentsFor(day) {
     var key = AR.Util.dateKey(day);
     var list = [];
@@ -449,13 +503,18 @@
       var a = list[i];
       if (!a || a.deletedAt || a.done) { continue; }
       var dk = String(a.date || '');
-      if (!dk || dk > key) { continue; }
       var due = a.due || a.dueDate || '';
-      var overdue = !!(due && due < key);
-      var dueToday = !!(due && due === key);
+      var hasDue = /^\d{4}-\d{2}-\d{2}$/.test(String(due));
+      if (!dk) {
+        if (!hasDue) { continue; }
+      } else if (dk > key && (!hasDue || due > key)) {
+        continue;
+      }
+      var overdue = !!(hasDue && due < key);
+      var dueToday = !!(hasDue && due === key);
       out.push({
-        id: a.id, text: a.text || '作业', day: dk,
-        courseId: a.courseId || '', dueDate: due,
+        id: a.id, text: a.text || '作业', day: dk || due,
+        courseId: a.courseId || '', dueDate: hasDue ? due : '',
         overdue: overdue, dueToday: dueToday,
         rank: overdue ? 0 : (dueToday ? 1 : (dk === key ? 2 : 3))
       });
@@ -509,9 +568,7 @@
 
   function dayEvents(day) {
     var key = AR.Util.dateKey(day);
-    var st = null;
-    try { st = AR.Store.get(); } catch (e) { return []; }
-    var list = (st && st.events) || [];
+    var list = scopedEvents();
     var out = [];
     for (var i = 0; i < list.length; i++) {
       var ev = list[i];
@@ -803,6 +860,16 @@
                 prevMerged.entry.title += ' [连堂]';
               }
             }
+            if (it.note && prevMerged.entry) {
+              var nextNote = clipTxt(it.note, 18);
+              if (nextNote && String(prevMerged.entry.text || '').indexOf(nextNote) < 0) {
+                prevMerged.entry.text += ' · 备注：' + nextNote;
+              }
+              var nextInlineNote = buildClassInlineNote(it);
+              if (nextInlineNote && String(prevMerged.entry._note || '').indexOf(nextInlineNote) < 0) {
+                prevMerged.entry._note = clipTxt((prevMerged.entry._note ? (prevMerged.entry._note + '；') : '') + nextInlineNote, 80);
+              }
+            }
             continue;
           }
 
@@ -852,13 +919,13 @@
 
     /* ①b 日程与考试独立提醒（考试/星标走 urgent 渠道 + 单条提前量覆盖 + 跨天 endDate） */
     if (anyEnabled() && sm.scopeEvent !== false && dl && dl.eventReminders !== false) {
-      var stEv = null;
-      try { stEv = AR.Store.get(); } catch (e) { stEv = null; }
-      var rawEvs = (stEv && stEv.events) || [];
+      var rawEvs = scopedEvents();
       var startDay = U.startOfDay(now);
       var endKey = U.dateKey(U.addDays(startDay, daysAhead));
       var startKey = U.dateKey(startDay);
       var todayBusy = null;
+      var allDaySlots = loadAllDaySlots(startKey);
+      var allDaySlotsDirty = false;
       for (var ei = 0; ei < rawEvs.length; ei++) {
         var ev = rawEvs[ei];
         if (!ev || ev.deletedAt || ev.archived || !ev.date) { continue; }
@@ -880,21 +947,30 @@
           if (curK > loopEndK) { break; }
           var evStartMs = ev.start ? msOf(loopDay, ev.start) : msOf(loopDay, '08:30');
           var evAt = ev.start ? (evStartMs - evLead * 60000) : evStartMs;
-          /* 当天全天日程过了 08:30（如午后新建/刷新），按半小时稳定槽位补进 nearItems 并优先避开忙时与 <30 分钟换场夹缝 */
+          /* 当天全天日程过了 08:30（如午后新建/刷新），按半小时稳定槽位补进 nearItems 并锚定当日槽位，避免每次 sync() 向后无限顺延 */
           if (!ev.start && curK === startKey && evAt <= floor) {
-            if (!todayBusy) { todayBusy = collectBusyIntervals(now, 24); }
-            var nowMinC = now.getHours() * 60 + now.getMinutes();
-            var slotMinC = Math.ceil((nowMinC + 15) / 30) * 30;
-            var catchMs = (slotMinC < 1440) ? msOf(loopDay, minToHm(slotMinC)) : 0;
+            var adKey = String(ev.id) + ':' + curK;
+            var savedSlot = Number(allDaySlots[adKey]) || 0;
             var dayEndMs = msOf(U.addDays(loopDay, 1), '00:00') - 1;
-            if (catchMs) {
-              var pickedMs = findComfortableSlot(catchMs, floor + 1, dayEndMs, dl, todayBusy, {
-                respectQuiet: !(pierceQuiet && isExamOrStar),
-                minGapMin: 30,
-                preferComfortable: true
-              });
-              if (pickedMs && U.dateKey(new Date(pickedMs)) === curK) {
-                evAt = pickedMs;
+            if (savedSlot > 0 && savedSlot <= dayEndMs && U.dateKey(new Date(savedSlot)) === curK
+                && savedSlot >= now.getTime() - 60000) {
+              evAt = savedSlot;
+            } else {
+              if (!todayBusy) { todayBusy = collectBusyIntervals(now, 24); }
+              var nowMinC = now.getHours() * 60 + now.getMinutes();
+              var slotMinC = Math.ceil((nowMinC + 15) / 30) * 30;
+              var catchMs = (slotMinC < 1440) ? msOf(loopDay, minToHm(slotMinC)) : 0;
+              if (catchMs) {
+                var pickedMs = findComfortableSlot(catchMs, floor + 1, dayEndMs, dl, todayBusy, {
+                  respectQuiet: !(pierceQuiet && isExamOrStar),
+                  minGapMin: 30,
+                  preferComfortable: true
+                });
+                if (pickedMs && U.dateKey(new Date(pickedMs)) === curK) {
+                  evAt = pickedMs;
+                  allDaySlots[adKey] = pickedMs;
+                  allDaySlotsDirty = true;
+                }
               }
             }
           }
@@ -939,6 +1015,7 @@
           spanGuard++;
         }
       }
+      if (allDaySlotsDirty) { saveAllDaySlots(allDaySlots); }
     }
 
     /* ②③④ 每日提醒：汇总 / 按类型 / 每条单独 */
@@ -1115,9 +1192,10 @@
       return Math.round((t - startDay.getTime()) / 86400000);
     }
 
-    if (sm.scopeEvent !== false && st && Array.isArray(st.events)) {
-      for (var i = 0; i < st.events.length; i++) {
-        var ev = st.events[i];
+    if (sm.scopeEvent !== false) {
+      var impEvs = scopedEvents();
+      for (var i = 0; i < impEvs.length; i++) {
+        var ev = impEvs[i];
         if (!ev || ev.deletedAt || ev.archived || !ev.date) { continue; }
         if (eventLeadEffective(ev) < 0) { continue; }
         var isImp = ev.star || ev.type === 'exam' || ev.type === 'quiz';
@@ -1400,9 +1478,7 @@
       if (hws[hi] && hws[hi].id != null) { hwMap[String(hws[hi].id)] = hws[hi]; }
     }
     var evMap = {};
-    var stEv = null;
-    try { stEv = AR.Store.get ? AR.Store.get() : null; } catch (e5) { stEv = null; }
-    var evs = (stEv && stEv.events) || [];
+    var evs = scopedEvents();
     for (var ei = 0; ei < evs.length; ei++) {
       if (evs[ei] && evs[ei].id != null) { evMap[String(evs[ei].id)] = evs[ei]; }
     }
@@ -1471,6 +1547,14 @@
       if (sm.scopeClass === false) { return true; }
       try {
         if (AR.Store.courseLeadMin && AR.Store.courseLeadMin(id) < 0) { return true; }
+        if (AR.Store.courseByIdAny) {
+          var cAny = AR.Store.courseByIdAny(id);
+          if (cAny && cAny.deletedAt) { return true; }
+        }
+        if (AR.Store.courseById && !AR.Store.courseById(id)) {
+          var aliveBySched = !!(ctx && ((ctx.nearClassKeys && ctx.nearClassKeys[sk]) || (ctx.localCourseIds && ctx.localCourseIds[String(id)])));
+          if (!aliveBySched) { return true; }
+        }
       } catch (e4) { }
       return false;
     }
@@ -1488,9 +1572,7 @@
       if (ctx && ctx.evMap) {
         ev = Object.prototype.hasOwnProperty.call(ctx.evMap, String(id)) ? ctx.evMap[String(id)] : null;
       } else {
-        var stEv = null;
-        try { stEv = AR.Store.get ? AR.Store.get() : null; } catch (e5) { stEv = null; }
-        var evs = (stEv && stEv.events) || [];
+        var evs = scopedEvents();
         for (var ei = 0; ei < evs.length; ei++) {
           if (evs[ei] && String(evs[ei].id) === String(id)) { ev = evs[ei]; break; }
         }
@@ -1501,6 +1583,23 @@
         return false;
       }
       return true;
+    }
+
+    /* 逾期汇总提醒：当前已无任何逾期项时立即停响 */
+    if (sk === 'overdue:summary' || sk.indexOf('overdue:') === 0) {
+      var hasOverNow = false;
+      if (ctx && typeof ctx.hasOverdue === 'boolean') {
+        hasOverNow = ctx.hasOverdue;
+      } else {
+        try {
+          var impCheck = upcomingImportant(refDate);
+          for (var oc = 0; oc < impCheck.length; oc++) {
+            if (impCheck[oc] && impCheck[oc].overdue) { hasOverNow = true; break; }
+          }
+          if (ctx) { ctx.hasOverdue = hasOverNow; }
+        } catch (eOv) { hasOverNow = true; }
+      }
+      if (!hasOverNow) { return true; }
     }
 
     return false;
@@ -1652,9 +1751,7 @@
     }
 
     if (sm.scopeEvent !== false) {
-      var st = null;
-      try { st = AR.Store.get ? AR.Store.get() : null; } catch (e2) { st = null; }
-      var rawEvs = (st && st.events) || [];
+      var rawEvs = scopedEvents();
       for (var ei = 0; ei < rawEvs.length; ei++) {
         var ev = rawEvs[ei];
         if (!ev || ev.deletedAt || ev.archived || !ev.date) { continue; }
@@ -1801,9 +1898,7 @@
     var maxMs = now.getTime() + (Number(nearHours) || 48) * 3600000;
     var days = Math.max(2, Math.ceil((Number(nearHours) || 48) / 24) + 1);
     var raw = [];
-    var st = null;
-    try { st = AR.Store.get ? AR.Store.get() : null; } catch (e) { st = null; }
-    var evs = (st && st.events) || [];
+    var evs = scopedEvents();
 
     /* 补扫前一天跨午夜单日日程在今日凌晨的占用段 */
     var prevDay = U.addDays(startDay, -1);
@@ -2376,9 +2471,7 @@
       }
     }
     if (sm.scopeEvent !== false) {
-      var stNow = null;
-      try { stNow = AR.Store.get ? AR.Store.get() : null; } catch (eN) { stNow = null; }
-      var evsNow = (stNow && stNow.events) || [];
+      var evsNow = scopedEvents();
       var prevDayNow = U.addDays(todayDay, -1);
       var prevKeyNow = U.dateKey(prevDayNow);
       for (var eiN = 0; eiN < evsNow.length; eiN++) {
@@ -2778,6 +2871,7 @@
         skippedSet: {},
         validLen: 0
       };
+      vctx.blockedCtx.nearClassKeys = vctx.nearClassKeys;
       var seenSk = vctx.seenSk;
       var skippedSet = vctx.skippedSet;
       var busyIvs = vctx.busyIvs;
@@ -2888,10 +2982,17 @@
           valid.sort(function (a, b) { return a.atMs - b.atMs; });
         }
         if (valid.length > 48) {
-          var chPri = { urgent: 0, class: 1, daily: 2 };
+          var priOf = function (x) {
+            if (!x) { return 9; }
+            if (x.channel === 'urgent') { return 0; }
+            if (x.channel === 'class') { return 1; }
+            var xsk = String(x.sourceKey || '');
+            if (isEventLikeItem(xsk, x.target) || xsk.indexOf('hw:') === 0) { return 2; }
+            return 3;
+          };
           valid.sort(function (a, b) {
-            var pa = (chPri[a.channel] !== undefined) ? chPri[a.channel] : 2;
-            var pb = (chPri[b.channel] !== undefined) ? chPri[b.channel] : 2;
+            var pa = priOf(a);
+            var pb = priOf(b);
             if (pa !== pb) { return pa - pb; }
             return a.atMs - b.atMs;
           });
@@ -2907,7 +3008,14 @@
         }
         var allSkipped = (!valid.length && Object.keys(skippedSet).length > 0);
         aiFailUntil = 0;
-        saveAiCache({ hash: built.hash, generatedAt: now.getTime(), horizonMs: maxMs, items: valid, allSkipped: allSkipped });
+        saveAiCache({
+          hash: built.hash,
+          generatedAt: now.getTime(),
+          horizonMs: maxMs,
+          items: valid,
+          allSkipped: allSkipped,
+          skippedKeys: Object.keys(skippedSet)
+        });
         pushNow(false);
         if (aiDirty) { aiDirty = false; scheduleAiRefreshIfNeeded(); }
         return { ok: true, count: valid.length, patchRounds: patchRoundsUsed, fallbackCount: fallbackCount, allSkipped: allSkipped };
@@ -2969,23 +3077,53 @@
         var aiOut = [];
         var aiSeen = {};
         var effBlockedCtx = buildBlockedCtx();
+        effBlockedCtx.nearClassKeys = {};
+        effBlockedCtx.localCourseIds = {};
+        var cacheSkipped = {};
+        if (Array.isArray(cache.skippedKeys)) {
+          for (var csi = 0; csi < cache.skippedKeys.length; csi++) {
+            cacheSkipped[String(cache.skippedKeys[csi])] = 1;
+          }
+        }
+        var localReqMap = {};
+        for (var lri = 0; lri < localList.length; lri++) {
+          var lrl = localList[lri];
+          if (lrl && lrl.channel === 'class') {
+            var lSk = lrl.sourceKey || lrl.id;
+            effBlockedCtx.nearClassKeys[lSk] = 1;
+            if (lrl.target && String(lrl.target).indexOf('course:') === 0) {
+              effBlockedCtx.localCourseIds[String(lrl.target).slice(7)] = 1;
+            }
+          }
+          if (lrl && isRequiredNearItem(lrl)) {
+            localReqMap[lrl.sourceKey || lrl.id] = lrl;
+          }
+        }
         for (var i = 0; i < cache.items.length; i++) {
           var ci = cache.items[i];
           if (ci && ci.atMs >= nowMs - 120000 && ci.atMs <= splitMs) {
             if (isItemBlockedNow(ci, ci.atMs, effBlockedCtx)) { continue; }
+            var ciSk = ci.sourceKey || ci.id;
+            var freshLocal = localReqMap[ciSk];
+            /* 若本地同一课程/定时日程已改期（eventStartMs 变化超过 2 分钟），丢弃陈旧 AI 条目改用本地最新时间 */
+            if (freshLocal && freshLocal.eventStartMs && ci.eventStartMs && Math.abs(freshLocal.eventStartMs - ci.eventStartMs) > 120000) {
+              continue;
+            }
             aiOut.push(ci);
-            aiSeen[ci.sourceKey || ci.id] = 1;
+            aiSeen[ciSk] = 1;
           }
         }
         if (aiOut.length || (cache.allSkipped && nowMs <= splitMs)) {
-          if (sm.mode === 'anchor') {
-            for (var ak = 0; ak < localList.length; ak++) {
-              var al = localList[ak];
-              var ask = al.sourceKey || al.id;
-              if ((al.channel === 'class' || al.channel === 'urgent') && al.atMs >= nowMs - 120000 && al.atMs <= splitMs && !aiSeen[ask]) {
-                aiOut.push(al);
-                aiSeen[ask] = 1;
-              }
+          /* 补齐缓存期内新增或改期的必保本地事项（class / urgent / event / hw），防止静默丢提醒 */
+          for (var ak = 0; ak < localList.length; ak++) {
+            var al = localList[ak];
+            var ask = al.sourceKey || al.id;
+            var needBackfill = (sm.mode === 'anchor')
+              ? (al.channel === 'class' || al.channel === 'urgent')
+              : isRequiredNearItem(al);
+            if (needBackfill && al.atMs >= nowMs - 120000 && al.atMs <= splitMs && !aiSeen[ask] && !cacheSkipped[ask]) {
+              aiOut.push(al);
+              aiSeen[ask] = 1;
             }
           }
           for (var j = 0; j < localList.length; j++) {
@@ -3066,6 +3204,35 @@
     };
   }
 
+  function javaHashCode(s) {
+    var str = String(s || '');
+    var h = 0;
+    for (var i = 0; i < str.length; i++) {
+      h = (((h << 5) - h) + str.charCodeAt(i)) | 0;
+    }
+    return h;
+  }
+
+  function dedupeAlarmIds(arr) {
+    var used = {};
+    for (var i = 0; i < arr.length; i++) {
+      var baseId = String(arr[i].id || ('reminder-' + arr[i].atMs)).trim();
+      if (!baseId) { baseId = 'reminder-' + arr[i].atMs; }
+      var cand = baseId;
+      var h = javaHashCode(cand);
+      var suffix = 2;
+      while (Object.prototype.hasOwnProperty.call(used, String(h))) {
+        cand = baseId + '#' + suffix;
+        h = javaHashCode(cand);
+        suffix++;
+        if (suffix > 100) { break; }
+      }
+      used[String(h)] = 1;
+      arr[i].id = cand;
+    }
+    return arr;
+  }
+
   function serializePayload(list) {
     var src = Array.isArray(list) ? list : [];
     var arr = [];
@@ -3073,6 +3240,7 @@
       var clean = stripPayloadItem(src[i]);
       if (clean) { arr.push(clean); }
     }
+    dedupeAlarmIds(arr);
     var json = JSON.stringify(arr);
     if (utf8ByteLen(json) <= MAX_PAYLOAD_BYTES) { return json; }
     var lo = 0, hi = arr.length, best = '[]';
@@ -3129,6 +3297,13 @@
     try {
       harvestDeliveredRecentCopy(Date.now());
       var list = effectiveList();
+      if (transientTestEntry && transientTestEntry.atMs > Date.now() + 1000) {
+        list = list.slice();
+        list.push(transientTestEntry);
+        list.sort(function (a, b) { return a.atMs - b.atMs; });
+      } else {
+        transientTestEntry = null;
+      }
       var payload = serializePayload(list);
       var p = AR.Bridge.scheduleReminders(payload);
       if (p && p.then) {
@@ -3166,6 +3341,44 @@
     if (immediate) { pushNow(explicit); }
     else { timer = setTimeout(function () { timer = null; pushNow(explicit); }, DEBOUNCE_MS); }
     scheduleAiRefreshIfNeeded();
+  }
+
+  function scheduleTestAlarm(delayMs) {
+    if (!AR.Bridge || !usesNativeScheduler() || !AR.Bridge.scheduleReminders) {
+      return Promise.resolve('unsupported');
+    }
+    var delay = Math.max(5000, Math.min(600000, Number(delayMs) || 10000));
+    var testAt = Date.now() + delay;
+    transientTestEntry = {
+      id: 'test-' + Date.now(),
+      atMs: testAt,
+      title: 'Allegro 测试闹钟',
+      text: Math.round(delay / 1000) + ' 秒前你点过测试',
+      channel: 'daily',
+      target: 'view:today'
+    };
+    try {
+      var list = effectiveList();
+      list = list.slice();
+      list.push(transientTestEntry);
+      list.sort(function (a, b) { return a.atMs - b.atMs; });
+      var payload = serializePayload(list);
+      return Promise.resolve(AR.Bridge.scheduleReminders(payload)).then(function (res) {
+        var r = (res == null ? 'null' : String(res));
+        lastResult = r;
+        lastResultAt = Date.now();
+        setTimeout(function () {
+          if (transientTestEntry && transientTestEntry.atMs <= Date.now()) { transientTestEntry = null; }
+        }, delay + 5000);
+        return r;
+      }, function (err) {
+        transientTestEntry = null;
+        return 'error: ' + (err && err.message ? err.message : String(err));
+      });
+    } catch (e) {
+      transientTestEntry = null;
+      return Promise.resolve('error: ' + (e && e.message ? e.message : String(e)));
+    }
   }
 
   function enable() {
@@ -3219,6 +3432,7 @@
       return same;
     },
     sync: sync,
+    scheduleTestAlarm: scheduleTestAlarm,
     enable: enable,
     cancel: cancel,
     MAX_DAILY_TIMES: MAX_DAILY_TIMES,

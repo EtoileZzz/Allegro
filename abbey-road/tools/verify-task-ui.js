@@ -28,7 +28,7 @@ function createDom() {
       tagName: String(tag || 'div').toUpperCase(),
       children: [], parent: null, attrs: {}, _classes: new Set(),
       style: {}, hidden: false, value: '', checked: false, listeners: {},
-      _text: '', disabled: false, title: '',
+      _text: '', disabled: false, title: '', dataset: {},
       get className() { return Array.from(this._classes).join(' '); },
       set className(v) { this._classes = new Set(String(v || '').split(/\s+/).filter(Boolean)); },
       get classList() {
@@ -65,6 +65,10 @@ function createDom() {
         if (k === 'class') { this.className = v; }
         if (k === 'id') { registry[String(v)] = this; }
         if (k === 'hidden') { this.hidden = true; }
+        if (k.indexOf('data-') === 0) {
+          const dk = k.slice(5).replace(/-([a-z])/g, (_, ch) => ch.toUpperCase());
+          this.dataset[dk] = String(v);
+        }
       },
       getAttribute(k) { return this.attrs[k] === undefined ? null : this.attrs[k]; },
       hasAttribute(k) { return this.attrs[k] !== undefined; },
@@ -110,6 +114,10 @@ function createDom() {
         if (k === 'hidden') { el.hidden = true; }
         if (k === 'checked') { el.checked = true; }
         if (k === 'value') { el.value = v; }
+        if (k.indexOf('data-') === 0) {
+          const dk = k.slice(5).replace(/-([a-z])/g, (_, ch) => ch.toUpperCase());
+          el.dataset[dk] = v;
+        }
       }
       const p = stack.length ? stack[stack.length - 1] : null;
       if (p) { p.children.push(el); el.parent = p; } else { out.push(el); el.parent = parent; }

@@ -37,7 +37,7 @@
     var idx = Number(lineIdx);
     if (isNaN(idx) || idx < 0 || idx >= lines.length) { return src; }
     var ln = lines[idx];
-    var m = /^(\s*[-*+]\s+)\[([ xX])\](\s+.*)$/.exec(ln);
+    var m = /^(\s*[-*+]\s+)\[([ xX])\](\s*.*)$/.exec(ln);
     if (!m) { return src; }
     var nextMark = (m[2].toLowerCase() === 'x') ? '[ ]' : '[x]';
     lines[idx] = m[1] + nextMark + m[3];
@@ -118,16 +118,38 @@
       try { ta.__mdEditorCleanup(); } catch (e0) { }
     }
 
-    var hist = [String(ta.value || '')];
+    var hist = [{
+      v: String(ta.value || ''),
+      s: typeof ta.selectionStart === 'number' ? ta.selectionStart : String(ta.value || '').length,
+      e: typeof ta.selectionEnd === 'number' ? ta.selectionEnd : String(ta.value || '').length
+    }];
     var hIdx = 0;
+    var composing = false;
 
     function pushHist(val) {
       var str = String(val == null ? '' : val);
-      if (hist[hIdx] === str) { return; }
+      var sPos = typeof ta.selectionStart === 'number' ? ta.selectionStart : str.length;
+      var ePos = typeof ta.selectionEnd === 'number' ? ta.selectionEnd : str.length;
+      if (hist[hIdx] && hist[hIdx].v === str) {
+        hist[hIdx].s = sPos;
+        hist[hIdx].e = ePos;
+        return;
+      }
       hist = hist.slice(0, hIdx + 1);
-      hist.push(str);
+      hist.push({ v: str, s: sPos, e: ePos });
       if (hist.length > 60) { hist.shift(); }
       hIdx = hist.length - 1;
+    }
+
+    function applyHistEntry(ent) {
+      if (!ent) { return; }
+      ta.value = ent.v;
+      try {
+        if (!ta.hidden) {
+          ta.focus();
+          ta.setSelectionRange(ent.s, ent.e);
+        }
+      } catch (err) { }
     }
 
     function autoGrow() {
@@ -147,6 +169,14 @@
     }
 
     function notifyChange() {
+      if (!composing) { pushHist(ta.value); }
+      autoGrow();
+      if (onChange) { onChange(ta.value); }
+    }
+
+    function onCompStart() { composing = true; }
+    function onCompEnd() {
+      composing = false;
       pushHist(ta.value);
       autoGrow();
       if (onChange) { onChange(ta.value); }
@@ -319,7 +349,7 @@
       if (k === 'undo') {
         if (hIdx > 0) {
           hIdx--;
-          ta.value = hist[hIdx];
+          applyHistEntry(hist[hIdx]);
           autoGrow();
           if (onChange) { onChange(ta.value); }
           if (prev && !prev.hidden) { renderPreview(); }
@@ -329,7 +359,7 @@
       if (k === 'redo') {
         if (hIdx < hist.length - 1) {
           hIdx++;
-          ta.value = hist[hIdx];
+          applyHistEntry(hist[hIdx]);
           autoGrow();
           if (onChange) { onChange(ta.value); }
           if (prev && !prev.hidden) { renderPreview(); }
@@ -362,6 +392,8 @@
     ta.addEventListener('input', onInput);
     ta.addEventListener('keydown', onKeyDown);
     ta.addEventListener('paste', onPaste);
+    ta.addEventListener('compositionstart', onCompStart);
+    ta.addEventListener('compositionend', onCompEnd);
     if (prev) {
       prev.hidden = true;
       prev.innerHTML = '';
@@ -396,6 +428,8 @@
       ta.removeEventListener('input', onInput);
       ta.removeEventListener('keydown', onKeyDown);
       ta.removeEventListener('paste', onPaste);
+      ta.removeEventListener('compositionstart', onCompStart);
+      ta.removeEventListener('compositionend', onCompEnd);
       if (prev) { prev.removeEventListener('click', onPrevClick); }
       if (bar) {
         bar.removeEventListener('mousedown', onBarMouseDown);

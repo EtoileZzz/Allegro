@@ -68,7 +68,12 @@ const j = (o) => JSON.stringify(o);
     S.todoPeriodGoal(w) === 3 && S.todoProgress(w, d).periodUnit === '本周');
 
   const wd = S.todoUpsert({ text: 'WD', cadence: { type: 'weekdays', times: 2, weekdays: [1, 3, 5] }, goal: null });
-  ok('T4 周一三五各 2 次 → 当期目标 6', S.todoPeriodGoal(wd) === 6, 'goal=' + S.todoPeriodGoal(wd));
+  // 固定周一/周二日期消除运行星期敏感性（todoPeriodGoal 对非 daily/weekly 返回当日要求：非计划日为 0，计划日为 times）
+  const monDate = new Date(2026, 11, 28); // 2026-12-28 周一
+  const tueDate = new Date(2026, 11, 29); // 2026-12-29 周二
+  ok('T4 周一三五各 2 次 → 计划日(周一)当期目标 2、非计划日(周二)为 0',
+    S.todoPeriodGoal(wd, monDate) === 2 && S.todoPeriodGoal(wd, tueDate) === 0,
+    'mon=' + S.todoPeriodGoal(wd, monDate) + ' tue=' + S.todoPeriodGoal(wd, tueDate));
 
   const en = S.todoUpsert({ text: 'EN', cadence: { type: 'everyN', times: 1, intervalDays: 2 }, goal: null });
   ok('T5 每 2 天 1 次 → 今天要求 1（锚定今天）', S.todoRequired(en, d) === 1);
