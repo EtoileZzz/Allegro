@@ -307,7 +307,7 @@ const entities = AR.MdParse.toEntities(parsed, S, { mergeMode: 'auto' });
 eq('实体：课程 5 门', entities.courses.length, 5);
 eq('实体：时段 6 条', entities.blocks.length, 6);
 eq('实体：自动合并 1 组连堂', entities.mergedCount, 1);
-eq('实体：变动 3 条', entities.overrides.length, 3);
+eq('实体：变动 4 条（含跨日调课拆分为 cancel+move）', entities.overrides.length, 4);
 AR.MdParse.applyEntities(entities, S);
 eq('写回：状态里课程 5 门', AR.Store.get().courses.length, 5);
 eq('写回：节次表 12 条', AR.Store.get().periods.length, 12);

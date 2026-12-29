@@ -11606,7 +11606,8 @@ var AR = window.AR || (window.AR = {});
   function riseDelay(slot, m) {
     var stagger = m ? (m.stagger != null ? m.stagger : 0) : 60;
     var base = (m && m.stagger === 0) ? 0 : 50;
-    return base + (slot > 0 ? slot * stagger : 0);
+    var capped = slot > 8 ? 8 : slot;
+    return base + (capped > 0 ? capped * stagger : 0);
   }
 
   var enterRiseSeq = 0;
@@ -11670,7 +11671,7 @@ var AR = window.AR || (window.AR = {});
       return;
     }
     var nodes = riseNodes(viewEl);
-    var maxAnim = Math.min(nodes.length, 10);
+    var maxAnim = Math.min(nodes.length, 20);
     var batch = [];
     if (m && (m.axis === 'auto' || m.dir)) {
       var railEl = document.querySelector('.rail');

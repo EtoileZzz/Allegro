@@ -2513,7 +2513,7 @@ var AR = window.AR || (window.AR = {});
     var isOut = (dir === 'out');
     var nodes = grid.querySelectorAll('.set-cat, .set-section, .set-group-head');
     if (!nodes || !nodes.length) { nodes = [grid]; }
-    var maxN = Math.min(nodes.length, 10);
+    var maxN = Math.min(nodes.length, 20);
     var ease = AR.Motion ? AR.Motion.ease('ios') : 'cubic-bezier(.32,.72,0,1)';
     var dur = Math.round((isOut ? 210 : 240) / speed);
     var tx = isOut ? -10 : 10;
